@@ -540,9 +540,16 @@ def test_freebusy_missing_or_malformed_entries_are_unknown_not_free():
         'partial@example.test': {'busy': [{'start': '2026-11-20T10:00:00Z', 'end': '2026-11-20T11:00:00Z'},
                                           {'start': '2026-11-20T12:00:00Z'}]},
     })
+    service.results['freebusy.query']['calendars'].update({
+        'blank@example.test': {'busy': [{'start': '', 'end': ''}]},
+        'garbage@example.test': {'busy': [{'start': 'soon', 'end': 'later'}]},
+        'naive@example.test': {'busy': [{'start': '2026-11-20T10:00:00', 'end': '2026-11-20T11:00:00'}]},
+        'reversed@example.test': {'busy': [{'start': '2026-11-20T11:00:00Z', 'end': '2026-11-20T10:00:00Z'}]},
+    })
     calendar, _ = provider(service)
     ids = ['ok@example.test', 'bad@example.test', 'team@example.test', 'gone@example.test',
-           'empty@example.test', 'null@example.test', 'partial@example.test']
+           'empty@example.test', 'null@example.test', 'partial@example.test', 'blank@example.test',
+           'garbage@example.test', 'naive@example.test', 'reversed@example.test']
     result = calendar.call('freebusy', time_min='2026-11-20T09:00:00Z', time_max='2026-11-20T18:00:00Z',
                            calendar_ids=ids)
     assert result['calendars']['ok@example.test'] == {'busy': []}
@@ -614,3 +621,18 @@ def test_real_oauth_callback_handler_is_quiet_even_with_explicit_levels(caplog):
         assert 'after sign-in' in caplog.text
     finally:
         child.setLevel(previous)
+
+
+def test_oauth_logger_lowered_during_sign_in_still_cannot_emit(caplog):
+    from broker.integrations.oauth_logging import quiet_oauth_logs
+    caplog.set_level(logging.DEBUG)
+    with quiet_oauth_logs():
+        # Something reconfigures a library logger while sign-in is running.
+        child = logging.getLogger('oauthlib.oauth2.rfc6749.late')
+        child.setLevel(logging.DEBUG)
+        child.debug('GET /?code=%s', 'SYNTHETIC-LATE-CODE')
+        child.warning('still visible %s', 'warning')
+    assert 'SYNTHETIC-LATE-CODE' not in caplog.text
+    assert 'still visible warning' in caplog.text
+    child.debug('after %s', 'restored')
+    assert 'after restored' in caplog.text

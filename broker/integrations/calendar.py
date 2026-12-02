@@ -108,6 +108,17 @@ def _instant(value: object, label: str) -> dt.datetime:
     return parsed
 
 
+def _valid_interval(row: object) -> bool:
+    """A busy interval with two offset-aware timestamps and end after start."""
+    if not isinstance(row, dict):
+        return False
+    try:
+        start, end = _instant(row.get('start'), 'start'), _instant(row.get('end'), 'end')
+    except CalendarError:
+        return False
+    return end > start
+
+
 def _stamp(value: dt.datetime) -> str:
     return value.astimezone(dt.timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
 
@@ -367,8 +378,7 @@ class Calendar:
                 # Any malformed interval makes the whole answer unknown; dropping it
                 # would show a busy slot as free.
                 if (entry.get('errors') if isinstance(entry, dict) else True) or not isinstance(rows, list) or not all(
-                        isinstance(row, dict) and isinstance(row.get('start'), str) and isinstance(row.get('end'), str)
-                        for row in rows):
+                        _valid_interval(row) for row in rows):
                     busy[value] = {'busy': [], 'error': unavailable}
                     continue
                 busy[value] = {'busy': [{'start': row['start'], 'end': row['end']} for row in rows]}

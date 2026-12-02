@@ -695,3 +695,32 @@ async def test_search_completed_after_access_change_returns_no_data(tmp_path, ch
                                  identity_guard=lambda: active['value'])
     assert result['ok'] is False
     assert 'message-1' not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change', ['revoke', 'disconnect'])
+async def test_draft_created_during_access_change_reports_only_its_id(tmp_path, change):
+    from broker.connections import GmailConnection
+    broker, service, gmail, tools = make_tools(tmp_path)
+    active = {'value': True}
+    original = service.create
+
+    def late_create(**kwargs):
+        prepared = original(**kwargs)
+
+        def execute():
+            created = prepared.execute()
+            # Access changes after Gmail has already created the draft.
+            if change == 'revoke':
+                active['value'] = False
+            else:
+                GmailConnection(broker, gmail, 'oauth-client.json').disconnect()
+            return {**created, 'message': {'id': 'message-9', 'labelIds': ['DRAFT']}}
+        return SimpleNamespace(execute=execute)
+    service.create = late_create
+    result = await tools.execute('local-agent', 'gmail:draft', 'draft', identity_guard=lambda: active['value'],
+                                 to='someone@example.test', subject='Hi', body='Hello')
+    # The draft exists; a failure result would invite a duplicate retry.
+    assert result['ok'] is True
+    assert result['data'] == {'id': 'draft-1'}
+    assert result['access_changed'] is True

@@ -12,6 +12,27 @@ OAUTH_LOGGERS = ('google_auth_oauthlib', 'requests_oauthlib', 'oauthlib', 'urlli
 _lock = threading.Lock()
 _depth = 0
 _saved: dict[str, int] = {}
+_filtered: list[logging.Handler] = []
+
+
+class _DropOAuthRecords(logging.Filter):
+    """Also drop records at the handler, in case a logger's level is lowered mid-sign-in."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno >= logging.WARNING:
+            return True
+        return not any(record.name == prefix or record.name.startswith(prefix + '.') for prefix in OAUTH_LOGGERS)
+
+
+_FILTER = _DropOAuthRecords()
+
+
+def _handlers() -> list[logging.Handler]:
+    handlers = list(logging.root.handlers)
+    for logger in list(logging.root.manager.loggerDict.values()):
+        if isinstance(logger, logging.Logger):
+            handlers.extend(logger.handlers)
+    return list(dict.fromkeys(handlers))
 
 
 def _targets() -> list[str]:
@@ -33,6 +54,9 @@ def quiet_oauth_logs():
                 logger = logging.getLogger(name)
                 _saved[name] = logger.level
                 logger.setLevel(logging.WARNING)
+            for handler in _handlers():
+                handler.addFilter(_FILTER)
+                _filtered.append(handler)
         _depth += 1
     try:
         yield
@@ -43,3 +67,6 @@ def quiet_oauth_logs():
                 for name, level in _saved.items():
                     logging.getLogger(name).setLevel(level)
                 _saved.clear()
+                for handler in _filtered:
+                    handler.removeFilter(_FILTER)
+                _filtered.clear()

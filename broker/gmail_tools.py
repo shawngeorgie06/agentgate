@@ -57,11 +57,17 @@ class GmailTools:
                 raise IdentityError()
         try:
             data = await asyncio.to_thread(self.gmail.call, operation, before_dispatch=check_active, **arguments)
-            # A revoke, disconnect, or reconnect can land while a read is in flight;
-            # never release data fetched under access that is no longer current.
-            # A created draft already exists, so its result is still reported.
-            if operation != 'reply_draft':
-                check_active()
+            # A revoke, disconnect, or reconnect can land while a call is in flight.
+            # Never release data read under access that is no longer current. A
+            # created draft already exists, so report only its ID: hiding it would
+            # invite a retry that creates a duplicate.
+            if identity_guard is not None and not identity_guard():
+                if operation not in _CREATES:
+                    raise IdentityError()
+                draft_id = data.get('id') if isinstance(data, dict) else None
+                self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'completed')
+                return {'ok': True, 'data': {'id': draft_id}, 'access_changed': True,
+                        'note': 'The draft was created, but access changed before the result could be returned.'}
         except AccessError:
             self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'denied')
             result = {'ok': False, 'reason': 'Agent access is no longer active, or permissions changed.'}
@@ -132,6 +138,9 @@ class GmailTools:
                 return {'ok': False, 'reason': str(exc) + ' Delivery may be uncertain; check Gmail before retrying.'}
             self.audit(agent, 'gmail:send', 'send', state.read_mode(self.broker.config.state_path), 'completed')
             return {'ok': True, 'data': data, 'draft_retained': True}
+
+
+_CREATES = frozenset({'draft', 'reply_draft'})
 
 
 class IdentityError(AccessError):

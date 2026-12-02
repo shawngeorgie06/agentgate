@@ -669,3 +669,17 @@ async def test_draft_that_expires_while_another_request_is_answered_gets_no_remi
     await agent.reply('reader', lambda: True, 'Draft a reply to Taylor')
     reply = await agent.reply('reader', lambda: True, 'list my github repos')
     assert reply == 'I can read accounts.'
+
+
+@pytest.mark.asyncio
+async def test_receipt_after_access_change_confirms_creation_without_details():
+    class ChangedTools(DraftTools):
+        async def create_reply_draft(self, *args, **kwargs):
+            self.created.append(True)
+            return {'ok': True, 'data': {'id': 'draft-1'}, 'access_changed': True}
+    tools = ChangedTools()
+    reply = await MessageAgent(None, tools, None, DraftModel()).reply(
+        'reader', lambda: True, 'Draft a reply to Taylor saying Friday works')
+    assert tools.created == [True]
+    assert 'access changed' in reply and 'nothing was sent' in reply
+    assert 'To:' not in reply and 'AgentGate → Drafts' not in reply

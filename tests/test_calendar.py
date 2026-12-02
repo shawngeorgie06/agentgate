@@ -545,11 +545,12 @@ def test_freebusy_missing_or_malformed_entries_are_unknown_not_free():
         'garbage@example.test': {'busy': [{'start': 'soon', 'end': 'later'}]},
         'naive@example.test': {'busy': [{'start': '2026-11-20T10:00:00', 'end': '2026-11-20T11:00:00'}]},
         'reversed@example.test': {'busy': [{'start': '2026-11-20T11:00:00Z', 'end': '2026-11-20T10:00:00Z'}]},
+        'week@example.test': {'busy': [{'start': '2026-W47-5T10:00:00Z', 'end': '2026-W47-5T11:00:00Z'}]},
     })
     calendar, _ = provider(service)
     ids = ['ok@example.test', 'bad@example.test', 'team@example.test', 'gone@example.test',
            'empty@example.test', 'null@example.test', 'partial@example.test', 'blank@example.test',
-           'garbage@example.test', 'naive@example.test', 'reversed@example.test']
+           'garbage@example.test', 'naive@example.test', 'reversed@example.test', 'week@example.test']
     result = calendar.call('freebusy', time_min='2026-11-20T09:00:00Z', time_max='2026-11-20T18:00:00Z',
                            calendar_ids=ids)
     assert result['calendars']['ok@example.test'] == {'busy': []}
@@ -636,3 +637,11 @@ def test_oauth_logger_lowered_during_sign_in_still_cannot_emit(caplog):
     assert 'still visible warning' in caplog.text
     child.debug('after %s', 'restored')
     assert 'after restored' in caplog.text
+
+
+def test_freebusy_keeps_valid_sub_microsecond_interval_busy():
+    interval = {'start': '2026-11-20T10:00:00.0000001Z', 'end': '2026-11-20T10:00:00.0000002Z'}
+    service = FakeService(freebusy_query={'calendars': {'primary': {'busy': [interval]}}})
+    calendar, _ = provider(service)
+    result = calendar.call('freebusy', time_min='2026-11-20T09:00:00Z', time_max='2026-11-20T18:00:00Z')
+    assert result['calendars']['primary'] == {'busy': [interval]}

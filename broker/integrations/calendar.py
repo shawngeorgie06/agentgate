@@ -108,15 +108,22 @@ def _instant(value: object, label: str) -> dt.datetime:
     return parsed
 
 
+_RFC3339 = re.compile(r'\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})')
+
+
 def _valid_interval(row: object) -> bool:
-    """A busy interval with two offset-aware timestamps and end after start."""
+    """A busy interval with two RFC 3339 timestamps, end not before start."""
     if not isinstance(row, dict):
         return False
+    start, end = row.get('start'), row.get('end')
+    if not all(isinstance(value, str) and _RFC3339.fullmatch(value) for value in (start, end)):
+        return False
     try:
-        start, end = _instant(row.get('start'), 'start'), _instant(row.get('end'), 'end')
+        # Sub-microsecond precision is truncated, so equal parses are accepted;
+        # only a clearly reversed interval is rejected.
+        return _instant(end, 'end') >= _instant(start, 'start')
     except CalendarError:
         return False
-    return end > start
 
 
 def _stamp(value: dt.datetime) -> str:

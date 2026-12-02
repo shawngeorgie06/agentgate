@@ -669,3 +669,29 @@ async def test_reply_validation_failure_reports_definite_non_creation(tmp_path):
     result = await tools.create_reply_draft('local-agent', 'message-1', 'Friday works.')
     assert result['code'] == 'draft_not_created' and 'unambiguous reply address' in result['reason']
     assert not any(operation == 'create' for _, operation, _ in service.calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change', ['revoke', 'disconnect'])
+async def test_search_completed_after_access_change_returns_no_data(tmp_path, change):
+    from broker.connections import GmailConnection
+    broker, service, gmail, tools = make_tools(tmp_path)
+    active = {'value': True}
+    original = service.list
+
+    def late_list(**kwargs):
+        prepared = original(**kwargs)
+
+        def execute():
+            # Access changes while the provider request is in flight.
+            if change == 'revoke':
+                active['value'] = False
+            else:
+                GmailConnection(broker, gmail, 'oauth-client.json').disconnect()
+            return prepared.execute()
+        return SimpleNamespace(execute=execute)
+    service.list = late_list
+    result = await tools.execute('local-agent', 'gmail:read', 'search', query='invoice',
+                                 identity_guard=lambda: active['value'])
+    assert result['ok'] is False
+    assert 'message-1' not in json.dumps(result)

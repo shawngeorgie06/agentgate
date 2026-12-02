@@ -535,8 +535,14 @@ def test_freebusy_missing_or_malformed_entries_are_unknown_not_free():
         'calendars': {'ok@example.test': {'busy': []}, 'bad@example.test': {'busy': 'nope'}},
         'groups': {'team@example.test': {'calendars': ['a@example.test']}},
     })
+    service.results['freebusy.query']['calendars'].update({
+        'empty@example.test': {}, 'null@example.test': {'busy': [None]},
+        'partial@example.test': {'busy': [{'start': '2026-11-20T10:00:00Z', 'end': '2026-11-20T11:00:00Z'},
+                                          {'start': '2026-11-20T12:00:00Z'}]},
+    })
     calendar, _ = provider(service)
-    ids = ['ok@example.test', 'bad@example.test', 'team@example.test', 'gone@example.test']
+    ids = ['ok@example.test', 'bad@example.test', 'team@example.test', 'gone@example.test',
+           'empty@example.test', 'null@example.test', 'partial@example.test']
     result = calendar.call('freebusy', time_min='2026-11-20T09:00:00Z', time_max='2026-11-20T18:00:00Z',
                            calendar_ids=ids)
     assert result['calendars']['ok@example.test'] == {'busy': []}
@@ -567,3 +573,44 @@ def test_oauth_sign_in_never_logs_codes_or_tokens(monkeypatch, caplog, module, l
     # Levels are restored after sign-in.
     logging.getLogger('google_auth_oauthlib').info('after %s', 'visible')
     assert 'after visible' in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_generation_change_after_authorization_stops_dispatch(tmp_path):
+    broker, calendar, _, tools = broker_tools(tmp_path, [Response(data={'id': 'created'})])
+    revision = broker.policy_revision
+    refresh = calendar._credentials.refresh
+
+    def refresh_then_switch(request):
+        # Authorization has finished; the account switches inside the provider
+        # call, just before dispatch, without any policy revision change.
+        refresh(request)
+        calendar._connection_generation += 1
+    calendar._credentials.refresh = refresh_then_switch
+    task = asyncio.create_task(tools.create_event('agent-a', **REQUEST))
+    broker.approvals.resolve(await pending(broker), True)
+    result = await task
+    assert result['ok'] is False and broker.policy_revision == revision
+    assert calendar._session.calls == []
+
+
+def test_real_oauth_callback_handler_is_quiet_even_with_explicit_levels(caplog):
+    from google_auth_oauthlib import flow as flow_module
+    from broker.integrations.oauth_logging import quiet_oauth_logs
+    line = '"GET /?code=SYNTHETIC-CODE&state=SYNTHETIC-STATE HTTP/1.1" 200 -'
+    child = logging.getLogger('google_auth_oauthlib.flow')
+    previous = child.level
+    child.setLevel(logging.INFO)
+    try:
+        caplog.set_level(logging.DEBUG)
+        handler = flow_module._WSGIRequestHandler.__new__(flow_module._WSGIRequestHandler)
+        with quiet_oauth_logs():
+            with quiet_oauth_logs():  # overlapping sign-ins
+                handler.log_message('%s', line)
+            handler.log_message('%s', line)
+        assert 'SYNTHETIC' not in caplog.text
+        assert child.level == logging.INFO
+        handler.log_message('%s', 'after sign-in')
+        assert 'after sign-in' in caplog.text
+    finally:
+        child.setLevel(previous)

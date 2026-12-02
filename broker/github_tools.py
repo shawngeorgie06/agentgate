@@ -72,7 +72,8 @@ class GitHubTools:
         if not all(isinstance(frozen.get(key), str) for key in ("owner", "repo", "title", "body")):
             return {"ok": False, "reason": "Issue fields must be text values."}
         details = json.dumps(frozen, ensure_ascii=True, indent=2, sort_keys=True)
-        guard = self.access.access_guard(agent, "github:write", identity_guard)
+        guard = self.access.provider_guard(
+            self.github, self.access.access_guard(agent, "github:write", identity_guard))
         if not await self.access.authorize(agent, "github:write", details, guard, require_approval=True):
             return {"ok": False, "reason": "Issue creation denied or approval timed out."}
 
@@ -89,7 +90,11 @@ class GitHubTools:
                     raise GitHubError("This issue request already has an attempt. Check GitHub before retrying.")
                 self._attempts.add(attempt_key)
                 self.broker.store.store(self._ledger_name, json.dumps(sorted(self._attempts)))
-                dispatch_started = True
+            # The encrypted ledger write can block; access may change meanwhile.
+            # The attempt stays recorded, so a retry is refused rather than duplicated.
+            if not guard():
+                raise AccessError("Agent access is no longer active, or permissions changed or expired.")
+            dispatch_started = True
 
         try:
             data = await asyncio.to_thread(

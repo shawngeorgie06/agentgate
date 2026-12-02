@@ -34,7 +34,9 @@ class GmailTools:
         )
 
     def access_guard(self, agent: str, resource: str, identity_guard=None, *, trusted_operator=False):
-        return self.access.access_guard(agent, resource, identity_guard, trusted_operator=trusted_operator)
+        # Every Gmail guard also fails once the connected account may have changed.
+        return self.access.provider_guard(
+            self.gmail, self.access.access_guard(agent, resource, identity_guard, trusted_operator=trusted_operator))
 
     async def authorize(self, agent: str, resource: str, details: str | None = None,
                         identity_guard=None, *, trusted_operator: bool = False,
@@ -55,6 +57,11 @@ class GmailTools:
                 raise IdentityError()
         try:
             data = await asyncio.to_thread(self.gmail.call, operation, before_dispatch=check_active, **arguments)
+            # A revoke, disconnect, or reconnect can land while a read is in flight;
+            # never release data fetched under access that is no longer current.
+            # A created draft already exists, so its result is still reported.
+            if operation != 'reply_draft':
+                check_active()
         except AccessError:
             self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'denied')
             result = {'ok': False, 'reason': 'Agent access is no longer active, or permissions changed.'}

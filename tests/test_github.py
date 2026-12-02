@@ -307,3 +307,18 @@ async def test_registered_read_tool_uses_server_resolved_identity(tmp_path):
         result = (await client.call_tool("github.repos", {"agent": "attacker", "per_page": 10, "page": 1})).data
     assert result["ok"] is True
     assert github._session.calls[0][2]["headers"]["Authorization"] == "Bearer fine-grained-token"
+
+
+@pytest.mark.asyncio
+async def test_token_change_after_issue_approval_never_dispatches(tmp_path):
+    broker, github, tools = broker_tools(tmp_path, [Response(data={"number": 9})])
+    issue = {"owner": "octocat", "repo": "demo", "title": "T", "body": "B", "request_id": "request-1234567890"}
+    task = asyncio.create_task(tools.create_issue("agent-a", **issue))
+    request = await pending(broker)
+    # A replacement token lands after approval without a policy revision change.
+    with github._lock:
+        github._connection_generation += 1
+    broker.approvals.resolve(request, True)
+    result = await task
+    assert result["ok"] is False
+    assert github._session.calls == []

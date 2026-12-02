@@ -363,12 +363,15 @@ class Calendar:
                 entry = calendars.get(value) if isinstance(calendars, dict) else None
                 # A missing or malformed entry (including a group ID, which Google
                 # reports under "groups") is unknown, never free.
-                if not isinstance(entry, dict) or not isinstance(entry.get('busy', []), list) or entry.get('errors'):
+                rows = entry.get('busy') if isinstance(entry, dict) else None
+                # Any malformed interval makes the whole answer unknown; dropping it
+                # would show a busy slot as free.
+                if (entry.get('errors') if isinstance(entry, dict) else True) or not isinstance(rows, list) or not all(
+                        isinstance(row, dict) and isinstance(row.get('start'), str) and isinstance(row.get('end'), str)
+                        for row in rows):
                     busy[value] = {'busy': [], 'error': unavailable}
                     continue
-                intervals = [{'start': row['start'], 'end': row['end']} for row in entry.get('busy', [])
-                             if isinstance(row, dict) and isinstance(row.get('start'), str) and isinstance(row.get('end'), str)]
-                busy[value] = {'busy': intervals}
+                busy[value] = {'busy': [{'start': row['start'], 'end': row['end']} for row in rows]}
             return {'time_min': start, 'time_max': end, 'calendars': busy}
         return run
 

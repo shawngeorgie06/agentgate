@@ -802,6 +802,11 @@ class MessageAgent:
         data = result.get('data', {})
         if not isinstance(data, dict) or not isinstance(data.get('id'), str):
             return 'Draft creation could not be confirmed. Check Gmail Drafts before asking again; nothing was sent.', 'failed'
+        if result.get('access_changed') is True:
+            # The draft exists, but Gmail access changed (it may now be a different
+            # account), so no details are shown and it must not be created again.
+            return ('A draft was created, but Gmail access changed before it could be confirmed. '
+                    'Check Gmail Drafts in the account that was connected before asking again; nothing was sent.'), 'completed'
         recipient = _CONTROL.sub(' ', _text(data.get('to'), 320))
         subject = _CONTROL.sub(' ', _text(data.get('subject'), 180))
         several = ' It replies to the newest of several matching emails.' if draft.several else ''

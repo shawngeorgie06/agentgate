@@ -22,6 +22,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from broker.credential_store import CredentialStore
+from broker.integrations.oauth_logging import quiet_oauth_logs
 
 INTERNAL_PREFIX = '__agentgate:'
 TOKEN_NAME = INTERNAL_PREFIX + 'gmail-oauth'
@@ -45,11 +46,12 @@ def connect(client_file: str, store: CredentialStore) -> str:
     flow = InstalledAppFlow.from_client_secrets_file(
         client_file, SCOPES, autogenerate_code_verifier=True
     )
-    credentials = flow.run_local_server(
-        host='127.0.0.1', port=0, timeout_seconds=180,
-        access_type='offline', prompt='consent',
-        authorization_prompt_message='Opening Google sign-in in your browser.',
-    )
+    with quiet_oauth_logs():
+        credentials = flow.run_local_server(
+            host='127.0.0.1', port=0, timeout_seconds=180,
+            access_type='offline', prompt='consent',
+            authorization_prompt_message='Opening Google sign-in in your browser.',
+        )
     if not credentials.refresh_token:
         raise GmailError('Google did not issue offline access; reconnect Gmail.')
     granted = credentials.granted_scopes
@@ -137,6 +139,7 @@ class Gmail:
         self._credentials = None
         self._service = None
         self._suspended = False
+        self._connection_generation = 0
 
     def _get_service(self):
         if self._suspended:

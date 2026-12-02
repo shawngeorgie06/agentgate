@@ -307,3 +307,40 @@ async def test_registered_read_tool_uses_server_resolved_identity(tmp_path):
         result = (await client.call_tool("github.repos", {"agent": "attacker", "per_page": 10, "page": 1})).data
     assert result["ok"] is True
     assert github._session.calls[0][2]["headers"]["Authorization"] == "Bearer fine-grained-token"
+
+
+@pytest.mark.asyncio
+async def test_token_change_after_issue_approval_never_dispatches(tmp_path):
+    broker, github, tools = broker_tools(tmp_path, [Response(data={"number": 9})])
+    issue = {"owner": "octocat", "repo": "demo", "title": "T", "body": "B", "request_id": "request-1234567890"}
+    task = asyncio.create_task(tools.create_issue("agent-a", **issue))
+    request = await pending(broker)
+    # A replacement token is connected through the real path while approval waits.
+    github._session.responses.insert(0, Response(data={"login": "other-account", "id": 2}))
+    await asyncio.to_thread(github.connect, "replacement-token")
+    broker.approvals.resolve(request, True)
+    result = await task
+    assert result["ok"] is False
+    assert [call[0] for call in github._session.calls] == ["GET"]
+
+
+@pytest.mark.asyncio
+async def test_access_change_during_ledger_write_never_dispatches(tmp_path):
+    broker, github, tools = broker_tools(tmp_path, [Response(data={"number": 9})])
+    active = {"value": True}
+    original = broker.store.store
+
+    def store(name, value):
+        original(name, value)
+        if name == tools._ledger_name:
+            active["value"] = False
+    broker.store.store = store
+    issue = {"owner": "octocat", "repo": "demo", "title": "T", "body": "B", "request_id": "request-1234567890"}
+    task = asyncio.create_task(tools.create_issue("agent-a", identity_guard=lambda: active["value"], **issue))
+    broker.approvals.resolve(await pending(broker), True)
+    result = await task
+    assert result["ok"] is False
+    assert github._session.calls == []
+    # The attempt stays recorded, so a retry is refused rather than duplicated.
+    assert "request-1234567890" not in json.dumps(sorted(tools._attempts))
+    assert tools._attempts

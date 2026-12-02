@@ -59,6 +59,9 @@ class GitHub:
         self._session = request_session or requests.Session()
         self._lock = threading.RLock()
         self._suspended = False
+        # Advanced under ``_lock`` whenever the stored token changes, so work
+        # approved under one token never runs under another.
+        self._connection_generation = 0
 
     def _send(self, method: str, path: str, *, token: str, params=None, json_body=None):
         # URL construction stays inside this fixed allowlist; no response-provided
@@ -100,6 +103,7 @@ class GitHub:
             account = self._fetch_account(token)
             self.store.update({TOKEN_NAME: token,
                                ACCOUNT_NAME: json.dumps(account, separators=(",", ":"))})
+            self._connection_generation += 1
             self._suspended = False
             return account
 
@@ -128,6 +132,7 @@ class GitHub:
         """Remove the local PAT; GitHub token revocation is not attempted."""
         with self._lock:
             self._suspended = True
+            self._connection_generation += 1
             self.store.update({}, delete=(TOKEN_NAME, ACCOUNT_NAME))
 
     def call(self, operation: str, *, before_dispatch: Callable[[], None] | None = None, **arguments) -> dict | list:

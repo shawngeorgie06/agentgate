@@ -7,6 +7,9 @@ from typing import Any, Callable
 from broker import state
 
 
+ACCESS_CHANGED = "Agent access is no longer active, or permissions changed or expired."
+
+
 class AccessError(Exception):
     """A captured authorization is no longer valid at the provider boundary."""
 
@@ -37,6 +40,15 @@ class AccessController:
                                   mode=mode, token_expiry=None)
         except (AttributeError, TypeError):
             pass
+
+    @staticmethod
+    def provider_guard(provider, guard: Callable[[], bool]) -> Callable[[], bool]:
+        """Also fail once the provider's connected account may have changed since capture."""
+        generation = getattr(provider, "_connection_generation", None)
+
+        def active() -> bool:
+            return getattr(provider, "_connection_generation", None) == generation and guard()
+        return active
 
     def access_guard(self, agent: str, resource: str, identity_guard=None, *, trusted_operator=False) -> Callable[[], bool]:
         revision = self.broker.policy_revision
@@ -114,15 +126,20 @@ class AccessController:
 
     async def execute(self, provider, agent: str, resource: str, operation: str, *,
                       identity_guard=None, details=None, require_approval=False, **arguments) -> dict[str, Any]:
-        guard = self.access_guard(agent, resource, identity_guard)
+        guard = self.provider_guard(provider, self.access_guard(agent, resource, identity_guard))
         if not await self.authorize(agent, resource, details, guard, require_approval=require_approval):
             return {"ok": False, "reason": "Access denied, approval timed out, or captured access changed."}
 
         def before_dispatch():
             if not guard():
-                raise AccessError("Agent access is no longer active, or permissions changed or expired.")
+                raise AccessError(ACCESS_CHANGED)
         try:
             data = await asyncio.to_thread(provider.call, operation, before_dispatch=before_dispatch, **arguments)
+            # Revocation, disconnect, or an account switch can land while the
+            # provider request is in flight; never hand back data fetched under
+            # access that is no longer current.
+            if not guard():
+                raise AccessError(ACCESS_CHANGED)
         except AccessError as exc:
             mode = state.read_mode(self.broker.config.state_path)
             self._audit(agent, resource, operation, mode, "denied")

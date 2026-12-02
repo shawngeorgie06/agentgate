@@ -10,9 +10,9 @@ from typing import TYPE_CHECKING
 
 from fastmcp import FastMCP
 
-from broker.access import AccessController, AccessError
+from broker.access import ACCESS_CHANGED, AccessController, AccessError
 from broker.integrations.calendar import (
-    INTERNAL_PREFIX, Calendar, CalendarError, event_body, event_id_for, validate_calendar_id,
+    ACCOUNT_NAME, INTERNAL_PREFIX, Calendar, CalendarError, event_body, event_id_for, validate_calendar_id,
 )
 
 if TYPE_CHECKING:
@@ -43,6 +43,14 @@ class CalendarTools:
             decision=decision, mode=state.read_mode(self.broker.config.state_path), token_expiry=None,
         )
 
+    def _connected_account(self) -> str | None:
+        try:
+            saved = json.loads(self.broker.store.retrieve(ACCOUNT_NAME))
+        except (KeyError, ValueError, TypeError):
+            return None
+        email = saved.get('email') if isinstance(saved, dict) else None
+        return email if isinstance(email, str) and email else None
+
     async def execute(self, agent: str, resource: str, operation: str, *, identity_guard=None, **arguments) -> dict:
         return await self.access.execute(self.calendar, agent, resource, operation,
                                          identity_guard=identity_guard, **arguments)
@@ -64,10 +72,17 @@ class CalendarTools:
                               location=location, description=description)
         except CalendarError as exc:
             return {'ok': False, 'reason': str(exc)}
-        # The operator approves exactly this calendar and body; nothing is refetched later.
+        # Capture the connection before reading the account: a reconnect that lands
+        # in between changes the generation, so the approval below can never be
+        # used against a different Google account than the one it names.
+        guard = self.access.provider_guard(
+            self.calendar, self.access.access_guard(agent, 'calendar:write', identity_guard))
+        account = self._connected_account()
+        if account is None:
+            return {'ok': False, 'reason': 'Google Calendar is not connected. Connect it in the AgentGate app.'}
+        # The operator approves exactly this account, calendar, and body; nothing is refetched later.
         frozen = json.loads(json.dumps({'calendar_id': calendar_id, 'event': body}))
-        details = json.dumps(frozen, ensure_ascii=True, indent=2, sort_keys=True)
-        guard = self.access.access_guard(agent, 'calendar:write', identity_guard)
+        details = json.dumps({'account': account, **frozen}, ensure_ascii=True, indent=2, sort_keys=True)
         if not await self.access.authorize(agent, 'calendar:write', details, guard, require_approval=True):
             return {'ok': False, 'reason': 'Event creation denied or approval timed out.'}
 
@@ -76,7 +91,7 @@ class CalendarTools:
         def before_dispatch():
             nonlocal dispatch_started
             if not guard():
-                raise AccessError('Agent access is no longer active, or permissions changed or expired.')
+                raise AccessError(ACCESS_CHANGED)
             # Persist immediately before the single POST. If the transport outcome
             # is uncertain, the marker stays so caller retries cannot duplicate it.
             with self._attempt_lock:
@@ -87,7 +102,7 @@ class CalendarTools:
             # The encrypted ledger write can block; access may change meanwhile.
             # The attempt stays recorded, so a retry is refused rather than duplicated.
             if not guard():
-                raise AccessError('Agent access is no longer active, or permissions changed or expired.')
+                raise AccessError(ACCESS_CHANGED)
             dispatch_started = True
 
         try:
@@ -97,7 +112,7 @@ class CalendarTools:
             )
         except AccessError:
             self._audit(agent, 'calendar:write', 'create_event', 'denied')
-            return {'ok': False, 'reason': 'Agent access is no longer active, or permissions changed or expired.'}
+            return {'ok': False, 'reason': ACCESS_CHANGED}
         except CalendarError as exc:
             self._audit(agent, 'calendar:write', 'create_event', 'failed')
             return {'ok': False, 'reason': str(exc) + (_UNCERTAIN if dispatch_started else '')}

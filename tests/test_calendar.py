@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import logging
 
 import pytest
 import requests
@@ -115,9 +116,11 @@ def test_event_body_builds_exact_timed_and_all_day_bodies():
         'summary': 'Dentist', 'location': 'Main St', 'description': 'Line 1\nLine 2',
         'start': {'dateTime': '2026-11-20T09:00:00-05:00', 'timeZone': 'America/New_York'},
         'end': {'dateTime': '2026-11-20T10:00:00-05:00', 'timeZone': 'America/New_York'},
+        'reminders': {'useDefault': False},
     }
     assert event_body(summary='Trip', start='2026-12-01', end='2026-12-04') == {
         'summary': 'Trip', 'start': {'date': '2026-12-01'}, 'end': {'date': '2026-12-04'},
+        'reminders': {'useDefault': False},
     }
 
 
@@ -252,6 +255,7 @@ def broker_tools(tmp_path, responses=(), service=None):
         'auto_approve': True, 'escalate': False,
     }])
     calendar, service = provider(service, responses, store=broker.store)
+    broker.store.store(ACCOUNT_NAME, json.dumps({'email': 'owner@example.test'}))
     return broker, calendar, service, CalendarTools(broker, calendar)
 
 
@@ -267,9 +271,10 @@ async def test_event_creation_always_requires_approval_and_freezes_exact_payload
     request = await pending(broker)
     assert request.credential == 'calendar:write'
     frozen = json.loads(request.details)
-    assert frozen == {'calendar_id': 'primary', 'event': {
+    assert frozen == {'account': 'owner@example.test', 'calendar_id': 'primary', 'event': {
         'summary': 'Dentist', 'description': 'Bring forms',
         'start': {'dateTime': '2026-11-20T09:00:00-05:00'}, 'end': {'dateTime': '2026-11-20T10:00:00-05:00'},
+        'reminders': {'useDefault': False},
     }}
     assert calendar._session.calls == []
     event.update(summary='Changed while pending')
@@ -446,3 +451,119 @@ async def test_access_change_during_ledger_write_stops_dispatch(tmp_path, change
     assert calendar._session.calls == []
     again = await tools.create_event('agent-a', **REQUEST)
     assert again['ok'] is False and 'already has an attempt' in again['reason']
+
+
+# Review regressions: account binding, late reads, free/busy gaps, OAuth logging.
+
+@pytest.mark.asyncio
+async def test_event_creation_requires_a_known_connected_account(tmp_path):
+    broker, calendar, _, tools = broker_tools(tmp_path, [Response(data={'id': 'created'})])
+    broker.store.update({}, delete=(ACCOUNT_NAME,))
+    result = await tools.create_event('agent-a', **REQUEST)
+    assert result['ok'] is False and 'not connected' in result['reason']
+    assert broker.approvals.get_pending() is None and calendar._session.calls == []
+
+
+@pytest.mark.asyncio
+async def test_approval_never_crosses_an_account_switch(tmp_path, monkeypatch):
+    broker, calendar, _, tools = broker_tools(tmp_path, [Response(data={'id': 'created'})])
+    connection = CalendarConnection(broker, calendar, 'oauth-client.json')
+
+    def fake_connect(client_file, capture_store):
+        capture_store.store(TOKEN_NAME, '{"refresh_token":"other-account"}')
+        return 'other@example.test'
+    monkeypatch.setattr(calendar_module, 'connect', fake_connect)
+    task = asyncio.create_task(tools.create_event('agent-a', **REQUEST))
+    request = await pending(broker)
+    assert json.loads(request.details)['account'] == 'owner@example.test'
+    # The account switches after the approval card was shown but before the
+    # operator answers; the old approval must not reach the new account.
+    async with asyncio.timeout(2):
+        await connection._reconnect(connection._generation, connection._job_generation)
+    broker.approvals.resolve(request, True)
+    result = await task
+    assert result['ok'] is False
+    assert calendar._session.calls == []
+
+
+@pytest.mark.asyncio
+async def test_generation_change_after_approval_stops_dispatch(tmp_path):
+    broker, calendar, _, tools = broker_tools(tmp_path, [Response(data={'id': 'created'})])
+    task = asyncio.create_task(tools.create_event('agent-a', **REQUEST))
+    request = await pending(broker)
+    # Simulate a commit that lands between approval and dispatch without a
+    # broker revision change.
+    calendar._connection_generation += 1
+    broker.approvals.resolve(request, True)
+    result = await task
+    assert result['ok'] is False
+    assert calendar._session.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change', ['revoke', 'disconnect'])
+async def test_read_completed_after_access_change_returns_no_data(tmp_path, change):
+    active = {'value': True}
+    broker = None
+
+    class LateService(FakeService):
+        def calendarList(self):
+            outer = self
+
+            class Calls:
+                def list(self, **kwargs):
+                    class Request:
+                        def execute(self_inner):
+                            # Access changes while the provider request is in flight.
+                            if change == 'revoke':
+                                active['value'] = False
+                            else:
+                                CalendarConnection(broker, calendar, 'oauth-client.json').disconnect()
+                            return {'items': [{'id': 'secret-calendar@example.test'}]}
+                    outer.calls.append(('calendarList.list', kwargs))
+                    return Request()
+            return Calls()
+    broker, calendar, service, tools = broker_tools(tmp_path, service=LateService())
+    result = await tools.execute('agent-a', 'calendar:read', 'calendars', identity_guard=lambda: active['value'])
+    assert result['ok'] is False
+    assert 'secret-calendar' not in json.dumps(result)
+    assert service.calls
+
+
+def test_freebusy_missing_or_malformed_entries_are_unknown_not_free():
+    service = FakeService(freebusy_query={
+        'calendars': {'ok@example.test': {'busy': []}, 'bad@example.test': {'busy': 'nope'}},
+        'groups': {'team@example.test': {'calendars': ['a@example.test']}},
+    })
+    calendar, _ = provider(service)
+    ids = ['ok@example.test', 'bad@example.test', 'team@example.test', 'gone@example.test']
+    result = calendar.call('freebusy', time_min='2026-11-20T09:00:00Z', time_max='2026-11-20T18:00:00Z',
+                           calendar_ids=ids)
+    assert result['calendars']['ok@example.test'] == {'busy': []}
+    for value in ids[1:]:
+        assert result['calendars'][value]['busy'] == []
+        assert 'not available' in result['calendars'][value]['error']
+
+
+@pytest.mark.parametrize('module', ['calendar', 'gmail'])
+@pytest.mark.parametrize('level', [logging.DEBUG, logging.INFO])
+def test_oauth_sign_in_never_logs_codes_or_tokens(monkeypatch, caplog, module, level):
+    import importlib
+    target = importlib.import_module(f'broker.integrations.{module}')
+    secret = 'code=SYNTHETIC-OAUTH-CODE&state=SYNTHETIC-STATE access_token=SYNTHETIC-TOKEN'
+
+    class Flow:
+        def run_local_server(self, **kwargs):
+            for name in ('google_auth_oauthlib.flow', 'requests_oauthlib.oauth2_session', 'oauthlib.oauth2',
+                         'urllib3.connectionpool', 'google.auth.transport'):
+                logging.getLogger(name).debug('GET /?%s', secret)
+                logging.getLogger(name).info('GET /?%s', secret)
+            raise RuntimeError('stop after sign-in')
+    monkeypatch.setattr(target.InstalledAppFlow, 'from_client_secrets_file', lambda *a, **k: Flow())
+    caplog.set_level(level)
+    with pytest.raises(RuntimeError):
+        target.connect('oauth-client.json', None)
+    assert 'SYNTHETIC' not in caplog.text
+    # Levels are restored after sign-in.
+    logging.getLogger('google_auth_oauthlib').info('after %s', 'visible')
+    assert 'after visible' in caplog.text

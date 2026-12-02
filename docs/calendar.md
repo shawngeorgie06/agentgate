@@ -28,9 +28,9 @@ Results contain only the fields an agent needs: ID, status, title, location, lin
 
 ## Event creation
 
-Every event needs your approval, in AUTO and MANUAL mode alike. The approval card shows the exact calendar and event body that will be sent. Changing the request after it is submitted has no effect.
+Every event needs your approval, in AUTO and MANUAL mode alike. The approval card shows the connected Google account, the exact calendar, and the event body that will be sent. Changing the request after it is submitted has no effect. If Google Calendar is reconnected or disconnected after you approve, the event is not created.
 
-Version 1 cannot add attendees, so no invitations are ever sent; AgentGate also passes `sendUpdates=none`. It cannot edit or delete events either.
+Version 1 cannot add attendees, so no invitations are ever sent; AgentGate also passes `sendUpdates=none`. New events turn off the calendar's default reminders (`reminders.useDefault: false`), because those can include email notifications. It cannot edit or delete events either.
 
 Each request needs a stable `request_id` of 16–128 letters, numbers, underscores or hyphens. AgentGate derives the Google event ID from the agent and request ID, and records a hashed attempt in the encrypted ledger just before the single request goes to Google. If the result is uncertain, for example because the connection dropped, check Google Calendar before trying again, and reuse the same request ID. The ledger blocks a second attempt even after a restart, and Google rejects a duplicate event ID. AgentGate never retries event creation on its own.
 

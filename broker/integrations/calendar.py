@@ -22,6 +22,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from broker.credential_store import CredentialStore
+from broker.integrations.oauth_logging import quiet_oauth_logs
 
 INTERNAL_PREFIX = '__agentgate:'
 TOKEN_NAME = INTERNAL_PREFIX + 'calendar-oauth'
@@ -54,11 +55,12 @@ def connect(client_file: str, store: CredentialStore) -> str:
     flow = InstalledAppFlow.from_client_secrets_file(
         client_file, SCOPES, autogenerate_code_verifier=True
     )
-    credentials = flow.run_local_server(
-        host='127.0.0.1', port=0, timeout_seconds=180,
-        access_type='offline', prompt='consent',
-        authorization_prompt_message='Opening Google sign-in in your browser.',
-    )
+    with quiet_oauth_logs():
+        credentials = flow.run_local_server(
+            host='127.0.0.1', port=0, timeout_seconds=180,
+            access_type='offline', prompt='consent',
+            authorization_prompt_message='Opening Google sign-in in your browser.',
+        )
     if not credentials.refresh_token:
         raise CalendarError('Google did not issue offline access; reconnect Google Calendar.')
     granted = credentials.granted_scopes
@@ -168,7 +170,9 @@ def event_body(*, summary: object, start: object, end: object, time_zone: object
         start_value, end_value = {'dateTime': first.isoformat()}, {'dateTime': last.isoformat()}
     if time_zone:
         start_value['timeZone'] = end_value['timeZone'] = time_zone
-    body = {'summary': summary, 'start': start_value, 'end': end_value}
+    # Default calendar reminders can include email notifications; the approved
+    # body turns them off so creating an event never sends mail.
+    body = {'summary': summary, 'start': start_value, 'end': end_value, 'reminders': {'useDefault': False}}
     if location:
         body['location'] = location
     if description:
@@ -211,6 +215,9 @@ class Calendar:
         self._credentials = None
         self._service = None
         self._suspended = False
+        # Advanced under ``_lock`` whenever the connected account may change, so
+        # work approved for one account never reaches another.
+        self._connection_generation = 0
 
     def _load_credentials(self):
         try:
@@ -351,15 +358,17 @@ class Calendar:
             result = service.freebusy().query(body=body).execute()
             calendars = result.get('calendars', {}) if isinstance(result, dict) else {}
             busy = {}
+            unavailable = 'Free/busy information is not available for this calendar.'
             for value in ids:
-                entry = calendars.get(value, {}) if isinstance(calendars, dict) else {}
-                if not isinstance(entry, dict):
-                    entry = {}
+                entry = calendars.get(value) if isinstance(calendars, dict) else None
+                # A missing or malformed entry (including a group ID, which Google
+                # reports under "groups") is unknown, never free.
+                if not isinstance(entry, dict) or not isinstance(entry.get('busy', []), list) or entry.get('errors'):
+                    busy[value] = {'busy': [], 'error': unavailable}
+                    continue
                 intervals = [{'start': row['start'], 'end': row['end']} for row in entry.get('busy', [])
                              if isinstance(row, dict) and isinstance(row.get('start'), str) and isinstance(row.get('end'), str)]
                 busy[value] = {'busy': intervals}
-                if entry.get('errors'):
-                    busy[value]['error'] = 'Free/busy information is not available for this calendar.'
             return {'time_min': start, 'time_max': end, 'calendars': busy}
         return run
 

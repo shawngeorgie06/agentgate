@@ -102,6 +102,7 @@ class GoogleConnection:
             self._generation += 1
             self._disconnected = True
             self.provider._suspended = True
+            self.provider._connection_generation = getattr(self.provider, '_connection_generation', 0) + 1
             names = set(self.broker.store.list_names())
             remove = tuple(name for name in (self.token_name, self.account_name) if name in names)
             if remove:
@@ -189,6 +190,7 @@ class GoogleConnection:
             self.provider._credentials = None
             self.provider._service = None
             self._disconnected = False
+            self.provider._connection_generation = getattr(self.provider, '_connection_generation', 0) + 1
             self.provider._suspended = False
             self._committed_job_generation = job_generation
             self._committed_account = {'email': account_email}
@@ -198,6 +200,7 @@ class GoogleConnection:
             if generation != self._generation or self._disconnected:
                 return False
             self.provider._suspended = True
+            self.provider._connection_generation = getattr(self.provider, '_connection_generation', 0) + 1
             return True
 
     def _restore_after_failure(self, generation: int, job_generation: int) -> None:

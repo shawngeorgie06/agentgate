@@ -174,8 +174,9 @@ class GoogleConnection:
         except Exception as exc:
             if job_generation == self._job_generation:
                 self._job = {'active': False, 'state': 'failed', 'error': self._failure_text(exc)}
-            self._audit('failed')
+            # Restore first: a full disk can make the audit fail too, and must not leave the service suspended.
             await asyncio.to_thread(self._restore_after_failure, generation, job_generation)
+            self._audit('failed')
         finally:
             if self._task is asyncio.current_task():
                 self._task = None

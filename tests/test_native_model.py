@@ -23,7 +23,8 @@ def compile_swift(source, output):
                              '-framework', 'Foundation', '-framework', 'FoundationModels'],
                             capture_output=True, text=True, timeout=300)
     if result.returncode:
-        pytest.fail('swiftc failed:\n' + result.stderr[-3000:], pytrace=False)
+        errors = [line for line in result.stderr.splitlines() if 'error:' in line]
+        pytest.fail('swiftc failed:\n' + '\n'.join(errors[:20] or [result.stderr[-3000:]]), pytrace=False)
 
 
 @pytest.fixture(scope='module')

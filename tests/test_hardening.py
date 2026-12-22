@@ -370,3 +370,24 @@ def test_calendar_text_errors_and_line_endings():
     with pytest.raises(Exception, match='control characters'):
         event_body(summary='S\x07', start='2026-01-01', end='2026-01-02')
     assert 'enabled' in http_error(403) and 'enabled' not in http_error(500)
+
+
+@pytest.mark.asyncio
+async def test_failed_reconnect_restores_the_service_even_if_auditing_fails(tmp_path, monkeypatch):
+    from broker.integrations import gmail as gmail_module
+    broker, _, gmail, _ = make_tools(tmp_path)
+
+    def connect(client_file, capture):
+        capture.store(TOKEN_NAME, 'token')
+        return 'me@example.test'
+
+    def full(*args, **kwargs):
+        raise OSError('disk full')
+    monkeypatch.setattr(gmail_module, 'connect', connect)
+    monkeypatch.setattr(broker.store, 'update', full)
+    monkeypatch.setattr(broker.audit, 'log', full)
+    connection = GmailConnection(broker, gmail, 'client.json')
+    connection.begin_reconnect()
+    task = connection._task
+    await asyncio.gather(task, return_exceptions=True)
+    assert connection.reconnect_status()['state'] == 'failed' and gmail._suspended is False

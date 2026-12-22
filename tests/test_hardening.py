@@ -385,9 +385,24 @@ async def test_failed_reconnect_restores_the_service_even_if_auditing_fails(tmp_
         raise OSError('disk full')
     monkeypatch.setattr(gmail_module, 'connect', connect)
     monkeypatch.setattr(broker.store, 'update', full)
-    monkeypatch.setattr(broker.audit, 'log', full)
+    monkeypatch.setattr(broker.audit, 'log_applied', full)
     connection = GmailConnection(broker, gmail, 'client.json')
     connection.begin_reconnect()
     task = connection._task
     await asyncio.gather(task, return_exceptions=True)
     assert connection.reconnect_status()['state'] == 'failed' and gmail._suspended is False
+
+
+@pytest.mark.asyncio
+async def test_applied_changes_are_reported_truthfully_when_the_audit_log_is_unwritable(tmp_path, monkeypatch, capsys):
+    async with dashboard(tmp_path) as (client, broker, *_):
+        def full(**entry):
+            raise OSError('disk full')
+        monkeypatch.setattr(broker.audit, 'log', full)
+        assert (await client.post('/api/mode', json={'mode': 'manual'})).json()['data'] == {'mode': 'manual'}
+        assert (await client.post('/api/connection-disconnect', json={'service': 'github'})).json()['ok']
+        shown = capsys.readouterr().err
+        assert 'mode:manual' in shown and 'connection:github' in shown
+        # Agents still get nothing that cannot be recorded.
+        with pytest.raises(OSError):
+            await broker.request_credential('agent', 'key')

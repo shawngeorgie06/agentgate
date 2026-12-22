@@ -54,8 +54,8 @@ class Broker:
         """Operator change of approval mode: persisted, audited, and applied to waiting agent requests."""
         state.write_mode(self.config.state_path, mode, updated_by="operator")
         self.invalidate_agent_requests()
-        self.audit.log(agent="operator", credential_requested=f"mode:{mode}", policy_matched="operator-settings",
-                       decision="completed", mode=mode, token_expiry=None)
+        self.audit.log_applied(agent="operator", credential_requested=f"mode:{mode}", policy_matched="operator-settings",
+                               decision="completed", mode=mode, token_expiry=None)
         return mode
 
     def toggle_mode(self) -> str:

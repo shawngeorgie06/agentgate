@@ -87,8 +87,12 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
     google_connections = {'gmail': (gmail_connection, gmail_mutation_lock),
                           'calendar': (calendar_connection, calendar_mutation_lock)}
 
+    def audit_applied(resource, change, decision):
+        broker.audit.log_applied(agent='operator', credential_requested=resource, policy_matched=change,
+                                 decision=decision, mode=state.read_mode(broker.config.state_path), token_expiry=None)
+
     def audit_connection(service, change, decision):
-        tools.audit('operator', f'connection:{service}', change, state.read_mode(broker.config.state_path), decision)
+        audit_applied(f'connection:{service}', change, decision)
 
     async def asset(request):
         names = {'app': 'index.html', 'app.js': 'app.js', 'app.css': 'app.css',

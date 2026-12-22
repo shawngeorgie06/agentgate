@@ -192,7 +192,7 @@ class GoogleConnection:
         return f'{self.label} reconnect failed. Try again.'
 
     def _audit(self, decision: str) -> None:
-        self.broker.audit.log(
+        self.broker.audit.log_applied(
             agent='operator', credential_requested=f'connection:{self.service}', policy_matched='connect',
             decision=decision, mode=state.read_mode(self.broker.config.state_path), token_expiry=None)
 

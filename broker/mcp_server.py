@@ -40,6 +40,7 @@ class Broker:
         self.audit = audit
         self.approvals = approvals
         self.agent_registry = None
+        self.bootstrap_credential = None  # (agent, path) enrolled from --token-file
         self.temporary_grants = None
         self.policy_revision = 0
         self.total_requests = 0

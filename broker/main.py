@@ -18,7 +18,7 @@ from broker.console import console_loop, open_terminal
 from broker.credential_store import CredentialStore, CredentialDecryptionError
 from broker.mcp_server import Broker, build_mcp
 from broker.http_auth import RegistryTokenVerifier, read_token_file
-from broker.agent_registry import AgentRegistry
+from broker.agent_registry import AgentRegistry, AgentRegistryError
 from broker.imessage_service import ERR_LEDGER, IMessageService, UnavailableIMessageService
 from broker.imessage_state import MessageLedgerError
 
@@ -94,7 +94,10 @@ async def _run_locked(
     if http:
         agents_path = config.agents_path or os.path.join(os.path.dirname(config.credentials_path), 'agents.sqlite3')
         registry = AgentRegistry(agents_path)
-        registry.import_token(bootstrap_agent, read_token_file(token_file))
+        try:
+            registry.import_token(bootstrap_agent, read_token_file(token_file))
+        except AgentRegistryError as exc:
+            raise ConfigError(f'Could not enroll the --token-file credential as {bootstrap_agent}: {exc}') from None
         auth = RegistryTokenVerifier(registry)
     terminal = None if keychain_helper else open_terminal()
     tasks = []
@@ -118,6 +121,8 @@ async def _run_locked(
             master_password = resolve_master_password(config)
         broker = build_broker(config, master_password)
         broker.agent_registry = registry
+        if registry is not None:
+            broker.bootstrap_credential = (bootstrap_agent, Path(token_file).expanduser().absolute())
         if registry is not None:
             from broker.grants import TemporaryGrants
             broker.temporary_grants = TemporaryGrants(registry)

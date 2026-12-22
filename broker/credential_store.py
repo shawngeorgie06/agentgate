@@ -49,7 +49,7 @@ class CredentialStore:
                 return json.load(fh)
         return {"salt": _b64e(os.urandom(_SALT_LEN)), "credentials": {}}
 
-    def _write(self, data: dict) -> None:
+    def _write(self, data: dict, check=None) -> None:
         directory = os.path.dirname(os.path.abspath(self._path))
         os.makedirs(directory, mode=0o700, exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix='.agentgate-credentials-', dir=directory)
@@ -58,14 +58,16 @@ class CredentialStore:
                 json.dump(data, stream, indent=2)
                 stream.flush()
                 os.fsync(stream.fileno())
+            if check is not None:
+                check(temporary)
             os.replace(temporary, self._path)
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
 
-    def _derive_key(self, salt: bytes) -> bytes:
+    def _derive_key(self, salt: bytes, password: bytes | None = None) -> bytes:
         return hash_secret_raw(
-            secret=self._password,
+            secret=self._password if password is None else password,
             salt=salt,
             time_cost=_ARGON2_TIME_COST,
             memory_cost=_ARGON2_MEMORY_COST,
@@ -118,6 +120,28 @@ class CredentialStore:
         with self._lock:
             for name in self._data["credentials"]:
                 self.retrieve(name)
+
+    def change_password(self, new_password: str) -> None:
+        """Re-encrypt every credential under a new password and salt, replacing the file in one step."""
+        with self._lock:
+            plaintext = {name: self.retrieve(name) for name in self._data["credentials"]}
+            salt = os.urandom(_SALT_LEN)
+            password = new_password.encode("utf-8")
+            key = self._derive_key(salt, password)
+            entries = {}
+            for name, value in plaintext.items():
+                nonce = os.urandom(_NONCE_LEN)
+                entries[name] = {"nonce": _b64e(nonce),
+                                 "ciphertext": _b64e(AESGCM(key).encrypt(nonce, value.encode("utf-8"), None))}
+            candidate = {**self._data, "salt": _b64e(salt), "credentials": entries}
+
+            def check(path: str) -> None:
+                # Read the new file back before it replaces the only copy.
+                saved = CredentialStore(path, new_password)
+                if {name: saved.retrieve(name) for name in saved.list_names()} != plaintext:
+                    raise CredentialDecryptionError("the re-encrypted credentials could not be read back")
+            self._write(candidate, check)
+            self._data, self._key, self._password = candidate, key, password
 
     def list_names(self) -> list[str]:
         with self._lock:

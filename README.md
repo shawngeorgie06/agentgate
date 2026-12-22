@@ -7,7 +7,7 @@ It runs on your own machine. On macOS it can run in the background as a login se
 ## What it does
 
 - **Encrypted credential store:** Argon2id key derivation and AES-256-GCM encryption, with a per-credential salt and nonce. Gmail, GitHub and Google Calendar tokens never leave the broker.
-- **Agent identities:** each agent gets its own bearer credential, which can expire or be revoked without a restart. A caller can't claim a different identity by passing another agent name.
+- **Agent identities:** each agent gets its own bearer credential, which can expire, be replaced or be revoked without a restart. A caller can't claim a different identity by passing another agent name.
 - **Policies and permissions:** YAML policies with time windows and auto-approval rules for API keys. Per-agent allow, ask or deny rules for Gmail, GitHub and Google Calendar, plus temporary grants of 1–1440 minutes.
 - **Approvals:** sending email, creating GitHub issues, creating calendar events and adding policies always need your approval. Everything else follows the current mode (AUTO or MANUAL) and the matching policy.
 - **Gmail:** search, read and create drafts. Sending a draft needs approval.
@@ -53,6 +53,8 @@ echo "<your-api-key>" | python -m cli.commands cred-store anthropic-api-key
 ```
 
 Run on a terminal, `cred-store` asks for the value without showing it. Commands that change the credential store check the master password first and refuse to run while a broker is using the store.
+
+Change the master password with `python -m cli.commands password-change` while the broker is stopped. It asks for the current password, then the new one twice, and re-encrypts everything in one step. On macOS, [update the saved unlock](docs/background.md#change-the-master-password) too.
 
 Other operator commands are `cred-list`, `cred-delete`, `policy-validate`, `status`, `gmail-connect`, `gmail-disconnect` and `mcp-token-create`.
 

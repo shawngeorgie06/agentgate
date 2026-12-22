@@ -23,6 +23,7 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("cred-delete", help="delete a credential")
     d.add_argument("name")
     sub.add_parser("cred-list", help="list credential names")
+    sub.add_parser("password-change", help="change the master password")
     sub.add_parser("policy-validate", help="validate the policy file")
     sub.add_parser("status", help="print broker status")
     gmail = sub.add_parser("gmail-connect", help="connect Gmail using Google OAuth")
@@ -74,6 +75,20 @@ def _credential_value() -> str:
     if sys.stdin.isatty():
         return getpass.getpass("Credential value: ")
     return sys.stdin.readline().rstrip("\r\n")
+
+
+def _new_password() -> str:
+    """Read the new master password: twice from a terminal, or one line from stdin."""
+    if sys.stdin.isatty():
+        password = getpass.getpass("New master password: ")
+        if password != getpass.getpass("Repeat the new master password: "):
+            raise ConfigError("The new passwords did not match. Nothing was changed.")
+    else:
+        password = sys.stdin.readline().rstrip("\r\n")
+    # The upper limit and NUL rule match what the macOS Keychain helper can save.
+    if len(password) < 8 or len(password.encode("utf-8")) > 4096 or "\x00" in password:
+        raise ConfigError("The new master password must be 8 to 4096 characters. Nothing was changed.")
+    return password
 
 
 def run(
@@ -151,6 +166,24 @@ def _run(args: argparse.Namespace, config: Config, master_password: str | None) 
             print(f"no such credential '{args.name}'", file=sys.stderr)
             return 1
         print(f"deleted credential '{args.name}'")
+        return 0
+
+    if args.command == "password-change":
+        if not os.path.exists(config.credentials_path):
+            print("There is no credential file yet. The first broker start sets the master password.", file=sys.stderr)
+            return 1
+        with _editable_store(config, master_password) as store:
+            try:
+                store.change_password(_new_password())
+            except (OSError, CredentialDecryptionError):
+                print("Could not save the re-encrypted credentials. The old password still works.", file=sys.stderr)
+                return 1
+        print("Master password changed. Use the new one the next time the broker starts, "
+              "and update AGENTGATE_MASTER_PASSWORD if you set it.")
+        if sys.platform == "darwin":
+            print("If AgentGate starts at login, open AgentGate.app and choose \"Set up saved unlock…\" "
+                  "to save the new password.")
+        print("Old backups of the credential file still open with the old password.")
         return 0
 
     if args.command == "cred-list":

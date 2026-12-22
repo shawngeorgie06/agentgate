@@ -11,3 +11,4 @@ select{font:inherit;padding:11px 13px;border:1px solid #d8e0d7;border-radius:8px
 .imessage-confirm{margin-top:14px;padding:16px;border:1px solid var(--line);border-radius:10px;background:#fbfbf8}.imessage-confirm p{margin-top:0}
 .imessage-style{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}.imessage-style h4{margin:0 0 6px}
 .approval-list{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}.approval-list[hidden]{display:none}.approval-list button{text-align:left}.approval-list small{display:block;opacity:.7;margin-top:3px;overflow-wrap:anywhere}.approval-list button[aria-pressed=true]{border-color:var(--green);background:#edf3ed}#notify-button{margin-bottom:14px}
+.agent-card>button+button{margin-left:8px}

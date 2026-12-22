@@ -8,7 +8,7 @@ const token = sessionStorage.getItem('agentgate-operator');
 let nextDraftPage = null, draftsGeneration = 0;
 let nextPage = null, pendingId = null, activeView = 'agents', inboxGeneration = 0;
 let viewController = null, viewGeneration = 0;
-let revokeAgentId = null, revokeAgentName = null;
+let reissueAgentId = null, revokeAgentId = null, revokeAgentName = null;
 function node(tag, text, cls) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
 function notice(message, error = false) { $('notice').textContent = message; $('notice').classList.toggle('error', error); $('notice').hidden = !message; }
 async function api(action, options = {}) {
@@ -223,6 +223,14 @@ async function loadAgents() {
     detail(card, 'Created', formatDate(agent.created_at));
     detail(card, 'Expires', agent.expires_at ? formatDate(agent.expires_at) : 'No expiry (migrated credential)');
     if (agent.revoked_at) detail(card, 'Revoked', formatDate(agent.revoked_at));
+    if (['active', 'expired'].includes(agent.status)) {
+      const replace = node('button', 'Replace credential');
+      replace.addEventListener('click', () => {
+        reissueAgentId = agent.id; $('reissue-form').reset();
+        $('reissue-message').textContent = `${agent.name || agent.id} gets a new credential file and keeps its permissions. Its current credential stops working at once, and requests it has waiting are cancelled.`;
+        $('reissue-dialog').showModal();
+      }); card.append(replace);
+    }
     if (agent.status === 'active') {
       const button = node('button', 'Revoke access', 'danger');
       button.addEventListener('click', () => {
@@ -237,9 +245,9 @@ async function loadAgents() {
 function formatDate(value) {
   const date = new Date(value || ''); return Number.isNaN(date.getTime()) ? (value || '—') : date.toLocaleString();
 }
-function showRegistrationResult(agent, credentialPath) {
+function showRegistrationResult(agent, credentialPath, heading = 'Identity registered') {
   const result = $('registration-result'); result.replaceChildren(); result.hidden = false;
-  const title = node('h2', 'Identity registered');
+  const title = node('h2', heading);
   const message = node('p', 'The credential was saved locally with private file permissions. Keep this path available to the agent process.');
   const pathLabel = node('div', 'Credential file', 'detail-label');
   const pathValue = node('div', credentialPath, 'credential-path');
@@ -366,7 +374,19 @@ $('confirm-revoke').addEventListener('click', async e => {
   catch (error) { notice(error.message, true); }
   finally { button.disabled = false; }
 });
-$('mode-button').addEventListener('click', async () => { 
+$('reissue-cancel').addEventListener('click', () => $('reissue-dialog').close());
+$('reissue-form').addEventListener('submit', async e => {
+  e.preventDefault(); if (!reissueAgentId) return;
+  const button = e.target.querySelector('[type=submit]'); button.disabled = true;
+  try {
+    const data = await post('agent-reissue', {id: reissueAgentId, ttl_hours: Number(new FormData(e.target).get('ttl_hours'))});
+    $('reissue-dialog').close(); reissueAgentId = null;
+    showRegistrationResult(data.agent, data.credential_path, `New credential for ${data.agent.name}`); $('registration-result').scrollIntoView({block: 'center'});
+    notice('Credential replaced. Restart the agent if it does not reread its credential file.'); await loadAgents();
+  } catch (error) { $('reissue-dialog').close(); notice(error.message, true); }
+  finally { button.disabled = false; }
+});
+$('mode-button').addEventListener('click', async () => {
   if (!currentMode) return;
   const mode = currentMode === 'auto' ? 'manual' : 'auto'; $('mode-button').disabled = true;
   try { await post('mode', {mode}); notice((mode === 'auto' ? 'Trusted policies are in effect.' : 'Every agent request now asks you.') + ' Waiting agent requests were cancelled.'); await pollStatus(); }

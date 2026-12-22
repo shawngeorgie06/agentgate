@@ -24,6 +24,12 @@ Apple describes the lifecycle and plist configuration in [Creating Launch Daemon
 
 The native app is built with the system Swift compiler and signed locally with the stable bundle identifier `com.agentgate.app`. Building or updating it does not itself read or write Keychain items or activate a service. The staged app is compiled, signed, and verified before replacing an existing installation. A locally signed app update can trigger another macOS Keychain access prompt because its code changes. Keep the private configuration directory outside the source repository.
 
+## Change the master password
+
+1. In **AgentGate.app**, choose **Disable automatic startup…** to stop the broker.
+2. Run `.venv/bin/python -m cli.commands password-change` with `CREDENTIALS_PATH` set to `~/.config/agentgate/credentials.json`. Enter the current password, then the new one twice.
+3. Choose **Enable automatic startup**, then **Set up saved unlock…** and enter the new password. Until you do, the service pauses because its saved password is out of date.
+
 ## Build and install
 
 The existing Gmail/GitHub setup and private credentials are reused. Developers can build the opener and install its definition with:

@@ -18,14 +18,20 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def compile_swift(source, output):
+    result = subprocess.run([shutil.which('swiftc'), '-parse-as-library', str(source), '-o', str(output),
+                             '-framework', 'Foundation', '-framework', 'FoundationModels'],
+                            capture_output=True, text=True, timeout=300)
+    if result.returncode:
+        pytest.fail('swiftc failed:\n' + result.stderr[-3000:], pytrace=False)
+
+
 @pytest.fixture(scope='module')
 def local_model(tmp_path_factory):
     directory = tmp_path_factory.mktemp('native-model')
     helper = directory / 'agentgate-model'
     source = Path(__file__).resolve().parents[1] / 'native/AgentGateModel.swift'
-    subprocess.run([shutil.which('swiftc'), '-parse-as-library', str(source), '-o', str(helper),
-                    '-framework', 'Foundation', '-framework', 'FoundationModels'], check=True,
-                   capture_output=True, timeout=120)
+    compile_swift(source, helper)
     helper.chmod(0o700)
     model = AppleModel(helper)
     result = model.availability()
@@ -369,9 +375,7 @@ def test_rendering_keeps_other_emails_after_failure_and_handles_empty_fields(tmp
     check = tmp_path / 'render.swift'
     check.write_text(source)
     binary = tmp_path / 'render'
-    subprocess.run([shutil.which('swiftc'), '-parse-as-library', str(check), '-o', str(binary),
-                    '-framework', 'Foundation', '-framework', 'FoundationModels'],
-                   check=True, capture_output=True, timeout=120)
+    compile_swift(check, binary)
     result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr[:1200]
     assert 'Failed sender: Source subject' in result.stdout

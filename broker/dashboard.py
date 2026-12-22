@@ -371,13 +371,13 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                     try:
                         agent = registry.reissue(agent_id, ttl_hours, install)
                     except (AgentRegistryError, OSError) as exc:
-                        tools.audit('operator', 'agent:reissue', agent_id, state.read_mode(broker.config.state_path), 'failed')
+                        audit_applied('agent:reissue', agent_id, 'failed')
                         reason = (str(exc) if isinstance(exc, AgentRegistryError)
                                   else 'Could not save the new credential file. The current credential still works.')
                         return JSONResponse({'ok': False, 'reason': reason}, status_code=400, headers=headers)
                     # Requests made with the old credential can no longer succeed.
                     broker.approvals.reject_agent_requests(agent_id)
-                    tools.audit('operator', 'agent:reissue', agent_id, state.read_mode(broker.config.state_path), 'completed')
+                    audit_applied('agent:reissue', agent_id, 'completed')
                     data = {'agent': agent, 'credential_path': str(path)}
                 elif action == 'agent-revoke':
                     agent_id = payload.get('id')

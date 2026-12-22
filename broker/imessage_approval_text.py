@@ -15,7 +15,7 @@ from email.utils import format_datetime, getaddresses, parsedate_to_datetime
 
 EMAIL_SEND = 'gmail:send'
 GITHUB_WRITE = 'github:write'
-READ_PERMISSIONS = {'gmail:read': 'Gmail', 'github:read': 'GitHub'}
+READ_PERMISSIONS = {'gmail:read': 'Gmail', 'github:read': 'GitHub', 'calendar:read': 'Google Calendar'}
 SUMMARY_LIMIT = 300
 BODY_LIMIT = 200
 

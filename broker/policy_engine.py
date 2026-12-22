@@ -65,6 +65,13 @@ class PolicyEngine:
             for field in _REQUIRED_FIELDS:
                 if field not in pol:
                     errors.append(f"policy '{pol.get('name', i)}' missing required field '{field}'")
+            # YAML quoting mistakes must not change access: bool("false") is True.
+            for field in ("name", "agent", "credential"):
+                if field in pol and (not isinstance(pol[field], str) or not pol[field]):
+                    errors.append(f"policy '{pol.get('name', i)}' field '{field}' must be non-empty text")
+            for field in ("auto_approve", "escalate"):
+                if field in pol and not isinstance(pol[field], bool):
+                    errors.append(f"policy '{pol.get('name', i)}' field '{field}' must be true or false, without quotes")
             tw = pol.get("time_window")
             if tw is not None:
                 if not isinstance(tw, dict) or "start" not in tw or "end" not in tw:

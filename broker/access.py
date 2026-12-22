@@ -5,6 +5,7 @@ import asyncio
 from typing import Any, Callable
 
 from broker import state
+from broker.approval import ApprovalQueueFull
 
 
 ACCESS_CHANGED = "Agent access is no longer active, or permissions changed or expired."
@@ -118,6 +119,9 @@ class AccessController:
             )
         except asyncio.TimeoutError:
             self._audit(agent, resource, policy, mode, "expired")
+            return False
+        except ApprovalQueueFull:
+            self._audit(agent, resource, "pending-limit", mode, "denied")
             return False
         if approved and identity_guard is not None and not identity_guard():
             approved = False

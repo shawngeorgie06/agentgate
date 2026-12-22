@@ -50,6 +50,17 @@ class CalendarError(Exception):
         return str(self)
 
 
+class CalendarSetupError(CalendarError):
+    """A sign-in failure with fixed text the operator can act on."""
+
+
+def http_error(status: int) -> str:
+    """Safe text for an API failure, with the fix for the most common setup mistake."""
+    hint = (" Check that the Google Calendar API is enabled for your OAuth client's Google Cloud project,"
+            ' and that this account can use the calendar.') if status == 403 else ''
+    return f'Google Calendar API request failed (HTTP {status}).{hint}'
+
+
 def connect(client_file: str, store: CredentialStore) -> str:
     # Installed-app flow validates OAuth state and uses PKCE on a loopback callback.
     flow = InstalledAppFlow.from_client_secrets_file(
@@ -62,12 +73,15 @@ def connect(client_file: str, store: CredentialStore) -> str:
             authorization_prompt_message='Opening Google sign-in in your browser.',
         )
     if not credentials.refresh_token:
-        raise CalendarError('Google did not issue offline access; reconnect Google Calendar.')
+        raise CalendarSetupError('Google did not issue offline access; reconnect Google Calendar.')
     granted = credentials.granted_scopes
     if granted is not None and not set(SCOPES).issubset(granted):
-        raise CalendarError('Google Calendar read and event permissions are both required.')
+        raise CalendarSetupError('Google Calendar read and event permissions are both required.')
     service = build('calendar', 'v3', http=AuthorizedHttp(credentials, http=httplib2.Http(timeout=30)), cache_discovery=False)
-    primary = service.calendarList().get(calendarId='primary', fields='id').execute()
+    try:
+        primary = service.calendarList().get(calendarId='primary', fields='id').execute()
+    except HttpError as exc:
+        raise CalendarSetupError(http_error(exc.resp.status)) from None
     store.store(TOKEN_NAME, credentials.to_json())
     return primary['id']
 
@@ -80,10 +94,16 @@ def event_id_for(agent: str, request_id: str) -> str:
 
 
 def _text(value: object, label: str, *, maximum: int, required: bool = False, single_line: bool = True) -> str:
-    if not isinstance(value, str) or len(value) > maximum or _CONTROL.search(value):
+    if not isinstance(value, str):
+        raise CalendarError(f'{label} must be text.')
+    if not single_line:
+        value = value.replace('\r\n', '\n')  # Windows line endings are ordinary text.
+    if len(value) > maximum:
         raise CalendarError(f'{label} must be text of at most {maximum} characters.')
     if single_line and ('\n' in value or '\r' in value):
         raise CalendarError(f'{label} must be a single line.')
+    if _CONTROL.search(value):
+        raise CalendarError(f'{label} must not contain control characters.')
     if required and not value.strip():
         raise CalendarError(f'{label} is required.')
     return value
@@ -306,7 +326,7 @@ class Calendar:
                     raise CalendarError('Google authorization needs renewal. Reconnect Google Calendar.') from None
                 if status == 404:
                     raise CalendarError('That calendar was not found or is not shared with this account.') from None
-                raise CalendarError(f'Google Calendar API request failed (HTTP {status}).') from None
+                raise CalendarError(http_error(status)) from None
             except (OSError, TimeoutError, TransportError, httplib2.HttpLib2Error, requests.RequestException):
                 raise CalendarError('Google Calendar could not be reached. Check your connection.') from None
 
@@ -422,7 +442,7 @@ class Calendar:
         if response.status_code == 404:
             raise CalendarError('That calendar was not found or is not shared with this account.')
         if response.status_code != 200:
-            raise CalendarError(f'Google Calendar API request failed (HTTP {response.status_code}).')
+            raise CalendarError(http_error(response.status_code))
         try:
             result = response.json()
         except ValueError:

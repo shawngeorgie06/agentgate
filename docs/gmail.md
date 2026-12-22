@@ -69,7 +69,7 @@ HTTP agent names are bound to enrolled credentials by the server. An optional su
 
 Results use `{ok, data}` on success and `{ok: false, reason}` on refusal or failure. No tool returns OAuth tokens. The audit log records access decisions and operation completion/failure without email bodies, recipients, or tokens.
 
-The original draft is **retained** after sending so concurrent user edits are not deleted. A persisted encrypted ledger blocks repeat send attempts for the same draft ID, including after restart. Network failures can leave delivery uncertain: check Gmail's Sent folder before creating another draft. Do not automatically retry sends. This is not a general multi-process or exactly-once delivery system.
+The original draft is **retained** after sending so concurrent user edits are not deleted. A persisted encrypted ledger blocks repeat send attempts for the same draft ID, including after restart. The attempt is recorded just before the request goes to Gmail, so a failure before that, such as an expired sign-in, leaves the draft sendable. Network failures can leave delivery uncertain: check Gmail's Sent folder before creating another draft. Do not automatically retry sends. This is not a general multi-process or exactly-once delivery system.
 
 ## Approval and headless clients
 

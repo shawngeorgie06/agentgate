@@ -1,0 +1,6 @@
+# Only broker/, cli/ and requirements.txt belong in the image. Keep secrets out of the build context.
+*
+!broker/
+!cli/
+!requirements.txt
+**/__pycache__/

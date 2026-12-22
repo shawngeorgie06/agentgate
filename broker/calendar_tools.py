@@ -5,12 +5,12 @@ import asyncio
 import hashlib
 import json
 import re
-import threading
 from typing import TYPE_CHECKING
 
 from fastmcp import FastMCP
 
 from broker.access import ACCESS_CHANGED, AccessController, AccessError
+from broker.attempts import AttemptLedger
 from broker.integrations.calendar import (
     ACCOUNT_NAME, INTERNAL_PREFIX, Calendar, CalendarError, event_body, event_id_for, validate_calendar_id,
 )
@@ -28,13 +28,8 @@ class CalendarTools:
         self.broker = broker
         self.calendar = calendar
         self.access = AccessController(broker)
-        self._attempt_lock = threading.RLock()
         self._ledger_name = INTERNAL_PREFIX + 'calendar-attempts'
-        try:
-            stored = json.loads(broker.store.retrieve(self._ledger_name))
-            self._attempts = set(stored) if isinstance(stored, list) else set()
-        except (KeyError, ValueError, TypeError):
-            self._attempts: set[str] = set()
+        self._attempts = AttemptLedger(broker.store, self._ledger_name)
 
     def _audit(self, agent: str, resource: str, operation: str, decision: str):
         from broker import state
@@ -63,9 +58,8 @@ class CalendarTools:
         # Only a hash of the agent and request ID is persisted. A stable caller
         # request ID makes duplicate submissions safe across reconnects and restarts.
         attempt_key = hashlib.sha256(f'{agent}\0{request_id}'.encode('utf-8')).hexdigest()
-        with self._attempt_lock:
-            if attempt_key in self._attempts:
-                return {'ok': False, 'reason': 'This event request already has an attempt. Check Google Calendar before retrying.'}
+        if attempt_key in self._attempts:
+            return {'ok': False, 'reason': 'This event request already has an attempt. Check Google Calendar before retrying.'}
         try:
             calendar_id = validate_calendar_id(calendar_id)
             body = event_body(summary=summary, start=start, end=end, time_zone=time_zone,
@@ -94,11 +88,8 @@ class CalendarTools:
                 raise AccessError(ACCESS_CHANGED)
             # Persist immediately before the single POST. If the transport outcome
             # is uncertain, the marker stays so caller retries cannot duplicate it.
-            with self._attempt_lock:
-                if attempt_key in self._attempts:
-                    raise CalendarError('This event request already has an attempt. Check Google Calendar before retrying.')
-                self._attempts.add(attempt_key)
-                self.broker.store.store(self._ledger_name, json.dumps(sorted(self._attempts)))
+            if not self._attempts.add(attempt_key):
+                raise CalendarError('This event request already has an attempt. Check Google Calendar before retrying.')
             # The encrypted ledger write can block; access may change meanwhile.
             # The attempt stays recorded, so a retry is refused rather than duplicated.
             if not guard():

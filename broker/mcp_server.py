@@ -10,7 +10,7 @@ import yaml
 from fastmcp import FastMCP
 
 from broker import state
-from broker.approval import ApprovalQueue, issue_token
+from broker.approval import ApprovalQueue, ApprovalQueueFull, issue_token
 from broker.audit import AuditLogger
 from broker.config import Config
 from broker.credential_store import CredentialStore
@@ -18,6 +18,10 @@ from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.gmail_tools import register_gmail_tools
 from broker.policy_engine import PolicyEngine, PolicyError
 from fastmcp.server.dependencies import get_access_token
+
+
+MAX_CREDENTIAL_NAME = 256
+TOO_MANY_PENDING = "This agent has too many requests waiting for approval. Wait for the operator to answer them."
 
 
 class Broker:
@@ -46,6 +50,17 @@ class Broker:
         self.policy_revision += 1
         self.approvals.reject_agent_requests()
 
+    def set_mode(self, mode: str) -> str:
+        """Operator change of approval mode: persisted, audited, and applied to waiting agent requests."""
+        state.write_mode(self.config.state_path, mode, updated_by="operator")
+        self.invalidate_agent_requests()
+        self.audit.log(agent="operator", credential_requested=f"mode:{mode}", policy_matched="operator-settings",
+                       decision="completed", mode=mode, token_expiry=None)
+        return mode
+
+    def toggle_mode(self) -> str:
+        return self.set_mode("manual" if state.read_mode(self.config.state_path) == "auto" else "auto")
+
     def _deny_inactive_identity(self, agent: str, credential: str) -> dict:
         self.audit.log(
             agent=agent, credential_requested=credential, policy_matched="identity-check",
@@ -59,6 +74,15 @@ class Broker:
             return self._deny_inactive_identity(agent, credential)
         self.total_requests += 1
         mode = state.read_mode(self.config.state_path)
+
+        # Names are shown to the operator and logged, so refuse hidden characters and floods of text.
+        if not 0 < len(credential) <= MAX_CREDENTIAL_NAME or not credential.isprintable():
+            self.audit.log(
+                agent=agent, credential_requested="invalid-name", policy_matched="name-check",
+                decision="denied", mode=mode, token_expiry=None,
+            )
+            return {"granted": False, "token": None, "token_expiry": None,
+                    "value": None, "reason": "Credential name is not valid."}
 
         if credential.startswith(INTERNAL_PREFIX):
             self.audit.log(
@@ -146,6 +170,13 @@ class Broker:
                 "value": None,
                 "reason": "escalation timed out",
             }
+        except ApprovalQueueFull:
+            self.audit.log(
+                agent=agent, credential_requested=credential, policy_matched="pending-limit",
+                decision="denied", mode=mode, token_expiry=None,
+            )
+            return {"granted": False, "token": None, "token_expiry": None,
+                    "value": None, "reason": TOO_MANY_PENDING}
         if approved:
             if identity_guard is not None and not identity_guard():
                 return self._deny_inactive_identity(agent, credential)
@@ -217,6 +248,9 @@ class Broker:
         except asyncio.TimeoutError:
             self._audit_policy_add(agent, resource, "expired")
             return {"added": False, "reason": f"policy change escalation timed out for '{resource.removeprefix('policy.add:')}'"}
+        except ApprovalQueueFull:
+            self._audit_policy_add(agent, resource, "denied")
+            return {"added": False, "reason": TOO_MANY_PENDING}
         if not approved:
             self._audit_policy_add(agent, resource, "denied")
             return {"added": False, "reason": f"policy '{resource.removeprefix('policy.add:')}' change denied by operator"}

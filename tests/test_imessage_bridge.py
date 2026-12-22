@@ -359,6 +359,7 @@ def test_paired_chat_id_must_be_positive_int(tmp_path):
         assert error.value.code == 'invalid_input'
 
 
+@pytest.mark.skipif(not hasattr(os.stat_result, 'st_birthtime'), reason='File creation time needs macOS.')
 def test_database_identity_uses_stat_not_contents(tmp_path):
     db = tmp_path / 'chat.db'
     db.write_bytes(b'SECRET MESSAGE BODY')
@@ -397,6 +398,7 @@ def test_database_identity_changes_when_the_file_is_replaced(tmp_path):
     assert bridge.database_identity() != before
 
 
+@pytest.mark.skipif(not hasattr(os.stat_result, 'st_birthtime'), reason='File creation time needs macOS.')
 def test_database_identity_changes_when_a_new_file_reuses_the_inode(tmp_path, monkeypatch):
     db = tmp_path / 'chat.db'
     db.write_bytes(b'x')

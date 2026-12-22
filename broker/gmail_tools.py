@@ -9,6 +9,7 @@ from fastmcp import FastMCP
 
 from broker import state
 from broker.access import AccessController, AccessError
+from broker.attempts import AttemptLedger
 from broker.integrations.gmail import Gmail, GmailError, ReplyDraftValidationError, INTERNAL_PREFIX
 
 if TYPE_CHECKING:
@@ -20,12 +21,9 @@ class GmailTools:
         self.broker = broker
         self.gmail = gmail
         self.access = AccessController(broker)
-        self._send_lock = asyncio.Lock()
+        self._sending: set[str] = set()
         self._ledger_name = INTERNAL_PREFIX + 'gmail-send-attempts'
-        try:
-            self._sent_drafts = set(json.loads(broker.store.retrieve(self._ledger_name)))
-        except KeyError:
-            self._sent_drafts: set[str] = set()
+        self._sent_drafts = AttemptLedger(broker.store, self._ledger_name)
 
     def audit(self, agent: str, resource: str, policy: str, mode: str, decision: str):
         self.broker.audit.log(
@@ -80,6 +78,11 @@ class GmailTools:
         except GmailError as exc:
             self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'failed')
             return {'ok': False, 'reason': str(exc)}
+        except Exception:
+            # Unexpected provider data must still be audited, without exposing exception text.
+            self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'failed')
+            suffix = ' Check Gmail Drafts before retrying; a draft may exist.' if operation in _CREATES else ''
+            return {'ok': False, 'reason': 'Gmail operation failed.' + suffix}
         self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'completed')
         return {'ok': True, 'data': data}
 
@@ -94,67 +97,91 @@ class GmailTools:
                          trusted_operator: bool = False) -> dict:
         if trusted_operator:
             agent, identity_guard = 'operator', None
-        async with self._send_lock:
-            draft_guard = self.access_guard(agent, 'gmail:draft', identity_guard,
-                                            trusted_operator=trusted_operator)
-            send_guard = self.access_guard(agent, 'gmail:send', identity_guard,
-                                           trusted_operator=trusted_operator)
-            identity_guard = send_guard
-            if identity_guard is not None and not identity_guard():
-                self.audit(agent, 'gmail:send', 'identity-check', state.read_mode(self.broker.config.state_path), 'denied')
-                return {'ok': False, 'reason': 'Agent access is no longer active, or permissions changed.'}
-            if draft_id in self._sent_drafts:
-                return {'ok': False, 'reason': 'This draft already has a send attempt. Check Gmail before creating another draft.'}
-            # Access to draft contents must itself be authorized.
-            if not await self.authorize(agent, 'gmail:draft', identity_guard=draft_guard,
-                                        trusted_operator=trusted_operator):
-                return {'ok': False, 'reason': 'Draft access denied or approval timed out.'}
+        # The same draft is never reviewed twice at once, but one agent's unanswered
+        # request must not hold up another send, including the operator's own.
+        if draft_id in self._sending:
+            return {'ok': False, 'reason': 'This draft already has a send request in progress.'}
+        self._sending.add(draft_id)
+        try:
+            return await self._send_draft(agent, draft_id, identity_guard, trusted_operator)
+        finally:
+            self._sending.discard(draft_id)
+
+    async def _send_draft(self, agent: str, draft_id: str, identity_guard, trusted_operator: bool) -> dict:
+        draft_guard = self.access_guard(agent, 'gmail:draft', identity_guard, trusted_operator=trusted_operator)
+        send_guard = self.access_guard(agent, 'gmail:send', identity_guard, trusted_operator=trusted_operator)
+
+        def audit_send(decision):
+            self.audit(agent, 'gmail:send', 'send', state.read_mode(self.broker.config.state_path), decision)
+
+        if not send_guard():
+            self.audit(agent, 'gmail:send', 'identity-check', state.read_mode(self.broker.config.state_path), 'denied')
+            return {'ok': False, 'reason': _ACCESS_LOST}
+        if draft_id in self._sent_drafts:
+            return {'ok': False, 'reason': _ALREADY_ATTEMPTED}
+        # Access to draft contents must itself be authorized.
+        if not await self.authorize(agent, 'gmail:draft', identity_guard=draft_guard,
+                                    trusted_operator=trusted_operator):
+            return {'ok': False, 'reason': 'Draft access denied or approval timed out.'}
+        try:
+            snapshot = await asyncio.to_thread(self.gmail.call, 'snapshot', before_dispatch=_identity_callback(draft_guard), draft_id=draft_id)
+        except IdentityError:
+            self.audit(agent, 'gmail:draft', 'snapshot', state.read_mode(self.broker.config.state_path), 'denied')
+            return {'ok': False, 'reason': _ACCESS_LOST}
+        except GmailError as exc:
+            return {'ok': False, 'reason': str(exc)}
+        details = json.dumps({'draft_id': draft_id, **snapshot['preview']}, ensure_ascii=True, indent=2)
+        if not await self.authorize(agent, 'gmail:send', details=details, identity_guard=send_guard,
+                                    trusted_operator=trusted_operator, require_approval=True):
+            return {'ok': False, 'reason': 'Send denied or approval timed out.'}
+
+        dispatch_started = False
+        check_access = _identity_callback(draft_guard, send_guard)
+
+        def on_dispatch():
+            nonlocal dispatch_started
+            # Record immediately before the single POST: a network failure can leave
+            # delivery uncertain, and a non-idempotent send is never retried. A failure
+            # before this point, such as a token refresh, leaves the draft sendable.
+            if not self._sent_drafts.add(draft_id):
+                raise GmailError(_ALREADY_ATTEMPTED)
+            # The encrypted ledger write can block; access may change meanwhile.
             try:
-                snapshot = await asyncio.to_thread(self.gmail.call, 'snapshot', before_dispatch=_identity_callback(draft_guard), draft_id=draft_id)
+                check_access()
             except IdentityError:
-                self.audit(agent, 'gmail:draft', 'snapshot', state.read_mode(self.broker.config.state_path), 'denied')
-                return {'ok': False, 'reason': 'Agent access is no longer active, or permissions changed.'}
-            except GmailError as exc:
-                return {'ok': False, 'reason': str(exc)}
-            details = json.dumps({'draft_id': draft_id, **snapshot['preview']}, ensure_ascii=True, indent=2)
-            if not await self.authorize(agent, 'gmail:send', details=details, identity_guard=identity_guard,
-                                        trusted_operator=trusted_operator, require_approval=True):
-                return {'ok': False, 'reason': 'Send denied or approval timed out.'}
-            # Mark before dispatch: network failures can leave delivery uncertain.
-            # Never retry a non-idempotent send automatically.
-            self._sent_drafts.add(draft_id)
-            self.broker.store.store(self._ledger_name, json.dumps(sorted(self._sent_drafts)))
-            try:
-                data = await asyncio.to_thread(self.gmail.call, 'send', before_dispatch=_identity_callback_all(draft_guard, send_guard), snapshot=snapshot)
-            except IdentityError:
-                # Revoke the in-memory marker only when no provider dispatch occurred.
-                # Gmail's before_dispatch runs immediately at the dispatch boundary.
                 self._sent_drafts.discard(draft_id)
-                self.broker.store.store(self._ledger_name, json.dumps(sorted(self._sent_drafts)))
-                self.audit(agent, 'gmail:send', 'send', state.read_mode(self.broker.config.state_path), 'denied')
-                return {'ok': False, 'reason': 'Agent access is no longer active, or permissions changed.'}
-            except GmailError as exc:
-                self.audit(agent, 'gmail:send', 'send', state.read_mode(self.broker.config.state_path), 'failed')
-                return {'ok': False, 'reason': str(exc) + ' Delivery may be uncertain; check Gmail before retrying.'}
-            self.audit(agent, 'gmail:send', 'send', state.read_mode(self.broker.config.state_path), 'completed')
-            return {'ok': True, 'data': data, 'draft_retained': True}
+                raise
+            dispatch_started = True
+
+        def uncertain():
+            return ' Delivery may be uncertain; check Gmail before retrying.' if dispatch_started else ' Nothing was sent.'
+
+        try:
+            data = await asyncio.to_thread(self.gmail.call, 'send', before_dispatch=check_access,
+                                           on_dispatch=on_dispatch, snapshot=snapshot)
+        except IdentityError:
+            audit_send('denied')
+            return {'ok': False, 'reason': _ACCESS_LOST}
+        except GmailError as exc:
+            audit_send('failed')
+            return {'ok': False, 'reason': str(exc) + uncertain()}
+        except Exception:
+            audit_send('failed')
+            return {'ok': False, 'reason': 'Gmail send failed.' + uncertain()}
+        audit_send('completed')
+        return {'ok': True, 'data': data, 'draft_retained': True}
 
 
 _CREATES = frozenset({'draft', 'reply_draft'})
+_ACCESS_LOST = 'Agent access is no longer active, or permissions changed.'
+_ALREADY_ATTEMPTED = 'This draft already has a send attempt. Check Gmail before creating another draft.'
 
 
 class IdentityError(AccessError):
     """Raised inside a provider worker when a captured identity is no longer active."""
 
 
-def _identity_callback(identity_guard):
-    def check():
-        if identity_guard is not None and not identity_guard():
-            raise IdentityError()
-    return check
-
-
-def _identity_callback_all(*guards):
+def _identity_callback(*guards):
     def check():
         if any(guard is not None and not guard() for guard in guards):
             raise IdentityError()

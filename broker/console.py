@@ -6,7 +6,6 @@ import select
 import os
 import json
 
-from broker import state
 from broker.mcp_server import Broker
 
 
@@ -65,7 +64,7 @@ async def console_loop(broker: Broker, terminal: Terminal) -> None:
             if command in ('q', 'quit', 'exit'):
                 return
             if command == 's':
-                mode = state.toggle_mode(broker.config.state_path)
+                mode = broker.toggle_mode()
                 terminal.write(f'[AgentGate] switched to {mode.upper()} mode\n')
             elif pending is not None and command == 'n':
                 broker.approvals.resolve(pending, False)

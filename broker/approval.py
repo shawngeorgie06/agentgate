@@ -15,6 +15,14 @@ def issue_token(ttl_minutes: int, now: datetime.datetime | None = None) -> tuple
     return token, expiry
 
 
+# One agent may not bury the operator, or other agents, under unanswered requests.
+MAX_PENDING_PER_AGENT = 20
+
+
+class ApprovalQueueFull(Exception):
+    """This agent already has too many requests waiting for the operator."""
+
+
 @dataclass
 class PendingRequest:
     agent: str
@@ -22,6 +30,7 @@ class PendingRequest:
     details: str | None = None
     request_id: str = field(default_factory=lambda: secrets.token_urlsafe(16))
     approval_code: str = field(default_factory=lambda: secrets.token_hex(3))
+    expires_at: str | None = None  # UTC; None waits indefinitely
     future: "asyncio.Future[bool] | None" = field(default=None)  # set in submit
 
 
@@ -33,8 +42,16 @@ class ApprovalQueue:
         self, agent: str, credential: str, timeout: float | None = None,
         details: str | None = None
     ) -> bool:
+        if agent != 'operator' and sum(
+                1 for r in self._queue if r.agent == agent and not r.future.done()) >= MAX_PENDING_PER_AGENT:
+            raise ApprovalQueueFull()
         loop = asyncio.get_running_loop()
-        req = PendingRequest(agent=agent, credential=credential, details=details, future=loop.create_future())
+        expires_at = None
+        if timeout is not None:
+            expires_at = (datetime.datetime.now(datetime.timezone.utc)
+                          + datetime.timedelta(seconds=timeout)).isoformat(timespec='seconds')
+        req = PendingRequest(agent=agent, credential=credential, details=details, expires_at=expires_at,
+                             future=loop.create_future())
         self._queue.append(req)
         try:
             if timeout is None:
@@ -60,9 +77,10 @@ class ApprovalQueue:
             request.future.set_result(approved)
         self._remove(request)
 
-    def reject_agent_requests(self) -> None:
+    def reject_agent_requests(self, agent: str | None = None) -> None:
+        """Deny waiting agent requests: all of them, or only those of one agent."""
         for request in list(self._queue):
-            if request.agent != 'operator':
+            if request.agent != 'operator' and agent in (None, request.agent):
                 self.resolve(request, False)
 
     def pending_count(self) -> int:

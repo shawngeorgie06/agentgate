@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import os
 import sys
+from pathlib import Path
 
 from broker import state
 from broker.config import Config, ConfigError
-from broker.credential_store import CredentialStore
-from broker.policy_engine import PolicyEngine
+from broker.credential_store import CredentialDecryptionError, CredentialStore
+from broker.integrations.gmail import INTERNAL_PREFIX
+from broker.policy_engine import PolicyEngine, PolicyError
+from broker.process_lock import CredentialProcessLock
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -38,6 +42,40 @@ def _password(master_password: str | None) -> str:
     return getpass.getpass("AgentGate master password: ")
 
 
+def _open_store(config: Config, master_password: str | None) -> CredentialStore:
+    """Open the vault and check the password, so a typo can never write an entry the broker cannot read."""
+    try:
+        store = CredentialStore(config.credentials_path, _password(master_password))
+        store.verify()
+    except (CredentialDecryptionError, KeyError, ValueError, TypeError, AttributeError):
+        raise ConfigError("could not unlock saved credentials. Enter the original master password; "
+                          "if it is correct, the credential file may be damaged.") from None
+    return store
+
+
+@contextlib.contextmanager
+def _editable_store(config: Config, master_password: str | None):
+    """The vault, held exclusively: a running broker would overwrite a change made behind its back."""
+    lock_path = str(Path(config.credentials_path).expanduser().resolve()) + ".broker.lock"
+    try:
+        lock = CredentialProcessLock(lock_path).__enter__()
+    except ConfigError as exc:
+        raise ConfigError(f"{exc} Stop the broker, then run this command again.") from None
+    try:
+        yield _open_store(config, master_password)
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def _credential_value() -> str:
+    value = os.environ.get("AGENTGATE_CRED_VALUE")
+    if value:
+        return value
+    if sys.stdin.isatty():
+        return getpass.getpass("Credential value: ")
+    return sys.stdin.readline().rstrip("\r\n")
+
+
 def run(
     argv: list[str],
     config: Config | None = None,
@@ -50,7 +88,14 @@ def run(
             print(f"[AgentGate] configuration error: {exc}", file=sys.stderr)
             return 2
     args = build_parser().parse_args(argv)
+    try:
+        return _run(args, config, master_password)
+    except ConfigError as exc:
+        print(f"[AgentGate] {exc}", file=sys.stderr)
+        return 1
 
+
+def _run(args: argparse.Namespace, config: Config, master_password: str | None) -> int:
     if args.command == "mcp-token-create":
         from broker.http_auth import create_token_file
         try:
@@ -62,10 +107,15 @@ def run(
         return 0
 
     if args.command == "gmail-connect":
-        from broker.integrations.gmail import connect
+        from broker.integrations.gmail import GmailSetupError, connect
         try:
-            store = CredentialStore(config.credentials_path, _password(master_password))
-            account = connect(args.client_file, store)
+            with _editable_store(config, master_password) as store:
+                account = connect(args.client_file, store)
+        except ConfigError:
+            raise
+        except GmailSetupError as exc:
+            print(f"Gmail connection failed. {exc}", file=sys.stderr)
+            return 1
         except Exception:
             print("Gmail connection failed. Check the client file, permissions, and browser consent.", file=sys.stderr)
             return 1
@@ -73,24 +123,30 @@ def run(
         return 0
 
     if args.command == "gmail-disconnect":
-        from broker.integrations.gmail import TOKEN_NAME
-        store = CredentialStore(config.credentials_path, _password(master_password))
-        try:
-            store.delete(TOKEN_NAME)
-        except KeyError:
-            pass
+        from broker.connections import ACCOUNT_NAME, TOKEN_NAME
+        with _editable_store(config, master_password) as store:
+            store.update({}, delete=(TOKEN_NAME, ACCOUNT_NAME))
         print("Local Gmail authorization removed. Stop running brokers and revoke access in your Google account to disconnect fully.")
         return 0
 
     if args.command == "cred-store":
-        value = os.environ.get("AGENTGATE_CRED_VALUE") or sys.stdin.readline().rstrip("\n")
-        CredentialStore(config.credentials_path, _password(master_password)).store(args.name, value)
+        if not args.name or len(args.name) > 256 or not args.name.isprintable() or args.name.startswith(INTERNAL_PREFIX):
+            print("credential name must be 1-256 printable characters and must not start with "
+                  f"'{INTERNAL_PREFIX}'", file=sys.stderr)
+            return 1
+        with _editable_store(config, master_password) as store:
+            value = _credential_value()
+            if not value:
+                print("no credential value was given; nothing was stored", file=sys.stderr)
+                return 1
+            store.store(args.name, value)
         print(f"stored credential '{args.name}'")
         return 0
 
     if args.command == "cred-delete":
         try:
-            CredentialStore(config.credentials_path, _password(master_password)).delete(args.name)
+            with _editable_store(config, master_password) as store:
+                store.delete(args.name)
         except KeyError:
             print(f"no such credential '{args.name}'", file=sys.stderr)
             return 1
@@ -98,7 +154,7 @@ def run(
         return 0
 
     if args.command == "cred-list":
-        names = CredentialStore(config.credentials_path, _password(master_password)).list_names()
+        names = _open_store(config, master_password).list_names()
         for name in names:
             print(name)
         return 0
@@ -114,7 +170,11 @@ def run(
 
     if args.command == "status":
         print(f"mode: {state.read_mode(config.state_path)}")
-        print(f"policies: {len(PolicyEngine.from_file(config.policies_path).list_policies())}")
+        try:
+            print(f"policies: {len(PolicyEngine.from_file(config.policies_path).list_policies())}")
+        except PolicyError as exc:
+            print(f"INVALID: {exc}", file=sys.stderr)
+            return 1
         return 0
 
     return 2

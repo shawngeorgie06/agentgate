@@ -29,6 +29,7 @@ It runs on your own machine. On macOS it can run in the background as a login se
 | [Google Calendar](docs/calendar.md) | Calendar API setup, tools, event approval, agent commands |
 | [iMessage](docs/imessage.md) | Pairing, questions, reply drafts, approvals by text, privacy |
 | [Background service](docs/background.md) | macOS LaunchAgent, Keychain unlock, install and uninstall |
+| [Roadmap](docs/roadmap.md) | What could come next, and what is not planned |
 
 ## Quickstart
 
@@ -50,6 +51,8 @@ The value is read from stdin or `AGENTGATE_CRED_VALUE`, never from a command-lin
 ```bash
 echo "<your-api-key>" | python -m cli.commands cred-store anthropic-api-key
 ```
+
+Run on a terminal, `cred-store` asks for the value without showing it. Commands that change the credential store check the master password first and refuse to run while a broker is using the store.
 
 Other operator commands are `cred-list`, `cred-delete`, `policy-validate`, `status`, `gmail-connect`, `gmail-disconnect` and `mcp-token-create`.
 
@@ -165,9 +168,9 @@ Gmail, GitHub and Google Calendar access for each agent is set in the app's **Pe
 - **AUTO:** policies with `auto_approve: true` are granted immediately. Everything else escalates.
 - **MANUAL:** every API-key request escalates, and so do Gmail, GitHub and Google Calendar reads and drafts.
 
-Sends, issue creation, event creation and policy changes always ask, whatever the mode. Switch modes in the app, or by entering `s` in terminal mode. The mode is saved to `state/mode.json` and read fresh on every request.
+Sends, issue creation, event creation and policy changes always ask, whatever the mode. Switch modes in the app, or by entering `s` in terminal mode. The mode is saved to `state/mode.json` and read fresh on every request. If that file is damaged, AgentGate behaves as MANUAL. Changing the mode cancels waiting agent requests.
 
-`ESCALATION_TIMEOUT_SECONDS` limits how long a request waits for you. When it runs out, the request is denied and audited as `expired`. The default of `0` waits forever, which suits interactive use. Headless setups should set a positive value so pending requests don't pile up in memory.
+`ESCALATION_TIMEOUT_SECONDS` limits how long a request waits for you. When it runs out, the request is denied and audited as `expired`. The default of `0` waits forever, which suits interactive use. Headless setups should set a positive value so pending requests don't pile up in memory. An agent can have at most 20 requests waiting at once; more are denied.
 
 ## Audit log
 
@@ -177,7 +180,7 @@ Sends, issue creation, event creation and policy changes always ask, whatever th
 {"timestamp": "2026-06-24T14:32:05", "agent": "claude-code", "credential_requested": "anthropic-api-key", "policy_matched": "claude-code-anthropic", "decision": "approved", "mode": "auto", "token_expiry": "2026-06-24T15:32:05"}
 ```
 
-`decision` is one of `approved`, `denied`, `escalated`, `expired`, `completed` or `failed`. The last two record the outcome of an operation that was carried out, such as a Gmail send, an issue creation, an event creation or a policy change. For entries that aren't API-key requests, `credential_requested` holds the resource instead, such as `github:write` or `imessage:gmail_search`. Credential values and issued tokens are never written.
+`decision` is one of `approved`, `denied`, `escalated`, `expired`, `completed` or `failed`. The last two record the outcome of an operation that was carried out, such as a Gmail send, an issue creation, an event creation, a policy change, a mode change or a service being connected or disconnected. For entries that aren't API-key requests, `credential_requested` holds the resource instead, such as `github:write` or `imessage:gmail_search`. Credential values and issued tokens are never written.
 
 ## Configuration
 
@@ -225,4 +228,4 @@ The container runs the STDIO broker with `policies`, `state`, `logs` and `data` 
 python -m pytest
 ```
 
-Tests that use the native Keychain helper or the real on-device model skip themselves on machines where those aren't available.
+The suite runs on macOS and Linux. Tests that use the native Keychain helper or the real on-device model skip themselves on machines where those aren't available.

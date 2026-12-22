@@ -26,8 +26,13 @@ def read_mode(path: str) -> str:
     if not os.path.exists(path):
         write_mode(path, "auto", updated_by="init")
         return "auto"
-    with open(path, "r", encoding="utf-8") as fh:
-        return json.load(fh)["mode"]
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            mode = json.load(fh)["mode"]
+    except (OSError, ValueError, KeyError, TypeError):
+        mode = None
+    # Damaged or unrecognised state asks the operator every time; it never means AUTO.
+    return mode if isinstance(mode, str) and mode in _VALID_MODES else "manual"
 
 
 def toggle_mode(path: str, updated_by: str = "cli") -> str:

@@ -355,7 +355,8 @@ class MessagesBridge:
             raise MessagesBridgeError('database_unavailable')
         if not stat.S_ISREG(info.st_mode):
             raise MessagesBridgeError('database_unavailable')
-        return f'{info.st_ino}:{info.st_birthtime!r}'
+        # Only macOS, where Messages exists, reports a creation time here.
+        return f'{info.st_ino}:{getattr(info, "st_birthtime", None)!r}'
 
     async def get_chat(self, chat_id):
         self._require_paired(chat_id)

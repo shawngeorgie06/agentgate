@@ -237,9 +237,9 @@ def run(argv: list[str]) -> int:
     if uncertain and args.command in ('draft', 'send-draft'):
         result['notice'] = 'Check Gmail and the broker terminal before another attempt. Do not automatically retry; the operation may have completed.'
     if uncertain and args.command == 'github' and args.github_command == 'create-issue':
-        result['notice'] = 'Check GitHub and the broker terminal before retrying. Reuse the same request ID; the issue may have been created.'
+        result['notice'] = 'Check GitHub and the broker terminal before retrying. Reuse the same request ID, which never creates a duplicate; the issue may have been created. Use a new ID only once you have confirmed that it was not.'
     if uncertain and args.command == 'calendar' and args.calendar_command == 'create-event':
-        result['notice'] = 'Check Google Calendar and the broker terminal before retrying. Reuse the same request ID; the event may have been created.'
+        result['notice'] = 'Check Google Calendar and the broker terminal before retrying. Reuse the same request ID, which never creates a duplicate; the event may have been created. Use a new ID only once you have confirmed that it was not.'
     print(json.dumps(result, ensure_ascii=True))
     return 0 if result.get('ok') else 1
 

@@ -1,7 +1,6 @@
 import {renderConnections} from './connections.js';
 import {renderGrants} from './grants.js';
 import {renderIMessage} from './imessage.js';
-'use strict';
 const $ = id => document.getElementById(id);
 const supplied = new URLSearchParams(location.hash.slice(1)).get('key');
 if (supplied) { sessionStorage.setItem('agentgate-operator', supplied); history.replaceState(null, '', '/app'); }
@@ -27,7 +26,7 @@ function showView(view) {
   document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.view === view));
   $('compose-button').hidden = !['inbox','drafts'].includes(view);
   $('view-title').textContent = {inbox:'Inbox', drafts:'Drafts', approvals:'Approvals', activity:'Activity', agents:'Agents', permissions:'Permissions', connections:'Connections', grants:'Temporary access', imessage:'iMessage'}[view];
-  $('view-subtitle').textContent = {inbox:'A quieter place to work through your email.', drafts:'Thoughtful messages, ready when you are.', approvals:'Stay in control of every outgoing email.', activity:'See what your agents have been working on.', agents:'Manage the identities that connect to your permission gateway.', permissions:'Decide what each agent can do with your connections.', connections:'See which accounts your agents use.', grants:'Give an agent access for a limited time.', imessage:'Message yourself to ask an enrolled agent for read-only help.'}[view];
+  $('view-subtitle').textContent = {inbox:'A quieter place to work through your email.', drafts:'Thoughtful messages, ready when you are.', approvals:'Stay in control of what your agents do.', activity:'See what your agents have been working on.', agents:'Manage the identities that connect to your permission gateway.', permissions:'Decide what each agent can do with your connections.', connections:'See which accounts your agents use.', grants:'Give an agent access for a limited time.', imessage:'Message yourself to ask an enrolled agent for read-only help.'}[view];
   if (view === 'connections') renderConnections($('connections-view'), api).then(controller => { if (generation === viewGeneration) viewController = controller; else controller?.destroy?.(); }).catch(e => notice(e.message,true));
   if (view === 'imessage') renderIMessage($('imessage-view'), api).then(controller => { if (generation === viewGeneration) viewController = controller; else controller?.destroy?.(); }).catch(e => notice(e.message,true));
   if (view === 'grants') renderGrants($('grants-view'), api).catch(e => notice(e.message,true));
@@ -106,7 +105,9 @@ async function loadDrafts(pageToken = null) {
     }); card.append(button); list.append(card);
   }
 }
-function renderApproval(pending) {
+function renderApproval(pending, count = 0) {
+  const waiting = $('approval-waiting');
+  waiting.hidden = count < 2; waiting.textContent = count < 2 ? '' : `${count - 1} more waiting after this one.`;
   if ((pending?.id || null) === pendingId && $('approval-card').childNodes.length) return;
   pendingId = pending?.id || null;
   const target = $('approval-card'); target.replaceChildren();
@@ -118,6 +119,7 @@ function renderApproval(pending) {
   const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? 'New event: ' + pending.preview.event.summary : 'Access request'));
   const head = node('div', undefined, 'card-head'); head.append(node('h2', title), node('span', 'Needs your approval', 'pill')); card.append(head);
   detail(card, 'Requested by', pending.agent); detail(card, 'Access', pending.credential);
+  if (pending.expires_at) detail(card, 'Expires if unanswered', formatDate(pending.expires_at));
   if (isSend && pending.preview) {
     if (pending.preview.from?.length) detail(card, 'From', pending.preview.from);
     preview(card, pending.preview, true);
@@ -144,7 +146,7 @@ async function loadActivity() {
   if (!data.activity.length) { empty(list, 'Activity will appear as you and your agents work.'); return; }
   for (const row of data.activity) {
     const item = node('div', undefined, 'activity-row'); item.append(node('time', new Date(row.timestamp).toLocaleString()));
-    const description = node('div', row.credential_requested); description.append(node('small', row.agent));
+    const description = node('div', row.credential_requested); description.append(node('small', row.agent + (row.policy_matched ? ' · ' + row.policy_matched : '')));
     item.append(description, node('b', row.decision)); list.append(item);
   }
 }
@@ -212,7 +214,7 @@ async function registerAgent(event) {
   } catch (e) { notice(e.message, true); }
   finally { button.disabled = false; }
 }
-let polling = false;
+let polling = false, currentMode = null, disconnected = false;
 async function pollStatus() {
   if (polling) return; polling = true;
   try {
@@ -222,11 +224,16 @@ async function pollStatus() {
     if (status.demo) document.querySelector('.workspace small').textContent = 'Demo · no live Gmail';
     $('pending-count').textContent = status.pending_count + (status.pending_count === 1 ? ' request' : ' requests');
     $('approval-badge').textContent = status.pending_count;
+    // Visible from another tab, so a request is not missed until it times out.
+    document.title = status.pending_count ? `(${status.pending_count}) AgentGate` : 'AgentGate';
+    if (disconnected) { disconnected = false; notice('Broker reconnected.'); }
+    currentMode = status.mode; $('mode-button').disabled = false;
     $('mode-label').textContent = status.mode === 'auto' ? 'Trusted policies' : 'Ask every time';
-    $('mode-caption').textContent = 'Click to change access mode'; renderApproval(status.pending);
+    $('mode-caption').textContent = 'Click to change access mode'; renderApproval(status.pending, status.pending_count);
   } catch (e) {
     $('connection-dot').classList.remove('connected'); $('connection-label').textContent = 'Disconnected';
-    $('gmail-status').textContent = 'Unavailable'; notice(e.message + ' Keep the app broker running.', true);
+    $('gmail-status').textContent = 'Unavailable'; disconnected = true; currentMode = null; $('mode-button').disabled = true;
+    document.title = 'AgentGate (disconnected)'; notice(e.message + ' Keep the app broker running.', true);
   } finally { polling = false; }
 }
 let permissionRevision = null, permissionGeneration = 0, permissionProposal = null, permissionWindows = [];
@@ -308,7 +315,13 @@ $('confirm-revoke').addEventListener('click', async e => {
   catch (error) { notice(error.message, true); }
   finally { button.disabled = false; }
 });
-$('mode-button').addEventListener('click', async () => { try {await post('mode', {}); await pollStatus();} catch(e) {notice(e.message, true);} });
+$('mode-button').addEventListener('click', async () => { 
+  if (!currentMode) return;
+  const mode = currentMode === 'auto' ? 'manual' : 'auto'; $('mode-button').disabled = true;
+  try { await post('mode', {mode}); notice((mode === 'auto' ? 'Trusted policies are in effect.' : 'Every agent request now asks you.') + ' Waiting agent requests were cancelled.'); await pollStatus(); }
+  catch (e) { notice(e.message, true); }
+  finally { $('mode-button').disabled = !currentMode; }
+});
 $('compose-button').addEventListener('click', () => { $('compose-form').reset(); $('compose-form').querySelector('[type=submit]').disabled = false; $('compose-dialog').showModal(); });
 $('close-compose').addEventListener('click', () => $('compose-dialog').close());
 $('compose-form').addEventListener('submit', async e => {

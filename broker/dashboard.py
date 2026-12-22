@@ -87,6 +87,9 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
     google_connections = {'gmail': (gmail_connection, gmail_mutation_lock),
                           'calendar': (calendar_connection, calendar_mutation_lock)}
 
+    def audit_connection(service, change, decision):
+        tools.audit('operator', f'connection:{service}', change, state.read_mode(broker.config.state_path), decision)
+
     async def asset(request):
         names = {'app': 'index.html', 'app.js': 'app.js', 'app.css': 'app.css',
                  'connections.js': 'connections.js', 'grants.js': 'grants.js', 'imessage.js': 'imessage.js'}
@@ -113,7 +116,8 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                         'demo': tools.gmail._factory is not None,
                         'pending_count': broker.approvals.pending_count(),
                         'pending': {'id': pending.request_id, 'agent': pending.agent,
-                                    'credential': pending.credential, 'preview': details} if pending else None}
+                                    'credential': pending.credential, 'expires_at': pending.expires_at,
+                                    'preview': details} if pending else None}
             elif request.method == 'GET' and action == 'agents':
                 registry = getattr(broker, 'agent_registry', None)
                 data = {'agents': registry.list_agents() if registry is not None else [],
@@ -230,6 +234,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                                 await _settled_to_thread(github.disconnect)
                             finally:
                                 broker.invalidate_agent_requests()
+                    audit_connection(service, 'disconnect', 'completed')
                     data = {'service': service, 'status': 'disconnected'}
                 elif action in ('gmail-reconnect', 'calendar-reconnect'):
                     connection, lock = google_connections[action.removesuffix('-reconnect')]
@@ -251,6 +256,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                             account = await _settled_to_thread(github.connect, token)
                         except GitHubError:
                             github._suspended = old_suspended
+                            audit_connection('github', 'connect', 'failed')
                             raise GitHubError('GitHub could not validate the supplied token.') from None
                         except asyncio.CancelledError:
                             if github._suspended:
@@ -268,6 +274,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                             safe_account['login'] = account['login']
                         if type(account.get('id')) is int:
                             safe_account['id'] = account['id']
+                    audit_connection('github', 'connect', 'completed')
                     data = {'service': 'github', 'status': 'connected', 'account': safe_account}
                 elif action == 'grant-create':
                     data = create_grant(broker, payload)
@@ -365,6 +372,8 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                     if registry is None:
                         return JSONResponse({'ok': False, 'reason': 'Agent identity management is unavailable.'}, status_code=503, headers=headers)
                     found = registry.revoke(agent_id)
+                    # Its waiting requests can no longer succeed, so take them off the operator's screen.
+                    broker.approvals.reject_agent_requests(agent_id)
                     tools.audit('operator', 'agent:revoke', agent_id, state.read_mode(broker.config.state_path), 'completed' if found else 'failed')
                     if not found:
                         return JSONResponse({'ok': False, 'reason': 'Identity not found.'}, status_code=404, headers=headers)
@@ -385,8 +394,14 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                     else:
                         data = await getattr(service, IMESSAGE_MUTATIONS[action])()
                 elif action == 'mode':
-                    data = {'mode': state.toggle_mode(broker.config.state_path)}
-                    broker.invalidate_agent_requests()
+                    # The app names the mode it wants, so a repeated click cannot flip it back.
+                    wanted = payload.get('mode')
+                    if wanted is None:
+                        data = {'mode': broker.toggle_mode()}
+                    elif wanted in ('auto', 'manual'):
+                        data = {'mode': broker.set_mode(wanted)}
+                    else:
+                        raise ValueError()
                 elif action == 'draft':
                     allowed = ('to', 'subject', 'body', 'cc', 'bcc')
                     if any(not isinstance(payload.get(k, ''), str) for k in allowed):

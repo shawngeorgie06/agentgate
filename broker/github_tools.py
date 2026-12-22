@@ -5,13 +5,13 @@ import asyncio
 import hashlib
 import json
 import re
-import threading
 from typing import TYPE_CHECKING
 
 from fastmcp import FastMCP
 
 from broker.access import AccessController, AccessError
-from broker.integrations.github import GitHub, GitHubError, INTERNAL_PREFIX
+from broker.attempts import AttemptLedger
+from broker.integrations.github import GitHub, GitHubError, INTERNAL_PREFIX, validate_issue
 
 if TYPE_CHECKING:
     from broker.mcp_server import Broker
@@ -25,13 +25,8 @@ class GitHubTools:
         self.broker = broker
         self.github = github
         self.access = AccessController(broker)
-        self._attempt_lock = threading.RLock()
         self._ledger_name = INTERNAL_PREFIX + "github-attempts"
-        try:
-            stored = json.loads(broker.store.retrieve(self._ledger_name))
-            self._attempts = set(stored) if isinstance(stored, list) else set()
-        except (KeyError, ValueError, TypeError):
-            self._attempts: set[str] = set()
+        self._attempts = AttemptLedger(broker.store, self._ledger_name)
 
     def _audit(self, agent: str, resource: str, operation: str, decision: str):
         from broker import state
@@ -59,9 +54,8 @@ class GitHubTools:
 
         # A stable caller request id makes duplicate tool submissions safe across
         # reconnects and process restarts; only its hash is persisted.
-        with self._attempt_lock:
-            if attempt_key in self._attempts:
-                return {"ok": False, "reason": "This issue request already has an attempt. Check GitHub before retrying."}
+        if attempt_key in self._attempts:
+            return {"ok": False, "reason": "This issue request already has an attempt. Check GitHub before retrying."}
 
         try:
             frozen = json.loads(json.dumps({
@@ -71,6 +65,10 @@ class GitHubTools:
             return {"ok": False, "reason": "Issue fields must be JSON text values."}
         if not all(isinstance(frozen.get(key), str) for key in ("owner", "repo", "title", "body")):
             return {"ok": False, "reason": "Issue fields must be text values."}
+        try:
+            validate_issue(**frozen)
+        except GitHubError as exc:
+            return {"ok": False, "reason": str(exc)}
         details = json.dumps(frozen, ensure_ascii=True, indent=2, sort_keys=True)
         guard = self.access.provider_guard(
             self.github, self.access.access_guard(agent, "github:write", identity_guard))
@@ -85,11 +83,8 @@ class GitHubTools:
                 raise AccessError("Agent access is no longer active, or permissions changed or expired.")
             # Persist immediately before the single POST. If transport outcome is
             # uncertain, the marker stays so caller retries cannot duplicate it.
-            with self._attempt_lock:
-                if attempt_key in self._attempts:
-                    raise GitHubError("This issue request already has an attempt. Check GitHub before retrying.")
-                self._attempts.add(attempt_key)
-                self.broker.store.store(self._ledger_name, json.dumps(sorted(self._attempts)))
+            if not self._attempts.add(attempt_key):
+                raise GitHubError("This issue request already has an attempt. Check GitHub before retrying.")
             # The encrypted ledger write can block; access may change meanwhile.
             # The attempt stays recorded, so a retry is refused rather than duplicated.
             if not guard():

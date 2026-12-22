@@ -9,17 +9,9 @@ from pathlib import Path
 import yaml
 
 from broker.policy_engine import PolicyEngine, PolicyError
+from broker.services import SERVICES, WRITE_RESOURCES, choices
 
-RESOURCES = ('gmail:read', 'gmail:draft', 'gmail:send')
-SERVICE_RESOURCES = {
-    'gmail': RESOURCES,
-    'github': ('github:read', 'github:write'),
-    'calendar': ('calendar:read', 'calendar:write'),
-}
-WRITE_RESOURCES = frozenset({'gmail:send', 'github:write', 'calendar:write'})
-SERVICE_LABELS = {'gmail': 'three Gmail', 'github': 'two GitHub', 'calendar': 'two Google Calendar'}
 MARKER = 'agentgate-permissions'
-SERVICE_MARKERS = {'gmail': MARKER, 'github': MARKER + ':github', 'calendar': MARKER + ':calendar'}
 
 
 class PermissionConflict(ValueError):
@@ -53,13 +45,13 @@ class Permissions:
 
     @staticmethod
     def _service(service):
-        if service not in SERVICE_RESOURCES:
-            raise ValueError('Choose Gmail, GitHub, or Google Calendar.')
+        if service not in SERVICES:
+            raise ValueError('Choose a supported service.')
         return service
 
     @staticmethod
     def _time_windows(doc, agent_id, service='gmail'):
-        resources = SERVICE_RESOURCES[service]
+        resources = SERVICES[service].resources
         windows = []
         for rule in doc['policies']:
             if rule.get('agent') not in (agent_id, '*') or not rule.get('time_window'):
@@ -71,7 +63,7 @@ class Permissions:
 
     def view(self, agent_id, service='gmail'):
         service = self._service(service)
-        resources = SERVICE_RESOURCES[service]
+        resources = SERVICES[service].resources
         agent = self._agent(agent_id)
         doc, revision = self._snapshot()
         engine = PolicyEngine(doc['policies'])
@@ -85,15 +77,14 @@ class Permissions:
 
     def save(self, agent_id, permissions, revision, *, service='gmail', acknowledge_time_windows=False):
         service = self._service(service)
-        resources = SERVICE_RESOURCES[service]
+        resources = SERVICES[service].resources
         agent = self._agent(agent_id)
         if agent['status'] != 'active':
             raise ValueError('Only active agents can have their permissions changed.')
         if not isinstance(permissions, dict) or set(permissions) != set(resources):
-            raise ValueError(f'Choose access for all {SERVICE_LABELS[service]} operations.')
+            raise ValueError(f'Choose access for all {len(resources)} {SERVICES[service].label} operations.')
         for resource, value in permissions.items():
-            choices = ('ask', 'deny') if resource in WRITE_RESOURCES else ('allow', 'ask', 'deny')
-            if not isinstance(value, str) or value not in choices:
+            if not isinstance(value, str) or value not in (*choices(resource), 'deny'):
                 message = 'Sending must require approval or be denied.' if resource == 'gmail:send' else 'Write operations must require approval or be denied.'
                 raise ValueError('Invalid permission selection. ' + message)
         doc, current_revision = self._snapshot()
@@ -101,7 +92,8 @@ class Permissions:
             raise PermissionConflict('Permissions changed elsewhere. Reload and review before saving.')
         if self._time_windows(doc, agent_id, service) and acknowledge_time_windows is not True:
             raise ValueError('Explicitly acknowledge replacing existing time windows with all-time rules.')
-        marker = SERVICE_MARKERS[service]
+        # Gmail rules were saved before other services existed, so their marker has no suffix.
+        marker = MARKER if service == 'gmail' else f'{MARKER}:{service}'
         managed = [{'name': f'{marker}:{agent_id}:{resource}', 'managed_by': marker,
                     'agent': agent_id, 'credential': resource,
                     'auto_approve': value == 'allow', 'escalate': value == 'ask'}

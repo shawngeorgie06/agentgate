@@ -29,6 +29,7 @@ It runs on your own machine. On macOS it can run in the background as a login se
 | [Google Calendar](docs/calendar.md) | Calendar API setup, tools, event approval, agent commands |
 | [iMessage](docs/imessage.md) | Pairing, questions, reply drafts, approvals by text, privacy |
 | [Background service](docs/background.md) | macOS LaunchAgent, Keychain unlock, install and uninstall |
+| [Adding a connector](docs/connectors.md) | The shared rules every service follows, and a checklist |
 | [Roadmap](docs/roadmap.md) | What could come next, and what is not planned |
 
 ## Quickstart

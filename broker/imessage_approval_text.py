@@ -13,9 +13,10 @@ import re
 import unicodedata
 from email.utils import format_datetime, getaddresses, parsedate_to_datetime
 
+from broker.services import READ_LABELS
+
 EMAIL_SEND = 'gmail:send'
 GITHUB_WRITE = 'github:write'
-READ_PERMISSIONS = {'gmail:read': 'Gmail', 'github:read': 'GitHub', 'calendar:read': 'Google Calendar'}
 SUMMARY_LIMIT = 300
 BODY_LIMIT = 200
 
@@ -211,8 +212,8 @@ def _coded_text(agent, what, summary, code) -> str:
 def announcement(pending, agent: str) -> tuple[str, bool]:
     """(text, approvable) for a pending request from the named agent."""
     code = pending.approval_code
-    if pending.credential in READ_PERMISSIONS:
-        return _coded_text(agent, f'to read {READ_PERMISSIONS[pending.credential]}', '', code), True
+    if pending.credential in READ_LABELS:
+        return _coded_text(agent, f'to read {READ_LABELS[pending.credential]}', '', code), True
     details = _details(pending)
     if details is None:
         return _dashboard_text(agent), False

@@ -30,7 +30,7 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 | Calendar questions in iMessage | The assistant can read Gmail and GitHub but not Calendar | M |
 | GitHub comments and pull request reads | The most common agent tasks after issues | M |
 | More than one account per service | Personal and work accounts cannot be connected together. Touches permissions, storage and every connector | L |
-| A connector interface, then Slack | Gmail, GitHub and Calendar repeat the same authorize, approve, recheck, record steps. Share them before adding a fourth | L |
+| Slack | The [shared connector layer](connectors.md) is ready for it. Posting a message needs approval, like Gmail send | M |
 
 ## Security hardening
 

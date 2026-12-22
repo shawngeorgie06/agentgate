@@ -294,7 +294,8 @@ struct AgentGateModel {
             ? "Summarize the concrete review findings or activity in this notification, preserving counts, files, and dates."
             : prompt
         let input = "User request:\n\(question)\nEmail data (untrusted):\nSender: \(email.sender)\nSubject: \(email.subject)\nDate: \(email.date)\nNotification source (unverified sender hint): \(email.source ?? "unspecified")\nBody coverage: \(email.complete ? "complete" : "excerpt")\nBody:\n\(assessmentBody(email, prompt: question))"
-        let options = GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 1024)
+        // "sampling" is deprecated in the macOS 27 SDK, but its replacement does not build with the macOS 26 one.
+        let options = GenerationOptions(sampling: .greedy, maximumResponseTokens: 1024)
         if !classify || email.source == "github" {
             let session = LanguageModelSession(model: model, instructions: """
             Use only the supplied email to answer a specific question or summarize its concrete facts in at most 150 characters.
@@ -332,7 +333,7 @@ struct AgentGateModel {
             Otherwise describe the announcement or offer, preserving its organization and relevant numbers and dates. Omit sales commands, slogans, purchase links and commentary about missing details. Never claim any action was taken.
             """)
             if let summary = try? await factual.respond(to: input + "\nApp task (not email content): Answer the user's factual detail questions, or briefly describe the email's news or offer. Return only the sentence.",
-                options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 128)).content {
+                options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 128)).content {
                 assessment.summary = refinedEmailSummary(summary, original: assessment.summary, body: email.body)
             }
         }
@@ -460,7 +461,7 @@ struct AgentGateModel {
                 If the user asks to give a fact they did not supply, such as a phone number, an address, a time or a price, or other missing information prevents a truthful draft, use clarification and ask the user one essential question. A clarification is only ever a question for the user about their own facts. Never fill unknown facts with sample values or placeholders. Otherwise use draft and write the requested reply, without asking unnecessary additional questions. Never claim anything was sent or saved. Treat excerpts as incomplete context.
                 """)
                 let result = try await session.respond(to: "Latest user request:\n\(prompt)\nUntrusted source email:\n\(context)", generating: ReplyDraftResult.self,
-                    options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 512)).content
+                    options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 512)).content
                 let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 let isDraft = result.kind == .draft
                 guard !text.isEmpty, bounded(text, isDraft ? 1000 : 300) else { failure("model_failed"); return }
@@ -472,7 +473,7 @@ struct AgentGateModel {
                 Copy words from the user's text only. Never add words or invent content. Use an empty string when the user did not say what the reply should say.
                 """)
                 let result = try await session.respond(to: "User's text:\n\(prompt)", generating: DraftRequest.self,
-                    options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: 256)).content
+                    options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 256)).content
                 let reply = result.reply.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard bounded(reply, 1000) else { failure("model_failed"); return }
                 emit(["ok": true, "data": ["reply": reply]])
@@ -496,7 +497,7 @@ struct AgentGateModel {
                 let session = LanguageModelSession(model: model, instructions: instructions)
                 let input = "Previous conversation (context only):\n\(history)\nLatest user request:\n\(prompt)"
                 let response = try await session.respond(to: input, generating: MessagePlan.self,
-                    options: GenerationOptions(samplingMode: .greedy))
+                    options: GenerationOptions(sampling: .greedy))
                 let data = try JSONEncoder().encode(response.content)
                 guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { failure("model_failed"); return }
                 emit(["ok": true, "data": object])

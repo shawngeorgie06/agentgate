@@ -1911,3 +1911,33 @@ async def test_disabling_assistant_invalidates_draft_guard_in_provider_worker(tm
     finally:
         release.set()
         await service.stop()
+
+
+async def test_a_later_request_can_be_approved_by_its_own_code(tmp_path, registry):
+    world, clock = FakeWorld(), Clock()
+    service, queue = await approvals_on(tmp_path, world, clock, registry)
+    first = await submit(queue, 'gmail:read', None)
+    second = await submit(queue, 'github:read', None)
+    await wait_until(lambda: len(approval_texts(world)) == 2)
+    code = queue.waiting()[1].approval_code
+    world.queue.put_nowait(event(clock, 920, f'approve {code}', guid='later-1'))
+    assert await second is True
+    assert not first.done()
+    queue.resolve(queue.get_pending(), False)
+    await first
+    await service.stop()
+
+
+async def test_a_busy_agent_cannot_flood_the_phone(tmp_path, registry, monkeypatch):
+    monkeypatch.setattr(svc, 'APPROVAL_ANNOUNCE_LIMIT', 2)
+    world, clock = FakeWorld(), Clock()
+    service, queue = await approvals_on(tmp_path, world, clock, registry)
+    tasks = [await submit(queue, 'gmail:read', None) for _ in range(4)]
+    await wait_until(lambda: len(approval_texts(world)) == 2)
+    await asyncio.sleep(svc.APPROVAL_POLL_SECONDS * 4)
+    assert len(approval_texts(world)) == 2
+    queue.resolve(queue.get_pending(), False)
+    await wait_until(lambda: len(approval_texts(world)) == 3)
+    queue.reject_agent_requests()
+    await asyncio.gather(*tasks)
+    await service.stop()

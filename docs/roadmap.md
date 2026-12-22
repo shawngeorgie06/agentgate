@@ -16,8 +16,7 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 
 | Item | Why | Size |
 |---|---|---|
-| Decide any waiting request, not just the oldest | One slow decision holds up every other agent | M |
-| Desktop notifications for approvals | Requests expire while the app is in a background tab. The tab title now shows a count, which helps only if it is visible | S |
+| Notifications when the app is closed | Desktop notifications need the app open in a tab. The macOS background service could show its own | M |
 | Re-issue an agent's credential | A leaked or lost agent credential currently means revoking the agent and setting up its permissions again | M |
 | Change the master password | There is no supported way to rotate it. Needs a crash-safe rewrite of the vault and a Keychain update | M |
 | Warn about unknown policy keys | A misspelled `time_window` is ignored, which leaves the rule wider than intended | S |

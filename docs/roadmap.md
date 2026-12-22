@@ -36,7 +36,7 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 
 | Item | Why | Size |
 |---|---|---|
-| Call APIs on the agent's behalf instead of releasing keys | `request_credential` hands over the raw key, and AgentGate cannot take it back. A proxy limited to approved hosts would keep the key inside | L |
+| Require a link for every API key | Keys that are not [linked to an API](api-keys.md) are still handed to approved agents. A setting could refuse that everywhere | S |
 | Bind each vault entry to its name | Entries are encrypted but not tied to their names, so someone who can edit the file could swap two. Needs a vault migration | M |
 | Tamper-evident audit log | Chaining each entry to the previous one would reveal edits and deletions | M |
 | Include the agent in GitHub request IDs | Two agents that choose the same ID collide, and the second is refused | S |

@@ -10,6 +10,7 @@ It runs on your own machine. On macOS it can run in the background as a login se
 - **Agent identities:** each agent gets its own bearer credential, which can expire, be replaced or be revoked without a restart. A caller can't claim a different identity by passing another agent name.
 - **Policies and permissions:** YAML policies with time windows and auto-approval rules for API keys. Per-agent allow, ask or deny rules for Gmail, GitHub and Google Calendar, plus temporary grants of 1–1440 minutes.
 - **Approvals:** sending email, creating GitHub issues, creating calendar events and adding policies always need your approval. Everything else follows the current mode (AUTO or MANUAL) and the matching policy.
+- **API keys without exposure:** link a key to one API address and AgentGate makes the calls. Agents never see the key.
 - **Gmail:** search, read and create drafts. Sending a draft needs approval.
 - **GitHub:** list repositories and issues and read files. Creating an issue needs approval.
 - **Google Calendar:** list calendars and events and check free/busy times. Creating an event needs approval, and no invitations are sent.
@@ -27,6 +28,7 @@ It runs on your own machine. On macOS it can run in the background as a login se
 | [Permissions](docs/permissions.md) | Per-agent Gmail, GitHub and Calendar rules, temporary grants |
 | [Gmail](docs/gmail.md) | Google OAuth setup, tools, agent commands |
 | [Google Calendar](docs/calendar.md) | Calendar API setup, tools, event approval, agent commands |
+| [API keys](docs/api-keys.md) | Letting agents call an API without receiving its key |
 | [iMessage](docs/imessage.md) | Pairing, questions, reply drafts, approvals by text, privacy |
 | [Background service](docs/background.md) | macOS LaunchAgent, Keychain unlock, install and uninstall |
 | [Adding a connector](docs/connectors.md) | The shared rules every service follows, and a checklist |
@@ -58,6 +60,8 @@ Run on a terminal, `cred-store` asks for the value without showing it. Commands 
 Change the master password with `python -m cli.commands password-change` while the broker is stopped. It asks for the current password, then the new one twice, and re-encrypts everything in one step. On macOS, [update the saved unlock](docs/background.md#change-the-master-password) too.
 
 Other operator commands are `cred-list`, `cred-delete`, `policy-validate`, `status`, `gmail-connect`, `gmail-disconnect` and `mcp-token-create`.
+
+To let agents use a key without receiving it, [link it to its API](docs/api-keys.md) in the app.
 
 ### Try it without real credentials
 
@@ -102,7 +106,8 @@ Disconnecting only removes the local credential. To revoke access at Google or G
 
 | Tool | Purpose |
 | --- | --- |
-| `credential.request` | Request an API key by name as the authenticated identity |
+| `api.list`, `api.request` | See and use [linked API keys](docs/api-keys.md); AgentGate makes the call and keeps the key |
+| `credential.request` | Receive an API key by name. Refused for linked keys |
 | `policy.list`, `policy.validate` | Inspect or check policies |
 | `policy.add` | Propose a policy; always needs operator approval |
 | `broker.status` | Mode, policy count, request and escalation counts, uptime |
@@ -127,7 +132,7 @@ Agents that don't speak MCP can use `cli.agent` against the running broker:
 .venv/bin/python -m cli.agent --token-file /private/path/agent.token github read-file OWNER REPO README.md
 ```
 
-The commands are `status`, `search`, `read`, `draft`, `send-draft`, `github {account,repos,repo,read-file,issues,create-issue}` and `calendar {calendars,events,freebusy,create-event}`. Issue and event creation need a stable `--request-id`. Reuse that same ID when you check on an uncertain request: an encrypted ledger blocks a second dispatch, even across restarts. AgentGate never retries a send, an issue creation or an event creation automatically.
+The commands are `status`, `search`, `read`, `draft`, `send-draft`, `github {account,repos,repo,read-file,issues,create-issue}`, `api {list,request}` and `calendar {calendars,events,freebusy,create-event}`. Issue and event creation need a stable `--request-id`. Reuse that same ID when you check on an uncertain request: an encrypted ledger blocks a second dispatch, even across restarts. AgentGate never retries a send, an issue creation or an event creation automatically.
 
 ## iMessage assistant
 
@@ -195,7 +200,7 @@ Sends, issue creation, event creation and policy changes always ask, whatever th
 | `POLICIES_PATH` | `./policies/policies.yaml` | Policy file |
 | `STATE_PATH` | `./state/mode.json` | Approval mode |
 | `LOGS_PATH` | `./logs/audit.log` | Audit log |
-| `TOKEN_TTL_MINUTES` | `60` | `token_expiry` on granted API keys. This is metadata only: the raw key is returned and not revoked at expiry |
+| `TOKEN_TTL_MINUTES` | `60` | `token_expiry` on granted API keys. This is metadata only: the raw key is returned and not revoked at expiry. Linked keys are never returned |
 | `ESCALATION_TIMEOUT_SECONDS` | `0` | Approval wait before denying; `0` waits forever |
 | `GMAIL_CLIENT_PATH` | `oauth-client.json` next to the store | Google OAuth client file, shared by Gmail and Google Calendar |
 | `AGENTGATE_IMSG_PATH`, `AGENTGATE_MODEL_HELPER` | `bin/` in the config directory | iMessage helpers |

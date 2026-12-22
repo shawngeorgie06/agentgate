@@ -324,11 +324,11 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                         elif not await _settled_to_thread(broker.api_links.remove, name):
                             raise ApiError('This key is not linked to an API.')
                     except Exception:
-                        tools.audit('operator', label, change, state.read_mode(broker.config.state_path), 'failed')
+                        audit_applied(label, change, 'failed')
                         raise
                     finally:
                         broker.invalidate_agent_requests()
-                    tools.audit('operator', label, change, state.read_mode(broker.config.state_path), 'completed')
+                    audit_applied(label, change, 'completed')
                     data = {'name': name}
                 elif action == 'permissions':
                     agent_id = payload.get('agent_id')

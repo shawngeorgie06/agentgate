@@ -105,7 +105,7 @@ approve 3fa9c1
 deny 3fa9c1
 ```
 
-`/agent approve 3fa9c1` also works. AgentGate answers `Approved.` or `Denied.`. Each request is announced once and never resent.
+`/agent approve 3fa9c1` also works. AgentGate answers `Approved.` or `Denied.`. Each request is announced once and never resent. Several requests can wait at once: each has its own code, and you can answer them in any order. At most 5 unanswered requests are announced at a time; the rest follow as you answer.
 
 Anyone sending from your Apple ID into this self-chat can approve or deny requests. Messages you send from your other devices count the same way.
 

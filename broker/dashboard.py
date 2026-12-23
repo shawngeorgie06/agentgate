@@ -96,7 +96,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
 
     async def asset(request):
         names = {'app': 'index.html', 'app.js': 'app.js', 'app.css': 'app.css',
-                 'connections.js': 'connections.js', 'grants.js': 'grants.js', 'imessage.js': 'imessage.js'}
+                 'connections.js': 'connections.js', 'timer.js': 'timer.js', 'grants.js': 'grants.js', 'imessage.js': 'imessage.js'}
         name = names.get(request.path_params.get('asset', 'app'))
         if not name:
             return JSONResponse({'ok': False}, status_code=404)
@@ -114,11 +114,15 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
         action = request.path_params['action']
         try:
             if request.method == 'GET' and action == 'status':
-                pending = broker.approvals.get_pending()
+                waiting = broker.approvals.waiting()
+                # The app may be reviewing a later request; otherwise show the oldest.
+                pending = broker.approvals.find(request.query_params.get('approval')) or next(iter(waiting), None)
                 details = json.loads(pending.details) if pending and pending.details else None
                 data = {**broker.status(), 'gmail_connected': TOKEN_NAME in broker.store.list_names(),
                         'demo': tools.gmail._factory is not None,
-                        'pending_count': broker.approvals.pending_count(),
+                        'pending_count': len(waiting),
+                        'waiting': [{'id': item.request_id, 'agent': item.agent, 'credential': item.credential,
+                                     'expires_at': item.expires_at} for item in waiting],
                         'pending': {'id': pending.request_id, 'agent': pending.agent,
                                     'credential': pending.credential, 'expires_at': pending.expires_at,
                                     'preview': details} if pending else None}
@@ -289,8 +293,8 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                     tools.audit('operator', 'temporary-access', 'grant-revoke',
                                 state.read_mode(broker.config.state_path), 'completed')
                 elif action == 'approval':
-                    pending = broker.approvals.get_pending()
-                    if not pending or payload.get('id') != pending.request_id:
+                    pending = broker.approvals.find(payload.get('id'))
+                    if pending is None:
                         return JSONResponse({'ok': False, 'reason': 'This approval expired or changed. Refresh and review the current request.'}, status_code=409, headers=headers)
                     if type(payload.get('approved')) is not bool:
                         raise ValueError()

@@ -52,6 +52,9 @@ class ApprovalQueue:
                           + datetime.timedelta(seconds=timeout)).isoformat(timespec='seconds')
         req = PendingRequest(agent=agent, credential=credential, details=details, expires_at=expires_at,
                              future=loop.create_future())
+        # Any waiting request can be answered by its code, so no two may share one.
+        while any(req.approval_code == other.approval_code for other in self._queue):
+            req.approval_code = secrets.token_hex(3)
         self._queue.append(req)
         try:
             if timeout is None:
@@ -60,11 +63,15 @@ class ApprovalQueue:
         finally:
             self._remove(req)
 
+    def waiting(self) -> list[PendingRequest]:
+        """Every undecided request, oldest first."""
+        return [req for req in self._queue if not req.future.done()]
+
     def get_pending(self) -> PendingRequest | None:
-        for req in self._queue:
-            if not req.future.done():
-                return req
-        return None
+        return next(iter(self.waiting()), None)
+
+    def find(self, request_id: object) -> PendingRequest | None:
+        return next((req for req in self.waiting() if req.request_id == request_id), None)
 
     def _remove(self, request: PendingRequest) -> None:
         try:
@@ -84,4 +91,4 @@ class ApprovalQueue:
                 self.resolve(request, False)
 
     def pending_count(self) -> int:
-        return sum(1 for r in self._queue if not r.future.done())
+        return len(self.waiting())

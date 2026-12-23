@@ -105,10 +105,56 @@ async function loadDrafts(pageToken = null) {
     }); card.append(button); list.append(card);
   }
 }
-function renderApproval(pending, count = 0) {
-  const waiting = $('approval-waiting');
-  waiting.hidden = count < 2; waiting.textContent = count < 2 ? '' : `${count - 1} more waiting after this one.`;
+let selectedApproval = null, approvalListKey = '';
+function selectApproval(id) { selectedApproval = id; pollStatus().catch(e => notice(e.message, true)); }
+function renderWaiting(waiting, current) {
+  const summary = $('approval-waiting'), list = $('approval-list');
+  const text = waiting.length < 2 ? '' : `${waiting.length} requests waiting. Choose any one to review.`;
+  if (summary.textContent !== text) summary.textContent = text;
+  summary.hidden = list.hidden = !text;
+  const key = JSON.stringify([waiting.map(item => item.id), current]);
+  if (key === approvalListKey) return;
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+  approvalListKey = key; list.replaceChildren();
+  if (!text) return;
+  for (const item of waiting) {
+    const button = node('button', item.agent); button.dataset.id = item.id;
+    button.append(node('small', item.credential + (item.expires_at ? ' · expires ' + new Date(item.expires_at).toLocaleTimeString() : '')));
+    button.setAttribute('aria-pressed', String(item.id === current));
+    button.addEventListener('click', () => selectApproval(item.id)); list.append(button);
+    if (item.id === focused) button.focus();
+  }
+}
+const notifications = {
+  supported: 'Notification' in window, seen: new Set(), shown: new Map(),
+  get enabled() { return this.supported && Notification.permission === 'granted' && localStorage.getItem('agentgate-notify') === 'on'; },
+  update(waiting) {
+    const ids = new Set(waiting.map(item => item.id));
+    for (const [id, shown] of this.shown) if (!ids.has(id)) { shown.close(); this.shown.delete(id); }
+    for (const item of waiting) {
+      if (this.seen.has(item.id)) continue;
+      this.seen.add(item.id);
+      if (!this.enabled || document.hasFocus() || item.agent === 'operator') continue;
+      const shown = new Notification('Approval needed', {body: `${item.agent} wants ${item.credential}`, tag: item.id});
+      shown.onclick = () => { window.focus(); showView('approvals'); selectApproval(item.id); shown.close(); };
+      this.shown.set(item.id, shown);
+    }
+    for (const id of this.seen) if (!ids.has(id)) this.seen.delete(id);
+  },
+  label() { const button = $('notify-button'); button.hidden = !this.supported; button.textContent = this.enabled ? 'Turn off desktop notifications' : 'Turn on desktop notifications'; },
+};
+async function toggleNotifications() {
+  if (notifications.enabled) localStorage.setItem('agentgate-notify', 'off');
+  else if (await Notification.requestPermission() === 'granted') { localStorage.setItem('agentgate-notify', 'on'); notice('Notifications are on while AgentGate is open in a tab.'); }
+  else notice('Your browser is blocking notifications for AgentGate. Allow them in its site settings.', true);
+  notifications.label();
+}
+function renderApproval(pending, waiting = []) {
+  // A request can be answered or expire while it is on screen.
+  if (selectedApproval && !waiting.some(item => item.id === selectedApproval)) selectedApproval = null;
+  renderWaiting(waiting, pending?.id || null);
   if ((pending?.id || null) === pendingId && $('approval-card').childNodes.length) return;
+  const replaced = pendingId && pending && waiting.length && pending.id !== selectedApproval;
   pendingId = pending?.id || null;
   const target = $('approval-card'); target.replaceChildren();
   if (!pending) { empty(target, 'All clear. Agent requests that need your approval will appear here.'); return; }
@@ -136,8 +182,13 @@ function renderApproval(pending, count = 0) {
       actions.querySelectorAll('button').forEach(b => b.disabled = true);
       try { await post('approval', {id, approved}); notice(approved ? 'Approved. Check activity for the result.' : 'Request rejected.'); }
       catch (e) { notice(e.message, true); }
-      pendingId = null; await pollStatus();
+      pendingId = selectedApproval = null; await pollStatus();
     }); actions.append(button);
+  }
+  if (replaced) {
+    // The previous request went away by itself: do not let a click meant for it answer this one.
+    const buttons = [...actions.children]; buttons.forEach(b => b.disabled = true);
+    setTimeout(() => buttons.forEach(b => b.disabled = false), 1000);
   }
   card.append(actions); target.append(card);
 }
@@ -218,7 +269,7 @@ let polling = false, currentMode = null, disconnected = false;
 async function pollStatus() {
   if (polling) return; polling = true;
   try {
-    const status = await api('status');
+    const status = await api('status' + (selectedApproval ? '?' + new URLSearchParams({approval: selectedApproval}) : ''));
     $('connection-dot').classList.add('connected'); $('connection-label').textContent = 'Broker connected';
     $('gmail-status').textContent = status.demo ? 'Sample data' : (status.gmail_connected ? 'Connected' : 'Not connected');
     if (status.demo) document.querySelector('.workspace small').textContent = 'Demo · no live Gmail';
@@ -229,7 +280,7 @@ async function pollStatus() {
     if (disconnected) { disconnected = false; notice('Broker reconnected.'); }
     currentMode = status.mode; $('mode-button').disabled = false;
     $('mode-label').textContent = status.mode === 'auto' ? 'Trusted policies' : 'Ask every time';
-    $('mode-caption').textContent = 'Click to change access mode'; renderApproval(status.pending, status.pending_count);
+    $('mode-caption').textContent = 'Click to change access mode'; notifications.update(status.waiting); renderApproval(status.pending, status.waiting);
   } catch (e) {
     $('connection-dot').classList.remove('connected'); $('connection-label').textContent = 'Disconnected';
     $('gmail-status').textContent = 'Unavailable'; disconnected = true; currentMode = null; $('mode-button').disabled = true;
@@ -322,6 +373,7 @@ $('mode-button').addEventListener('click', async () => {
   catch (e) { notice(e.message, true); }
   finally { $('mode-button').disabled = !currentMode; }
 });
+$('notify-button').addEventListener('click', () => toggleNotifications().catch(e => notice(e.message, true)));
 $('compose-button').addEventListener('click', () => { $('compose-form').reset(); $('compose-form').querySelector('[type=submit]').disabled = false; $('compose-dialog').showModal(); });
 $('close-compose').addEventListener('click', () => $('compose-dialog').close());
 $('compose-form').addEventListener('submit', async e => {
@@ -330,4 +382,4 @@ $('compose-form').addEventListener('submit', async e => {
   catch(e) { notice(e.message + ' Check Gmail before saving again; the draft may have been created.', true); $('compose-dialog').close(); }
 });
 if (!token) { notice('Open AgentGate using the operator launcher to unlock this window.', true); empty($('message-list'), 'Waiting for operator access.'); $('compose-button').disabled = true; }
-else { pollStatus(); loadAgents().catch(e => notice(e.message, true)); $('compose-button').hidden = true; setInterval(pollStatus, 1500); }
+else { pollStatus(); loadAgents().catch(e => notice(e.message, true)); $('compose-button').hidden = true; notifications.label(); new Worker('/app/timer.js').onmessage = pollStatus; }

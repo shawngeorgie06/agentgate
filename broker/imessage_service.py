@@ -30,6 +30,7 @@ from broker.imessage_style import MIN_MESSAGES, TextingStyle
 PAIRING_POLL_SECONDS = 2.0
 APPROVAL_POLL_SECONDS = 2.0
 APPROVAL_TRACK_LIMIT = 256
+APPROVAL_ANNOUNCE_LIMIT = 5  # undecided requests announced at once
 PAIRING_TTL = dt.timedelta(minutes=10)
 PAIRING_HISTORY_LIMIT = 10
 CHAT_LIST_LIMIT = 25
@@ -877,9 +878,12 @@ class IMessageService:
             await asyncio.sleep(APPROVAL_POLL_SECONDS)
 
     async def _announce_pending(self, bridge):
-        """Send one text for the head pending request. Each request is attempted once and never retried."""
-        pending = self._approvals.get_pending()
-        if pending is None or pending.agent == 'operator' or pending.request_id in self._attempted_requests:
+        """Text the oldest unannounced agent request. Each request is attempted once and never retried."""
+        # Only the oldest few are announced, so a busy agent cannot flood the phone.
+        candidates = [request for request in self._approvals.waiting() if request.agent != 'operator']
+        pending = next((request for request in candidates[:APPROVAL_ANNOUNCE_LIMIT]
+                        if request.request_id not in self._attempted_requests), None)
+        if pending is None:
             return
         self._attempted_requests.add(pending.request_id)
         text, approvable = announcement(pending, _clean(pending.agent))
@@ -904,10 +908,10 @@ class IMessageService:
             self._ledger.mark_result(message_id, 'skipped')
             return
         self._ledger.mark_attempted(message_id)
-        pending = self._approvals.get_pending()
-        matched = (pending is not None and pending.request_id in self._delivered_requests
-                   and hmac.compare_digest(pending.approval_code.lower(), code))
-        if not matched:
+        pending = next((request for request in self._approvals.waiting()
+                        if request.request_id in self._delivered_requests
+                        and hmac.compare_digest(request.approval_code.lower(), code)), None)
+        if pending is None:
             reply = NO_MATCH_REPLY
         else:
             approved = verb == 'approve'

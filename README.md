@@ -81,7 +81,7 @@ On first launch, the `--token-file` credential is enrolled as the `agentgate-loc
 
 **HTTP without the app.** Run `python -m broker.main --http --token-file …`. This serves the same MCP endpoint, and approvals happen in the terminal.
 
-**STDIO.** Run `python -m broker.main`. An MCP client launches this command and owns stdin and stdout. Requests run as the `--stdio-agent` identity (default `agentgate-local`). Approvals use `/dev/tty`: answer `y` or `n`, enter `s` to switch between AUTO and MANUAL, or `q` to stop. Clients that detach their subprocesses, and desktop clients without a terminal, run headless. In that case the broker needs `AGENTGATE_MASTER_PASSWORD` and a positive `ESCALATION_TIMEOUT_SECONDS`, and requests that need an operator time out and are denied.
+**STDIO.** Run `python -m broker.main`. An MCP client launches this command and owns stdin and stdout. Requests run as the `--stdio-agent` identity (default `agentgate-local`). Approvals use `/dev/tty`: answer `y` or `n`, enter `k` to see the next waiting request, `s` to switch between AUTO and MANUAL, or `q` to stop. Clients that detach their subprocesses, and desktop clients without a terminal, run headless. In that case the broker needs `AGENTGATE_MASTER_PASSWORD` and a positive `ESCALATION_TIMEOUT_SECONDS`, and requests that need an operator time out and are denied.
 
 **Background on macOS.** See [docs/background.md](docs/background.md) to build `AgentGate.app` and install the login service. It runs the broker in app mode.
 

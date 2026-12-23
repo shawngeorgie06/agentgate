@@ -121,7 +121,8 @@ async def test_real_session_and_pending_send_fail_after_operator_revocation(tmp_
             revoked=await asyncio.to_thread(requests.post,base+'/api/agent-revoke',headers=headers,json={'id':'writer'},timeout=2)
             assert revoked.json()['ok']
             approved=await asyncio.to_thread(requests.post,base+'/api/approval',headers=headers,json={'id':status['pending']['id'],'approved':True},timeout=2)
-            assert approved.json()['ok']
+            # Revocation already withdrew the waiting request, so there is nothing left to approve.
+            assert approved.status_code==409
             assert not (await send).data['ok']
             # Revocation must invalidate the same established client, not just new logins.
             with pytest.raises(Exception):

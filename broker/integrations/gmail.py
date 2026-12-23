@@ -37,6 +37,16 @@ class GmailError(Exception):
     """A safe error message that can be returned to an agent."""
 
 
+class GmailSetupError(GmailError):
+    """A sign-in failure with fixed text the operator can act on."""
+
+
+def http_error(status: int) -> str:
+    """Safe text for an API failure, with the fix for the most common setup mistake."""
+    hint = " Check that the Gmail API is enabled for your OAuth client's Google Cloud project." if status == 403 else ''
+    return f'Gmail API request failed (HTTP {status}).{hint}'
+
+
 class ReplyDraftValidationError(GmailError):
     """A safe reply validation failure before any draft creation attempt."""
 
@@ -53,12 +63,15 @@ def connect(client_file: str, store: CredentialStore) -> str:
             authorization_prompt_message='Opening Google sign-in in your browser.',
         )
     if not credentials.refresh_token:
-        raise GmailError('Google did not issue offline access; reconnect Gmail.')
+        raise GmailSetupError('Google did not issue offline access; reconnect Gmail.')
     granted = credentials.granted_scopes
     if granted is not None and not set(SCOPES).issubset(granted):
-        raise GmailError('Gmail read and compose permissions are both required.')
+        raise GmailSetupError('Gmail read and compose permissions are both required.')
     service = build('gmail', 'v1', http=AuthorizedHttp(credentials, http=httplib2.Http(timeout=30)), cache_discovery=False)
-    profile = service.users().getProfile(userId='me').execute()
+    try:
+        profile = service.users().getProfile(userId='me').execute()
+    except HttpError as exc:
+        raise GmailSetupError(http_error(exc.resp.status)) from None
     store.store(TOKEN_NAME, credentials.to_json())
     return profile['emailAddress']
 
@@ -143,14 +156,14 @@ class Gmail:
 
     def _get_service(self):
         if self._suspended:
-            raise GmailError('Gmail is not connected. Run gmail-connect in the operator CLI.')
+            raise GmailError('Gmail is not connected. Connect it in the AgentGate app.')
         if self._factory is not None:
             return self._factory()
         if self._credentials is None:
             try:
                 saved = json.loads(self.store.retrieve(TOKEN_NAME))
             except KeyError:
-                raise GmailError('Gmail is not connected. Run gmail-connect in the operator CLI.') from None
+                raise GmailError('Gmail is not connected. Connect it in the AgentGate app.') from None
             self._credentials = Credentials(
                 token=saved.get('token'), refresh_token=saved['refresh_token'],
                 token_uri=TOKEN_URI, client_id=saved['client_id'],
@@ -173,7 +186,7 @@ class Gmail:
         # Disconnect can suspend the provider while a network refresh is in flight.
         # Never let that refresh write credentials back after local removal.
         if self._suspended:
-            raise GmailError('Gmail is not connected. Run gmail-connect in the operator CLI.')
+            raise GmailError('Gmail is not connected. Connect it in the AgentGate app.')
         self.store.store(TOKEN_NAME, self._credentials.to_json())
 
     def call(self, operation: str, *, before_dispatch: Callable[[], None] | None = None, **arguments) -> dict:
@@ -181,10 +194,10 @@ class Gmail:
         with self._lock:
             try:
                 if self._suspended:
-                    raise GmailError('Gmail is not connected. Run gmail-connect in the operator CLI.')
+                    raise GmailError('Gmail is not connected. Connect it in the AgentGate app.')
                 service = self._get_service()
                 if self._suspended:
-                    raise GmailError('Gmail is not connected. Run gmail-connect in the operator CLI.')
+                    raise GmailError('Gmail is not connected. Connect it in the AgentGate app.')
                 if before_dispatch is not None:
                     before_dispatch()
                 if operation in ('send', 'reply_draft'):
@@ -195,7 +208,7 @@ class Gmail:
                 self._service = None
                 raise GmailError('Google authorization needs renewal. Reconnect Gmail.') from None
             except HttpError as exc:
-                raise GmailError(f'Gmail API request failed (HTTP {exc.resp.status}).') from None
+                raise GmailError(http_error(exc.resp.status)) from None
             except (OSError, TimeoutError, TransportError, httplib2.HttpLib2Error, requests.RequestException):
                 raise GmailError('Gmail could not be reached. Check your connection.') from None
 
@@ -319,7 +332,9 @@ class Gmail:
         return {'raw': message['raw'], 'threadId': message.get('threadId'),
                 'preview': describe_message(message['raw'])}
 
-    def _send(self, service, snapshot: dict, before_dispatch: Callable[[], None] | None = None):
+    def _send(self, service, snapshot: dict, before_dispatch: Callable[[], None] | None = None,
+              on_dispatch: Callable[[], None] | None = None):
+        # ``before_dispatch`` may run more than once; ``on_dispatch`` runs once, right before the POST.
         payload = {'raw': snapshot['raw']}
         if snapshot.get('threadId'):
             payload['threadId'] = snapshot['threadId']
@@ -328,12 +343,16 @@ class Gmail:
         if self._factory is not None:
             if before_dispatch is not None:
                 before_dispatch()
+            if on_dispatch is not None:
+                on_dispatch()
             return service.users().messages().send(userId='me', body=payload).execute()
         # Renew immediately before dispatch so an approval wait or near-expiry
         # token does not require retrying a non-idempotent send.
         self._refresh()
         if before_dispatch is not None:
             before_dispatch()
+        if on_dispatch is not None:
+            on_dispatch()
         # httplib2 can replay POSTs after response loss. Requests' stock adapter
         # disables retries; disable redirects too, so this dispatch happens once.
         response = requests.post(
@@ -342,7 +361,7 @@ class Gmail:
             json=payload, timeout=30, allow_redirects=False,
         )
         if response.status_code != 200:
-            raise GmailError(f'Gmail API request failed (HTTP {response.status_code}).')
+            raise GmailError(http_error(response.status_code))
         try:
             result = response.json()
         except ValueError:

@@ -34,8 +34,7 @@ def build_broker(config: Config, master_password: str) -> Broker:
     # serving an apparently connected app or accepting credential changes.
     try:
         store = CredentialStore(config.credentials_path, master_password)
-        for name in store.list_names():
-            store.retrieve(name)
+        store.verify()
     except (CredentialDecryptionError, Argon2Error, KeyError, ValueError, TypeError, AttributeError):
         raise ConfigError('Could not unlock saved credentials. Enter the original AgentGate master password; if it is correct, the credential file may be damaged.') from None
     from broker.policy_engine import PolicyEngine

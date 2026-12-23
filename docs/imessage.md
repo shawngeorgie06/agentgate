@@ -126,7 +126,7 @@ Reply "approve 3fa9c1" or "deny 3fa9c1".
 
 A code is offered only when the text shows everything the request would send. Agent-written content can hide data in characters the phone does not display, in headers the text leaves out, or in layout that imitates the trusted fields. So anything AgentGate cannot show completely gets no code.
 
-- **Read requests** (Gmail or GitHub read) always get a code.
+- **Read requests** (Gmail, GitHub or Google Calendar read) always get a code.
 - **Email sends** get a code only when the text can show them exactly: at least one To, Cc, or Bcc address, the subject, and a plain-text body. A From line is optional. These block a code and send the request to the dashboard instead:
   - attachments, HTML bodies, or Reply-To headers
   - replies in an existing thread (`In-Reply-To` or `References` headers), or any header other than From, To, Cc, Bcc, Subject, Date, Message-ID, MIME-Version, Content-Type, and Content-Transfer-Encoding
@@ -143,7 +143,7 @@ A code is offered only when the text shows everything the request would send. Ag
 
 Body lines are always prefixed with `> `, so agent text cannot pose as the trusted lines. Double quotes in a subject or title are left out of the text.
 
-Approvals wait for your answer. With the background service, they wait 300 seconds (`ESCALATION_TIMEOUT_SECONDS=300` in its definition) and are then denied. If you run the broker with `--app` yourself, the wait follows your `ESCALATION_TIMEOUT_SECONDS` setting, and `0` waits indefinitely. A start without a terminal, or with the Keychain helper, requires a positive value. See [Escalation timeout](../README.md#escalation-timeout).
+Approvals wait for your answer. With the background service, they wait 300 seconds (`ESCALATION_TIMEOUT_SECONDS=300` in its definition) and are then denied. If you run the broker with `--app` yourself, the wait follows your `ESCALATION_TIMEOUT_SECONDS` setting, and `0` waits indefinitely. A start without a terminal, or with the Keychain helper, requires a positive value. See [Approval modes](../README.md#approval-modes).
 
 ## Troubleshooting
 

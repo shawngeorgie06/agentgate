@@ -40,8 +40,7 @@ def validate_password(credentials_path: str, password: str) -> bool:
         names = store.list_names()
         if not names:  # An empty vault has no authentication evidence.
             return False
-        for name in names:
-            store.retrieve(name)
+        store.verify()
         return True
     except Exception:
         return False

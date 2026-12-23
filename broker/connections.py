@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from typing import Any
 
+from broker import state
 from broker.integrations import calendar as calendar_provider
 from broker.integrations import gmail as gmail_provider
-from broker.integrations.calendar import Calendar, CalendarError
-from broker.integrations.gmail import Gmail, GmailError, INTERNAL_PREFIX, TOKEN_NAME
+from broker.integrations.calendar import Calendar, CalendarError, CalendarSetupError
+from broker.integrations.gmail import Gmail, GmailError, GmailSetupError, INTERNAL_PREFIX, TOKEN_NAME
 
 
 ACCOUNT_NAME = INTERNAL_PREFIX + 'gmail-account'
@@ -32,6 +34,7 @@ class GoogleConnection:
     token_name = TOKEN_NAME
     account_name = ACCOUNT_NAME
     provider_error: type[Exception] = GmailError
+    setup_error: type[Exception] = GmailSetupError
 
     def __init__(self, broker, provider, client_file: str):
         self.broker = broker
@@ -163,19 +166,35 @@ class GoogleConnection:
             if job_generation == self._job_generation:
                 self._job = {'active': False, 'state': 'completed',
                              'account': {'email': account_email}}
+            self._audit('completed')
         except asyncio.CancelledError:
             if job_generation == self._job_generation:
                 self._job = {'active': False, 'state': 'failed', 'error': 'Reconnect was canceled.'}
             raise
-        except Exception:
-            # OAuth and provider exception text can contain account or secret data.
+        except Exception as exc:
             if job_generation == self._job_generation:
-                self._job = {'active': False, 'state': 'failed',
-                             'error': f'{self.label} reconnect failed. Try again.'}
+                self._job = {'active': False, 'state': 'failed', 'error': self._failure_text(exc)}
+            # Restore first: a full disk can make the audit fail too, and must not leave the service suspended.
             await asyncio.to_thread(self._restore_after_failure, generation, job_generation)
+            self._audit('failed')
         finally:
             if self._task is asyncio.current_task():
                 self._task = None
+
+    def _failure_text(self, exc: Exception) -> str:
+        # Only setup errors have fixed text. Other OAuth and provider exception text
+        # can contain account or secret data.
+        if isinstance(exc, FileNotFoundError) and not os.path.exists(self.client_file):
+            return (f'{self.label} reconnect failed. The Google OAuth client file is missing. '
+                    f'Save it as {self.client_file} and try again.')
+        if isinstance(exc, self.setup_error):
+            return f'{self.label} reconnect failed. {exc}'
+        return f'{self.label} reconnect failed. Try again.'
+
+    def _audit(self, decision: str) -> None:
+        self.broker.audit.log_applied(
+            agent='operator', credential_requested=f'connection:{self.service}', policy_matched='connect',
+            decision=decision, mode=state.read_mode(self.broker.config.state_path), token_expiry=None)
 
     def _commit_staged(self, generation: int, job_generation: int,
                        token_json: str, account_email: str) -> None:
@@ -247,6 +266,7 @@ class CalendarConnection(GoogleConnection):
     token_name = calendar_provider.TOKEN_NAME
     account_name = calendar_provider.ACCOUNT_NAME
     provider_error = CalendarError
+    setup_error = CalendarSetupError
 
     def __init__(self, broker, calendar: Calendar, client_file: str):
         super().__init__(broker, calendar, client_file)

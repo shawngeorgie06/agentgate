@@ -113,6 +113,12 @@ class CredentialStore:
                 raise KeyError(name)
             self.update({}, delete=(name,))
 
+    def verify(self) -> None:
+        """Raise unless every saved credential decrypts. Opening a store alone does not check the password."""
+        with self._lock:
+            for name in self._data["credentials"]:
+                self.retrieve(name)
+
     def list_names(self) -> list[str]:
         with self._lock:
             return sorted(self._data["credentials"].keys())

@@ -42,6 +42,21 @@ def _page(value: object, label: str, *, maximum: int = 10000) -> int:
     return value
 
 
+def _issue_text(title: object, body: object) -> tuple[str, str]:
+    if not isinstance(title, str) or not title.strip() or len(title) > 256 or "\n" in title or "\r" in title:
+        raise GitHubError("title must be a single non-empty line of at most 256 characters.")
+    if not isinstance(body, str) or len(body) > 65536:
+        raise GitHubError("body must be text of at most 65536 characters.")
+    return title, body
+
+
+def validate_issue(*, owner: object, repo: object, title: object, body: object) -> None:
+    """Reject an impossible issue before the operator is asked to review it."""
+    _segment(owner, "owner")
+    _segment(repo, "repo")
+    _issue_text(title, body)
+
+
 def _account(data: object) -> dict:
     if not isinstance(data, dict) or not isinstance(data.get("login"), str) or not data["login"]:
         raise GitHubError("GitHub returned an unexpected account response.")
@@ -221,11 +236,7 @@ class GitHub:
                 return [self._issue(item) for item in data if isinstance(item, dict) and "pull_request" not in item]
             if operation == "create_issue":
                 owner, repo = self._owner_repo(arguments)
-                title, body = arguments.get("title"), arguments.get("body", "")
-                if not isinstance(title, str) or not title.strip() or len(title) > 256 or "\n" in title or "\r" in title:
-                    raise GitHubError("title must be a single non-empty line of at most 256 characters.")
-                if not isinstance(body, str) or len(body) > 65536:
-                    raise GitHubError("body must be text of at most 65536 characters.")
+                title, body = _issue_text(arguments.get("title"), arguments.get("body", ""))
                 if before_dispatch is not None:
                     before_dispatch()
                 data = self._send("POST", f"/repos/{owner}/{repo}/issues", token=token,

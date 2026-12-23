@@ -16,7 +16,8 @@ from starlette.middleware import Middleware
 from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Mount, Route
 
-from broker import state
+from broker import agent_credentials, state
+from broker.agent_registry import AgentRegistryError
 from broker.connections import CalendarConnection, GmailConnection
 from broker.credential_store import CredentialDecryptionError
 from broker.gmail_tools import GmailTools
@@ -322,11 +323,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                     registry = getattr(broker, 'agent_registry', None)
                     if registry is None:
                         return JSONResponse({'ok': False, 'reason': 'Agent identity management is unavailable.'}, status_code=503, headers=headers)
-                    credentials_path = getattr(broker.config, 'agents_path', None)
-                    if not credentials_path:
-                        credentials_path = str(Path(broker.config.credentials_path).parent / 'agents.sqlite3')
-                    credential_dir = Path(credentials_path).expanduser().parent / 'agent-credentials'
-                    credential_path = credential_dir / f'{name}.token'
+                    credential_path = agent_credentials.credential_path(broker.config, name)
                     # Fail before creating an identity when a prior credential needs attention.
                     if credential_path.exists():
                         tools.audit('operator', 'agent:register', name, state.read_mode(broker.config.state_path), 'failed')
@@ -334,23 +331,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                     created = None
                     try:
                         created = registry.register(name, ttl_hours=ttl_hours)
-                        if credential_dir.is_symlink():
-                            raise OSError('unsafe credential directory')
-                        credential_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-                        directory_info = credential_dir.stat()
-                        if not credential_dir.is_dir() or directory_info.st_uid != os.getuid():
-                            raise OSError('unsafe credential directory')
-                        os.chmod(credential_dir, 0o700)
-                        fd = os.open(credential_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                        try:
-                            with os.fdopen(fd, 'w', encoding='ascii') as stream:
-                                stream.write(created['token'] + '\n')
-                        except Exception:
-                            try:
-                                credential_path.unlink()
-                            except OSError:
-                                pass
-                            raise
+                        agent_credentials.create(credential_path, created['token'])
                     except (ValueError, KeyError):
                         tools.audit('operator', 'agent:register', name, state.read_mode(broker.config.state_path), 'failed')
                         return JSONResponse({'ok': False, 'reason': 'That name may already be registered or reserved. Choose a different agent name.'}, status_code=400, headers=headers)
@@ -372,6 +353,32 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                         return JSONResponse({'ok': False, 'reason': 'Could not register this identity. Check the broker state and try again.'}, status_code=500, headers=headers)
                     tools.audit('operator', 'agent:register', name, state.read_mode(broker.config.state_path), 'completed')
                     data = {'agent': created['agent'], 'credential_path': str(credential_path.resolve())}
+                elif action == 'agent-reissue':
+                    agent_id, ttl_hours = payload.get('id'), payload.get('ttl_hours', 720)
+                    if (not isinstance(agent_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', agent_id)
+                            or type(ttl_hours) is not int or not 1 <= ttl_hours <= 8760):
+                        raise ValueError()
+                    registry = getattr(broker, 'agent_registry', None)
+                    if registry is None:
+                        return JSONResponse({'ok': False, 'reason': 'Agent identity management is unavailable.'}, status_code=503, headers=headers)
+                    # The agent enrolled from --token-file keeps using that file, which is also read at every start.
+                    bootstrap = getattr(broker, 'bootstrap_credential', None)
+                    own_directory = bootstrap is None or bootstrap[0] != agent_id
+                    path = agent_credentials.credential_path(broker.config, agent_id) if own_directory else bootstrap[1]
+
+                    def install(token):
+                        agent_credentials.replace(path, token, own_directory=own_directory)
+                    try:
+                        agent = registry.reissue(agent_id, ttl_hours, install)
+                    except (AgentRegistryError, OSError) as exc:
+                        audit_applied('agent:reissue', agent_id, 'failed')
+                        reason = (str(exc) if isinstance(exc, AgentRegistryError)
+                                  else 'Could not save the new credential file. The current credential still works.')
+                        return JSONResponse({'ok': False, 'reason': reason}, status_code=400, headers=headers)
+                    # Requests made with the old credential can no longer succeed.
+                    broker.approvals.reject_agent_requests(agent_id)
+                    audit_applied('agent:reissue', agent_id, 'completed')
+                    data = {'agent': agent, 'credential_path': str(path)}
                 elif action == 'agent-revoke':
                     agent_id = payload.get('id')
                     if not isinstance(agent_id, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', agent_id):

@@ -13,7 +13,7 @@ import secrets
 import sqlite3
 import stat
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{32,512}\Z")
@@ -117,10 +117,15 @@ class AgentRegistry:
         return {"id": row["id"], "name": row["name"], "created_at": row["created_at"],
                 "expires_at": row["expires_at"], "revoked_at": row["revoked_at"], "status": status}
 
-    def register(self, name: str, ttl_hours: int = 720) -> dict[str, Any]:
-        name = self._validate_name(name)
+    @staticmethod
+    def _validate_ttl(ttl_hours: int) -> int:
         if isinstance(ttl_hours, bool) or not isinstance(ttl_hours, int) or not 1 <= ttl_hours <= 8760:
             raise AgentRegistryError("ttl_hours must be an integer from 1 through 8760.")
+        return ttl_hours
+
+    def register(self, name: str, ttl_hours: int = 720) -> dict[str, Any]:
+        name = self._validate_name(name)
+        ttl_hours = self._validate_ttl(ttl_hours)
         token = secrets.token_urlsafe(32)
         now = _now()
         expires = _iso(now + dt.timedelta(hours=ttl_hours))
@@ -135,6 +140,33 @@ class AgentRegistry:
         except sqlite3.IntegrityError:
             conn.rollback()
             raise AgentRegistryError("An agent with this name or token already exists.") from None
+        finally:
+            conn.close()
+
+    def reissue(self, agent_id: str, ttl_hours: int, install: Callable[[str], None]) -> dict[str, Any]:
+        """Replace an agent's token and expiry, keeping its identity and permissions.
+
+        ``install`` saves the new token for the agent. It runs before the change is
+        committed, so if it fails the old token keeps working. Revocation is final.
+        """
+        ttl_hours = self._validate_ttl(ttl_hours)
+        token = secrets.token_urlsafe(32)
+        now = _now()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute("UPDATE agents SET token_hash=?, expires_at=? WHERE id=? AND revoked_at IS NULL",
+                               (self._digest(token), _iso(now + dt.timedelta(hours=ttl_hours)), agent_id))
+            if not cur.rowcount:
+                raise AgentRegistryError("Only an agent that has not been revoked can get a new credential.")
+            row = conn.execute("SELECT * FROM agents WHERE id=?", (agent_id,)).fetchone()
+            install(token)
+            conn.commit()
+            return self._metadata(row, now)
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
         finally:
             conn.close()
 

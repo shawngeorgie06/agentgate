@@ -14,7 +14,7 @@ from broker.approval import ApprovalQueue, ApprovalQueueFull, issue_token
 from broker.audit import AuditLogger
 from broker.config import Config
 from broker.credential_store import CredentialStore
-from broker.integrations.api_proxy import ApiLinks
+from broker.integrations.api_proxy import ApiLinks, KeyWithheld
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.gmail_tools import register_gmail_tools
 from broker.policy_engine import PolicyEngine, PolicyError
@@ -125,10 +125,10 @@ class Broker:
 
     def _grant(self, agent: str, credential: str, mode: str, policy_name: str) -> dict:
         # Checked again here because the setting may have changed during an approval wait.
-        if self._withheld(credential):
-            return self._deny_withheld(agent, credential, mode)
         try:
-            value = self.store.retrieve(credential)
+            value = self.api_links.release(credential)
+        except KeyWithheld:
+            return self._deny_withheld(agent, credential, mode)
         except KeyError:
             self.audit.log(
                 agent=agent,

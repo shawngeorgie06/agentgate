@@ -93,6 +93,7 @@ export async function renderApiKeys(container, api) {
     const head = make('div', undefined, 'card-head');
     head.append(make('h3', key.name), make('span', key.link || withheld ? 'Kept inside AgentGate' : 'Given to agents', 'pill')); item.append(head);
     if (!key.stored) item.append(make('p', 'This key is no longer stored. Its link is kept so the key is not released if you store it again.'));
+    else if (key.key_changed) item.append(make('p', `A different key was stored after this link was made, so agents cannot use it yet. If it belongs to ${key.link.base_url}, open Edit link and save.`));
     else item.append(make('p', key.link ? `Requests go to ${key.link.base_url}. ` + (key.link.allow_writes ? (key.link.ask_writes ? 'Changes need your approval.' : 'Changes follow your policies without asking here.') : 'Read only.')
       : (withheld ? 'Agents cannot use this key until you link it to its API.' : 'Agents your policies approve receive the key itself, and AgentGate cannot take it back.')));
     if (key.stored) {

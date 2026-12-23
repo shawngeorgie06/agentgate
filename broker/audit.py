@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import datetime
+import fcntl
 import json
 import os
 import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 _VALID_DECISIONS = {"approved", "denied", "escalated", "expired", "completed", "failed"}
@@ -63,11 +65,22 @@ class AuditLogger:
             "mode": mode,
             "token_expiry": token_expiry,
         }
-        with self._lock:
+        with self._exclusive():
             self._rotate()
             fd = os.open(self._path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(entry) + "\n")
+
+    @contextmanager
+    def _exclusive(self):
+        """Hold off other threads, and other brokers sharing this log, so that rotation cannot lose a file."""
+        with self._lock:
+            fd = os.open(self._path + ".lock", os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                yield
+            finally:
+                os.close(fd)
 
     def _older(self, number: int) -> str:
         return f"{self._path}.{number}"

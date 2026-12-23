@@ -141,7 +141,7 @@ def test_log_rotates_and_keeps_a_fixed_number_of_files(tmp_path, monkeypatch):
     logger = AuditLogger(str(tmp_path / 'audit.log'))
     for number in range(40):
         write(logger, f'key-{number}')
-    assert sorted(path.name for path in tmp_path.iterdir()) == ['audit.log', 'audit.log.1', 'audit.log.2', 'audit.log.3']
+    assert sorted(path.name for path in tmp_path.iterdir()) == ['audit.log', 'audit.log.1', 'audit.log.2', 'audit.log.3', 'audit.log.lock']
     kept = [json.loads(line)['credential_requested'] for name in ('audit.log.3', 'audit.log.2', 'audit.log.1', 'audit.log')
             for line in (tmp_path / name).read_text().splitlines()]
     assert kept == [f'key-{number}' for number in range(40 - len(kept), 40)]
@@ -189,3 +189,44 @@ def test_docker_requirements_are_exact_and_have_no_test_tools():
     lines = [line for line in Path('requirements.txt').read_text().splitlines() if re.match('[A-Za-z]', line)]
     assert lines and all('==' in line for line in lines)
     assert not any(line.startswith('pytest') for line in lines)
+
+
+def test_two_brokers_sharing_a_log_lose_nothing(tmp_path, monkeypatch):
+    import threading
+    monkeypatch.setattr(audit, 'MAX_BYTES', 2000)
+    monkeypatch.setattr(audit, 'KEEP', 100)
+    # Separate loggers share no thread lock, as in separate processes.
+    loggers = [AuditLogger(str(tmp_path / 'audit.log')) for _ in range(4)]
+    threads = [threading.Thread(target=lambda logger=logger, n=n: [write(logger, f'{n}-{i}') for i in range(100)])
+               for n, logger in enumerate(loggers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    names = [json.loads(line)['credential_requested'] for path in tmp_path.iterdir() for line in path.read_text().splitlines()]
+    assert len(names) == len(set(names)) == 400
+
+
+def test_withholding_cannot_slip_between_the_check_and_the_read(tmp_path, monkeypatch):
+    import threading
+    broker, _ = make(tmp_path)
+    broker.store.store('other-key', KEY)
+    real, reading, order = broker.store.retrieve, threading.Event(), []
+
+    def retrieve(name):
+        reading.set()
+        switch.join(0.3)
+        order.append('read')
+        return real(name)
+
+    def withhold():
+        reading.wait()
+        broker.api_links.set_withhold_all(True)
+        order.append('withheld')
+    switch = threading.Thread(target=withhold)
+    switch.start()
+    monkeypatch.setattr(broker.store, 'retrieve', retrieve)
+    assert broker._grant('agent', 'other-key', 'auto', 'p')['value'] == KEY
+    switch.join()
+    assert order == ['read', 'withheld']  # the switch did not take effect until the key was out
+    assert broker._grant('agent', 'other-key', 'auto', 'p')['reason'] == KEYS_WITHHELD

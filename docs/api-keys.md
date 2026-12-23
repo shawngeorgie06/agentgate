@@ -28,6 +28,8 @@ Turn on **Never give keys to agents** at the top of the **API keys** screen to r
 
 The [policy](../README.md) for the key's name decides, as before. Reads are allowed, asked about or denied by that policy, and MANUAL mode asks every time. AgentGate can't know what a GET does at a given API, so don't auto-approve a key if its API changes data on GET.
 
+If you store a different key under a linked name, agents can't use it until you open **Edit link** and save. This stops a new key from going to the old address by mistake.
+
 Changing or removing a link, or changing **Never give keys to agents**, cancels waiting agent requests.
 
 ## Making requests
@@ -42,8 +44,10 @@ MCP clients use `api.list` and `api.request`.
 
 - The result has `status`, a few headers, and `json` or `text`. `ok: true` means the API answered, so check `status` for errors such as 404.
 - Bodies are JSON of up to 256 KiB. Responses can be up to 1 MiB of text. Streaming, file uploads and keys in the query string aren't supported.
-- Changes that need approval also need a `request_id` of 16–128 letters, digits, `_` or `-`. AgentGate sends each ID once, even across restarts, and never retries by itself. If the API answered with an error, use a new ID to try again. If the outcome is unknown, check the service first.
+- Changes that need approval, whether the link, your policy or MANUAL mode asks for it, also need a `request_id` of 16–128 letters, digits, `_` or `-`. AgentGate sends each ID once, even across restarts, and never retries by itself. If the API answered with an error, use a new ID to try again. If the outcome is unknown, check the service first.
 
 ## Limits
 
 If an API repeats the key in its response, AgentGate removes it, including URL-encoded, JSON-escaped and Base64 forms. An API that returned the key in some other form would still expose it. Don't link a key to an address you don't trust.
+
+Versions of AgentGate from before this feature ignore links and **Never give keys to agents**. If you go back to one, approved agents can receive the keys again.

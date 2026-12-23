@@ -183,7 +183,8 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                 # A link outlives a deleted key, so that storing the key again does not release it.
                 data = {'withhold_all': broker.api_links.withhold_all,
                         'keys': [{'name': name, 'stored': name in names,
-                                  'link': asdict(links[name]) if name in links else None}
+                                  'link': asdict(links[name]) if name in links else None,
+                                  'key_changed': broker.api_links.key_changed(name)}
                                  for name in sorted({*names, *links})]}
             elif request.method == 'GET' and action == 'permissions':
                 data = permissions.view(request.query_params.get('agent_id', ''),

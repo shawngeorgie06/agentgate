@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Callable
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 import requests
 
@@ -218,21 +218,29 @@ class _KeyRemover:
     """Remove the key from a response, in case the API repeats it back."""
 
     def __init__(self, key: str):
-        self._plain = {key, quote(key, safe=''), base64.b64encode(key.encode()).decode()}
-        self._json = {json.dumps(form, ensure_ascii=False)[1:-1] for form in self._plain}
+        forms = {key, base64.b64encode(key.encode()).decode()}
+        self._pattern = re.compile('|'.join(map(self._any_escape, sorted(forms, key=len, reverse=True))))
 
     @staticmethod
-    def _strip(text: str, forms: set[str]) -> str:
-        for form in sorted(forms, key=len, reverse=True):
-            text = text.replace(form, _REMOVED)
-        return text
+    def _any_escape(form: str) -> str:
+        """Match ``form`` however a reply escapes it: JSON, JSON inside JSON, or URL encoding."""
+        # Each run of backslashes is one bounded repeat, because adjacent repeats could take forever to match.
+        slash, pattern, run = r'(?:\\(?:u(?i:005c))?|%(?i:5c))', '', 0
+        for char in form:
+            if char == '\\':
+                run += 1
+                continue
+            code, most = ord(char), 8 * (run + 1)
+            pattern += rf'{slash}{{0,{most}}}(?:{re.escape(char)}|(?<=\\)u(?i:{code:04x})|%(?i:{code:02x}))'
+            run = 0
+        return pattern + (f'{slash}{{{run},{8 * run}}}' if run else '')
 
     def text(self, value: str) -> str:
-        return self._strip(value, self._plain)
+        return self._pattern.sub(_REMOVED, value)
 
     def json(self, value):
         # Writing the data out again undoes any unusual escaping of the key.
-        return json.loads(self._strip(json.dumps(value, ensure_ascii=False), self._json))
+        return json.loads(self.text(json.dumps(value, ensure_ascii=False)))
 
 
 def _not_json(constant):

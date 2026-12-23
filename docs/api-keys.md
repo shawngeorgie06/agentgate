@@ -42,4 +42,4 @@ MCP clients use `api.list` and `api.request`.
 
 ## Limits
 
-If an API repeats the key in its response, AgentGate removes it, including URL-encoded and Base64 forms. An API that returned the key in some other form would still expose it. Don't link a key to an address you don't trust.
+If an API repeats the key in its response, AgentGate removes it, including URL-encoded, JSON-escaped and Base64 forms. An API that returned the key in some other form would still expose it. Don't link a key to an address you don't trust.

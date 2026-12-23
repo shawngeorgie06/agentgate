@@ -13,7 +13,7 @@ from fastmcp import Client
 
 from broker import state
 from broker.api_tools import ApiTools
-from broker.integrations.api_proxy import LINKS_NAME, ApiError, ApiLink, ApiLinks, check_path
+from broker.integrations.api_proxy import LINKS_NAME, ApiError, ApiLink, ApiLinks, ApiProxy, check_path
 from broker.main import build_broker
 from broker.mcp_server import build_mcp
 from tests.test_dashboard import dashboard
@@ -270,3 +270,38 @@ async def test_mcp_tools_use_the_authenticated_identity(tmp_path, web):
         denied = (await client.call_tool('api.request', {'credential': 'my-key', 'path': '/items', 'agent': 'other'})).data
     assert not denied['ok'] and len(web.sent) == 1
     assert json.loads(Path(broker.config.logs_path).read_text().splitlines()[-1])['agent'] == 'demo'
+
+
+@pytest.mark.parametrize('wrap', [
+    lambda key: 'data: {"k":"' + key.replace('/', '\\/') + '"}\n',
+    lambda key: json.dumps({'data': '{"k":"' + key.replace('/', '\\/') + '"}'}),
+    lambda key: json.dumps({'data': json.dumps({'data': '{"k":"' + key.replace('/', '\\/') + '"}'})}),
+    lambda key: 'data: "' + ''.join(f'\\u{ord(char):04X}' for char in key) + '"',
+    lambda key: '?k=' + ''.join(f'%{ord(char):02x}' for char in key),
+    lambda key: json.dumps({key: '\\' + key}),
+])
+def test_escaped_key_is_removed_from_streamed_and_nested_json(wrap):
+    from types import SimpleNamespace
+    from broker.integrations.api_proxy import _KeyRemover
+    key = 'sk/ab+cd/ef=12345'
+    response = SimpleNamespace(status_code=200, headers={})
+    shown = str(ApiProxy._result(response, wrap(key).encode(), _KeyRemover(key)))
+    assert '[key removed by AgentGate]' in shown
+    assert '12345' not in shown and '%35' not in shown and '0035' not in shown
+
+
+@pytest.mark.parametrize('key', ['ab\\cd\\\\efgh', 'abcdefgh\\', '\\' * 9, 'user"name\\u'])
+def test_key_with_backslashes_is_removed(key):
+    from broker.integrations.api_proxy import _KeyRemover
+    remover = _KeyRemover(key)
+    assert remover.text(f'<{key}>') == '<[key removed by AgentGate]>'
+    assert remover.text(json.dumps([key])) == '["[key removed by AgentGate]"]'
+    assert remover.json({'a': key, 'b': 'kept'}) == {'a': '[key removed by AgentGate]', 'b': 'kept'}
+
+
+def test_key_removal_stays_fast_on_hostile_text():
+    import time
+    from broker.integrations.api_proxy import _KeyRemover
+    started = time.monotonic()
+    _KeyRemover('\\' * 20 + 'abcdefgh').text('\\' * 200_000)
+    assert time.monotonic() - started < 20

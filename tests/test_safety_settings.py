@@ -14,7 +14,7 @@ from broker import audit
 from broker.audit import AuditLogger
 from broker.integrations.api_proxy import WITHHOLD_NAME
 from broker.main import build_broker
-from broker.mcp_server import KEYS_WITHHELD, USE_API_REQUEST, build_mcp
+from broker.mcp_server import KEYS_WITHHELD, USE_API_REQUEST
 from broker.policy_engine import PolicyEngine
 from cli import commands
 from tests.test_api_proxy import KEY, make

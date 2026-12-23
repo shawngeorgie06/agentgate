@@ -89,6 +89,16 @@ def build_parser() -> argparse.ArgumentParser:
     create_issue.add_argument('title')
     create_issue.add_argument('--body-file', default='-', help='UTF-8 file, or - to read stdin (default)')
     create_issue.add_argument('--request-id', required=True, help='stable URL-safe ID reused for retries of this logical issue')
+    api = commands.add_parser('api', help='call an API with a stored key, which is never shown to you')
+    api_commands = api.add_subparsers(dest='api_command', required=True)
+    api_commands.add_parser('list', help='list usable keys with their addresses and methods')
+    api_request = api_commands.add_parser('request', help='send one request; changes may wait for operator approval')
+    api_request.add_argument('credential')
+    api_request.add_argument('method', type=str.upper, choices=('GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'))
+    api_request.add_argument('path', help='path added to the address shown by "api list"')
+    api_request.add_argument('--query', action='append', default=[], metavar='NAME=VALUE', help='repeat for several values')
+    api_request.add_argument('--body-file', help='UTF-8 JSON file, or - to read stdin')
+    api_request.add_argument('--request-id', default='', help='stable URL-safe ID; required for changes that need approval')
     calendar = commands.add_parser('calendar', help='read Google Calendar, or request event creation')
     calendar_commands = calendar.add_subparsers(dest='calendar_command', required=True)
     calendars = calendar_commands.add_parser('calendars', help='list calendars visible to the connected account')
@@ -157,6 +167,25 @@ async def execute(args: argparse.Namespace) -> dict:
             except (OSError, UnicodeError):
                 raise AgentClientError('Cannot read the issue body. Supply an existing UTF-8 file with --body-file, or provide the body on stdin.') from None
             values.update(owner=args.owner, repo=args.repo, title=args.title, body=body, request_id=args.request_id)
+    elif args.command == 'api':
+        if args.api_command == 'list':
+            tool = 'api.list'
+        else:
+            tool = 'api.request'
+            query = {}
+            for item in args.query:
+                name, separator, value = item.partition('=')
+                if not separator:
+                    raise AgentClientError('Write each --query as NAME=VALUE.')
+                query.setdefault(name, []).append(value)
+            body = None
+            if args.body_file:
+                try:
+                    body = json.loads(sys.stdin.read() if args.body_file == '-' else Path(args.body_file).expanduser().read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    raise AgentClientError('Cannot read the request body. Supply UTF-8 JSON with --body-file.') from None
+            values.update(credential=args.credential, method=args.method, path=args.path, query=query, body=body,
+                          request_id=args.request_id)
     elif args.command == 'calendar':
         if args.calendar_command == 'calendars':
             tool = 'calendar.calendars'
@@ -238,6 +267,8 @@ def run(argv: list[str]) -> int:
         result['notice'] = 'Check Gmail and the broker terminal before another attempt. Do not automatically retry; the operation may have completed.'
     if uncertain and args.command == 'github' and args.github_command == 'create-issue':
         result['notice'] = 'Check GitHub and the broker terminal before retrying. Reuse the same request ID, which never creates a duplicate; the issue may have been created. Use a new ID only once you have confirmed that it was not.'
+    if uncertain and args.command == 'api' and args.api_command == 'request' and args.method not in ('GET', 'HEAD'):
+        result['notice'] = 'Check the service and the broker before retrying; the request may have been carried out. If you gave a request ID, reusing it never sends a duplicate.'
     if uncertain and args.command == 'calendar' and args.calendar_command == 'create-event':
         result['notice'] = 'Check Google Calendar and the broker terminal before retrying. Reuse the same request ID, which never creates a duplicate; the event may have been created. Use a new ID only once you have confirmed that it was not.'
     print(json.dumps(result, ensure_ascii=True))

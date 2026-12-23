@@ -38,4 +38,4 @@ STDIO clients use a trusted launcher identity selected with `--stdio-agent NAME`
 
 ## Boundary and deferred work
 
-This remains a local, single-user prototype. AgentGate authenticates possession of a credential, not the agent executable or its human-readable name. A process with unrestricted filesystem access as your macOS user may read private credential files or bypass the gateway. OS sandboxing, provider revocation, and additional connectors are separate milestones. The legacy raw API-key flow still exports approved keys; its returned expiry remains metadata rather than provider-enforced key expiry.
+This remains a local, single-user prototype. AgentGate authenticates possession of a credential, not the agent executable or its human-readable name. A process with unrestricted filesystem access as your macOS user may read private credential files or bypass the gateway. OS sandboxing, provider revocation, and additional connectors are separate milestones. API keys [linked to an API](api-keys.md) stay inside AgentGate. Approved agents still receive keys that are not linked; the returned expiry remains metadata rather than provider-enforced key expiry.

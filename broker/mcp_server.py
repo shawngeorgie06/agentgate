@@ -14,6 +14,7 @@ from broker.approval import ApprovalQueue, ApprovalQueueFull, issue_token
 from broker.audit import AuditLogger
 from broker.config import Config
 from broker.credential_store import CredentialStore
+from broker.integrations.api_proxy import ApiLinks
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.gmail_tools import register_gmail_tools
 from broker.policy_engine import PolicyEngine, PolicyError
@@ -21,6 +22,7 @@ from fastmcp.server.dependencies import get_access_token
 
 
 MAX_CREDENTIAL_NAME = 256
+USE_API_REQUEST = "This key's value is not released. Use api.request to call its API."
 TOO_MANY_PENDING = "This agent has too many requests waiting for approval. Wait for the operator to answer them."
 
 
@@ -36,6 +38,7 @@ class Broker:
     ) -> None:
         self.config = config
         self.store = store
+        self.api_links = ApiLinks(store)  # keys that agents may use but never receive
         self.engine = engine
         self.audit = audit
         self.approvals = approvals
@@ -93,6 +96,9 @@ class Broker:
             return {"granted": False, "token": None, "token_expiry": None,
                     "value": None, "reason": "Integration credentials are broker-only."}
 
+        if credential in self.api_links:
+            return self._deny_linked(agent, credential, mode)
+
         if mode == "manual":
             return await self._escalate(agent, credential, mode, policy_name="manual-mode", identity_guard=identity_guard)
 
@@ -103,7 +109,17 @@ class Broker:
             return self._grant(agent, credential, mode, decision.policy_name)
         return await self._escalate(agent, credential, mode, decision.policy_name, identity_guard=identity_guard)
 
+    def _deny_linked(self, agent: str, credential: str, mode: str) -> dict:
+        self.audit.log(
+            agent=agent, credential_requested=credential, policy_matched="api-request-only",
+            decision="denied", mode=mode, token_expiry=None,
+        )
+        return {"granted": False, "token": None, "token_expiry": None, "value": None, "reason": USE_API_REQUEST}
+
     def _grant(self, agent: str, credential: str, mode: str, policy_name: str) -> dict:
+        # Checked again here because the key may have been linked during an approval wait.
+        if credential in self.api_links:
+            return self._deny_linked(agent, credential, mode)
         try:
             value = self.store.retrieve(credential)
         except KeyError:
@@ -383,4 +399,6 @@ def build_mcp(broker: Broker, *, auth=None, gmail_tools=None, github_tools=None,
     register_github_tools(mcp, broker, tools=github_tools, identity_resolver=identity)
     from broker.calendar_tools import register_calendar_tools
     register_calendar_tools(mcp, broker, tools=calendar_tools, identity_resolver=identity)
+    from broker.api_tools import register_api_tools
+    register_api_tools(mcp, broker, identity_resolver=identity)
     return mcp

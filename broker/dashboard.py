@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 
 from fastmcp.server.http import HostOriginGuardMiddleware
@@ -21,7 +22,8 @@ from broker.agent_registry import AgentRegistryError
 from broker.connections import CalendarConnection, GmailConnection
 from broker.credential_store import CredentialDecryptionError
 from broker.gmail_tools import GmailTools
-from broker.integrations.gmail import GmailError, TOKEN_NAME
+from broker.integrations.api_proxy import ApiError
+from broker.integrations.gmail import INTERNAL_PREFIX, GmailError, TOKEN_NAME
 from broker.integrations.calendar import Calendar, CalendarError
 from broker.integrations.github import GitHub, GitHubError
 from broker.imessage_style import MIN_MESSAGES
@@ -98,7 +100,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
 
     async def asset(request):
         names = {'app': 'index.html', 'app.js': 'app.js', 'app.css': 'app.css',
-                 'connections.js': 'connections.js', 'timer.js': 'timer.js', 'grants.js': 'grants.js', 'imessage.js': 'imessage.js'}
+                 'connections.js': 'connections.js', 'timer.js': 'timer.js', 'apikeys.js': 'apikeys.js', 'grants.js': 'grants.js', 'imessage.js': 'imessage.js'}
         name = names.get(request.path_params.get('asset', 'app'))
         if not name:
             return JSONResponse({'ok': False}, status_code=404)
@@ -174,6 +176,13 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
             elif request.method == 'GET' and action == 'imessage':
                 service = getattr(broker, 'imessage_service', None)
                 data = await service.snapshot() if service is not None else _imessage_unavailable()
+            elif request.method == 'GET' and action == 'api-keys':
+                links = broker.api_links.all()
+                names = [name for name in broker.store.list_names() if not name.startswith(INTERNAL_PREFIX)]
+                # A link outlives a deleted key, so that storing the key again does not release it.
+                data = {'keys': [{'name': name, 'stored': name in names,
+                                  'link': asdict(links[name]) if name in links else None}
+                                 for name in sorted({*names, *links})]}
             elif request.method == 'GET' and action == 'permissions':
                 data = permissions.view(request.query_params.get('agent_id', ''),
                                         service=request.query_params.get('service', 'gmail'))
@@ -302,6 +311,25 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                         raise ValueError()
                     broker.approvals.resolve(pending, payload['approved'])
                     data = {'approved': payload['approved']}
+                elif action in ('api-key-link', 'api-key-unlink'):
+                    name = payload.get('name')
+                    change = action.removeprefix('api-key-')
+                    label = f'api-key:{name}' if name in broker.store.list_names() or name in broker.api_links else 'api-key:unknown'
+                    # Work approved under the old settings must not run under the new ones.
+                    broker.invalidate_agent_requests()
+                    try:
+                        if change == 'link':
+                            values = {key: value for key, value in payload.items() if key != 'name'}
+                            await _settled_to_thread(broker.api_links.save, name, values)
+                        elif not await _settled_to_thread(broker.api_links.remove, name):
+                            raise ApiError('This key is not linked to an API.')
+                    except Exception:
+                        audit_applied(label, change, 'failed')
+                        raise
+                    finally:
+                        broker.invalidate_agent_requests()
+                    audit_applied(label, change, 'completed')
+                    data = {'name': name}
                 elif action == 'permissions':
                     agent_id = payload.get('agent_id')
                     if not isinstance(agent_id, str):
@@ -442,7 +470,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
             return JSONResponse({'ok': False, 'reason': str(exc)}, status_code=409, headers=headers)
         except PolicyError:
             return JSONResponse({'ok': False, 'reason': 'The policy file is invalid. Repair it before editing permissions.'}, status_code=400, headers=headers)
-        except (GmailError, GitHubError, CalendarError) as exc:
+        except (GmailError, GitHubError, CalendarError, ApiError) as exc:
             return JSONResponse({'ok': False, 'reason': str(exc)}, status_code=400, headers=headers)
         except GrantError as exc:
             return JSONResponse({'ok': False, 'reason': str(exc)}, status_code=400, headers=headers)

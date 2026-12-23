@@ -1,134 +1,46 @@
 """Trusted identity, policy, and approval boundary for GitHub MCP tools."""
 from __future__ import annotations
 
-import asyncio
-import hashlib
-import json
-import re
 from typing import TYPE_CHECKING
 
 from fastmcp import FastMCP
 
-from broker.access import AccessController, AccessError
-from broker.attempts import AttemptLedger
-from broker.integrations.github import GitHub, GitHubError, INTERNAL_PREFIX, validate_issue
+from broker.connector import REQUEST_ID_RULE, ConnectorTools, agent_resolver, missing_identity, valid_request_id
+from broker.integrations.github import GitHub, GitHubError, validate_issue
 
 if TYPE_CHECKING:
     from broker.mcp_server import Broker
 
 
-_REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+class GitHubTools(ConnectorTools):
+    service = 'github'
+    label = 'GitHub'
+    error = GitHubError
 
-
-class GitHubTools:
     def __init__(self, broker: Broker, github: GitHub):
-        self.broker = broker
+        super().__init__(broker, github)
         self.github = github
-        self.access = AccessController(broker)
-        self._ledger_name = INTERNAL_PREFIX + "github-attempts"
-        self._attempts = AttemptLedger(broker.store, self._ledger_name)
-
-    def _audit(self, agent: str, resource: str, operation: str, decision: str):
-        from broker import state
-        self.broker.audit.log(
-            agent=agent, credential_requested=resource, policy_matched=operation,
-            decision=decision, mode=state.read_mode(self.broker.config.state_path), token_expiry=None,
-        )
-
-    async def execute(self, agent: str, resource: str, operation: str, *, identity_guard=None, **arguments) -> dict:
-        return await self.access.execute(self.github, agent, resource, operation,
-                                         identity_guard=identity_guard, **arguments)
-
-    @staticmethod
-    def _validate_request_id(request_id: object) -> str:
-        if not isinstance(request_id, str) or not _REQUEST_ID.fullmatch(request_id):
-            raise GitHubError("request_id must contain 16 to 128 URL-safe letters, numbers, underscores, or hyphens.")
-        return hashlib.sha256(request_id.encode("utf-8")).hexdigest()
 
     async def create_issue(self, agent: str, *, owner: str, repo: str, title: str,
                            body: str = "", request_id: str, identity_guard=None) -> dict:
+        if not valid_request_id(request_id):
+            return {"ok": False, "reason": REQUEST_ID_RULE}
+        issue = {"owner": owner, "repo": repo, "title": title, "body": body}
         try:
-            attempt_key = self._validate_request_id(request_id)
+            validate_issue(**issue)
         except GitHubError as exc:
             return {"ok": False, "reason": str(exc)}
-
-        # A stable caller request id makes duplicate tool submissions safe across
-        # reconnects and process restarts; only its hash is persisted.
-        if attempt_key in self._attempts:
-            return {"ok": False, "reason": "This issue request already has an attempt. Check GitHub before retrying."}
-
-        try:
-            frozen = json.loads(json.dumps({
-                "owner": owner, "repo": repo, "title": title, "body": body,
-            }))
-        except (TypeError, ValueError):
-            return {"ok": False, "reason": "Issue fields must be JSON text values."}
-        if not all(isinstance(frozen.get(key), str) for key in ("owner", "repo", "title", "body")):
-            return {"ok": False, "reason": "Issue fields must be text values."}
-        try:
-            validate_issue(**frozen)
-        except GitHubError as exc:
-            return {"ok": False, "reason": str(exc)}
-        details = json.dumps(frozen, ensure_ascii=True, indent=2, sort_keys=True)
-        guard = self.access.provider_guard(
-            self.github, self.access.access_guard(agent, "github:write", identity_guard))
-        if not await self.access.authorize(agent, "github:write", details, guard, require_approval=True):
-            return {"ok": False, "reason": "Issue creation denied or approval timed out."}
-
-        dispatch_started = False
-
-        def before_dispatch():
-            nonlocal dispatch_started
-            if not guard():
-                raise AccessError("Agent access is no longer active, or permissions changed or expired.")
-            # Persist immediately before the single POST. If transport outcome is
-            # uncertain, the marker stays so caller retries cannot duplicate it.
-            if not self._attempts.add(attempt_key):
-                raise GitHubError("This issue request already has an attempt. Check GitHub before retrying.")
-            # The encrypted ledger write can block; access may change meanwhile.
-            # The attempt stays recorded, so a retry is refused rather than duplicated.
-            if not guard():
-                raise AccessError("Agent access is no longer active, or permissions changed or expired.")
-            dispatch_started = True
-
-        try:
-            data = await asyncio.to_thread(
-                self.github.call, "create_issue", before_dispatch=before_dispatch, **frozen,
-            )
-        except AccessError:
-            self._audit(agent, "github:write", "create_issue", "denied")
-            return {"ok": False, "reason": "Agent access is no longer active, or permissions changed or expired."}
-        except GitHubError as exc:
-            if dispatch_started:
-                reason = str(exc) + " The result may be uncertain; check GitHub before retrying."
-            else:
-                reason = str(exc)
-            self._audit(agent, "github:write", "create_issue", "failed")
-            return {"ok": False, "reason": reason}
-        except Exception:
-            self._audit(agent, "github:write", "create_issue", "failed")
-            suffix = " The result may be uncertain; check GitHub before retrying." if dispatch_started else ""
-            return {"ok": False, "reason": "GitHub issue creation failed." + suffix}
-        self._audit(agent, "github:write", "create_issue", "completed")
-        return {"ok": True, "data": data}
+        return await self.write_once(
+            agent, "github:write", "create_issue", noun="issue", attempt_key=self.attempt_key(request_id),
+            review=issue, arguments=issue, guard=self.guard(agent, "github:write", identity_guard),
+            denied="Issue creation denied or approval timed out.", failed="GitHub issue creation failed.")
 
 
 def register_github_tools(mcp: FastMCP, broker: Broker, github: GitHub | None = None, *,
                           tools: GitHubTools | None = None, identity_resolver=None,
                           trusted_agent: str | None = None) -> GitHubTools:
     tools = tools or GitHubTools(broker, github or GitHub(broker.store))
-    if identity_resolver is None and trusted_agent is None:
-        raise ValueError("GitHub tools require a trusted identity resolver.")
-
-    def resolve_agent(supplied: str | None):
-        if identity_resolver is not None:
-            return identity_resolver(supplied)
-        if supplied is not None and supplied != trusted_agent:
-            return None, None
-        return trusted_agent, lambda: True
-
-    def missing_identity():
-        return {"ok": False, "reason": "Authenticated agent identity is missing, inactive, or does not match the request."}
+    resolve_agent = agent_resolver('GitHub', identity_resolver, trusted_agent)
 
     @mcp.tool(name="github.account")
     async def account(agent: str | None = None) -> dict:

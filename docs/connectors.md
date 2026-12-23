@@ -1,0 +1,35 @@
+# Adding a connector
+
+Gmail, GitHub and Google Calendar share the same rules, kept in two places:
+
+- [`broker/services.py`](../broker/services.py) lists each service and its permissions. Saved permissions, temporary grants, approval rules and iMessage read this table.
+- [`broker/connector.py`](../broker/connector.py) holds the steps that must be the same everywhere: identity, approval, a last access check before each request, and never sending a write twice.
+
+## What each layer does
+
+| Layer | Example | Job |
+|---|---|---|
+| Provider | `integrations/github.py` | Holds the credential and talks to the service. Allows a fixed set of operations, checks every argument, and raises an error whose text is safe to show |
+| Tools | `github_tools.py` | Subclasses `ConnectorTools` and registers MCP tools |
+| Connection | `connections.py` | Google sign-in, reconnecting and disconnecting |
+
+A provider has `call(operation, *, before_dispatch, **arguments)`. It must call `before_dispatch()` once, immediately before the network request, and let its exceptions through. It must add one to `_connection_generation` whenever the connected account changes. This cancels work approved for the old account.
+
+## Reads and writes
+
+- **Reads** use `execute(...)`. They follow the agent's Allow, Ask or Deny setting.
+- **Writes** use `write_once(...)`. It shows the operator `review`, sends exactly those `arguments`, and saves the attempt just before sending. If the outcome is unknown the attempt stays recorded, so a retry is refused instead of risking a duplicate.
+
+Take the guard with `self.guard(...)` *before* reading anything shown in the approval, such as the account name. A change after that point then cancels the request.
+
+Gmail send has its own version of the write steps, because it is tied to a draft rather than a request ID and needs two permissions.
+
+## Checklist
+
+1. Add the service to `SERVICES` in `broker/services.py`. List anything that changes data under `writes`.
+2. Write the provider in `broker/integrations/`, with fixed hosts and no redirects.
+3. Subclass `ConnectorTools`, register the tools, and build them in `broker/main.py` and `build_mcp`.
+4. Add connect and disconnect actions in `broker/dashboard.py`.
+5. Add the service to the app: `SERVICE_TEXT` in `app.js`, plus `connections.js` and `grants.js`.
+6. Add commands to `cli/agent.py`, and a page in `docs/`.
+7. Test access changing at each step, a storage failure before sending, and an unknown outcome after sending. `tests/test_connector.py` covers the shared part.

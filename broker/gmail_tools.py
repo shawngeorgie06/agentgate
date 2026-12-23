@@ -10,6 +10,7 @@ from fastmcp import FastMCP
 from broker import state
 from broker.access import AccessController, AccessError
 from broker.attempts import AttemptLedger
+from broker.connector import agent_resolver, missing_identity
 from broker.integrations.gmail import Gmail, GmailError, ReplyDraftValidationError, INTERNAL_PREFIX
 
 if TYPE_CHECKING:
@@ -193,19 +194,17 @@ def register_gmail_tools(mcp: FastMCP, broker: Broker, gmail: Gmail | None = Non
                          trusted_agent: str | None = None) -> GmailTools:
     tools = tools or GmailTools(broker, gmail or Gmail(broker.store))
 
-    def resolve_agent(supplied: str | None):
-        if identity_resolver is not None:
-            return identity_resolver(supplied)
-        if trusted_agent is None or (supplied is not None and supplied != trusted_agent):
-            return None, None
-        return trusted_agent, lambda: True
+    if identity_resolver is None and trusted_agent is None:
+        def identity_resolver(_supplied):
+            return None, None  # without a trusted identity, every call is refused
+    resolve_agent = agent_resolver('Gmail', identity_resolver, trusted_agent)
 
     @mcp.tool(name='gmail.search')
     async def search(query: str, limit: int = 20, page_token: str | None = None, agent: str | None = None) -> dict:
         """Search Gmail using its query syntax. Returns message IDs and pagination."""
         resolved, guard = resolve_agent(agent)
         if resolved is None:
-            return {'ok': False, 'reason': 'Authenticated agent identity is missing, inactive, or does not match the request.'}
+            return missing_identity()
         return await tools.execute(resolved, 'gmail:read', 'search', identity_guard=guard, query=query, limit=limit, page_token=page_token)
 
     @mcp.tool(name='gmail.read')
@@ -213,7 +212,7 @@ def register_gmail_tools(mcp: FastMCP, broker: Broker, gmail: Gmail | None = Non
         """Read email headers and body; attachment contents are not returned."""
         resolved, guard = resolve_agent(agent)
         if resolved is None:
-            return {'ok': False, 'reason': 'Authenticated agent identity is missing, inactive, or does not match the request.'}
+            return missing_identity()
         return await tools.execute(resolved, 'gmail:read', 'read', identity_guard=guard, message_id=message_id)
 
     @mcp.tool(name='gmail.draft')
@@ -221,7 +220,7 @@ def register_gmail_tools(mcp: FastMCP, broker: Broker, gmail: Gmail | None = Non
         """Create a plain-text Gmail draft. This does not send email."""
         resolved, guard = resolve_agent(agent)
         if resolved is None:
-            return {'ok': False, 'reason': 'Authenticated agent identity is missing, inactive, or does not match the request.'}
+            return missing_identity()
         return await tools.execute(resolved, 'gmail:draft', 'draft', identity_guard=guard, to=to, subject=subject, body=body, cc=cc, bcc=bcc)
 
     @mcp.tool(name='gmail.send_draft')
@@ -229,7 +228,7 @@ def register_gmail_tools(mcp: FastMCP, broker: Broker, gmail: Gmail | None = Non
         """Send an exact snapshot of a draft after operator approval. Original draft is retained."""
         resolved, guard = resolve_agent(agent)
         if resolved is None:
-            return {'ok': False, 'reason': 'Authenticated agent identity is missing, inactive, or does not match the request.'}
+            return missing_identity()
         return await tools.send_draft(resolved, draft_id, identity_guard=guard)
 
     return tools

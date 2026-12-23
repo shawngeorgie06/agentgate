@@ -22,6 +22,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from broker.credential_store import CredentialStore
+from broker.integrations.http_headers import own_auth
 from broker.integrations.oauth_logging import quiet_oauth_logs
 
 INTERNAL_PREFIX = '__agentgate:'
@@ -433,6 +434,7 @@ class Calendar:
             f'{API_BASE}/calendars/{quote(calendar_id, safe="")}/events',
             params={'sendUpdates': 'none'},
             headers={'Authorization': f'Bearer {self._credentials.token}'},
+            auth=own_auth,
             json={**body, 'id': event_id}, timeout=30, allow_redirects=False,
         )
         if response.status_code == 409:

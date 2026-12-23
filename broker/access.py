@@ -6,6 +6,7 @@ from typing import Any, Callable
 
 from broker import state
 from broker.approval import ApprovalQueueFull
+from broker.services import WRITE_RESOURCES
 
 
 ACCESS_CHANGED = "Agent access is no longer active, or permissions changed or expired."
@@ -13,9 +14,6 @@ ACCESS_CHANGED = "Agent access is no longer active, or permissions changed or ex
 
 class AccessError(Exception):
     """A captured authorization is no longer valid at the provider boundary."""
-
-
-_ALWAYS_MANUAL = {"gmail:send", "github:write", "calendar:write"}
 
 
 class AccessController:
@@ -90,7 +88,7 @@ class AccessController:
         self.broker.total_requests += 1
         decision = self.broker.engine.evaluate(agent, resource)
         policy = decision.policy_name
-        if trusted_operator and resource not in _ALWAYS_MANUAL and not require_approval:
+        if trusted_operator and resource not in WRITE_RESOURCES and not require_approval:
             self._audit(agent, resource, "trusted-operator", mode, "approved")
             return True
         grant = self._grant(agent, resource)
@@ -104,7 +102,7 @@ class AccessController:
         else:
             decision_auto = decision.auto_approve
         permission = grant["permission"] if grant else ("allow" if decision_auto else "ask")
-        manual = (mode != "auto" or permission == "ask" or resource in _ALWAYS_MANUAL or require_approval)
+        manual = (mode != "auto" or permission == "ask" or resource in WRITE_RESOURCES or require_approval)
         if not manual:
             self._audit(agent, resource, policy, mode, "approved")
             return True

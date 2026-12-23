@@ -6,20 +6,11 @@ import secrets
 import sqlite3
 from typing import Any, Callable
 
+from broker.services import RESOURCES, choices
+
 
 class GrantError(ValueError):
     """A requested temporary access lease is invalid or conflicts with a live lease."""
-
-
-_PERMISSIONS = {
-    "gmail:read": {"allow", "ask"},
-    "gmail:draft": {"allow", "ask"},
-    "gmail:send": {"ask"},
-    "github:read": {"allow", "ask"},
-    "github:write": {"ask"},
-    "calendar:read": {"allow", "ask"},
-    "calendar:write": {"ask"},
-}
 
 
 def _utc_now() -> dt.datetime:
@@ -84,7 +75,7 @@ class TemporaryGrants:
         if not isinstance(agent_id, str) or not agent_id or not self._agent_active(agent_id):
             raise GrantError("Temporary grants require an active enrolled agent.")
         if (not isinstance(resource, str) or not isinstance(permission, str)
-                or resource not in _PERMISSIONS or permission not in _PERMISSIONS.get(resource, set())):
+                or resource not in RESOURCES or permission not in choices(resource)):
             raise GrantError("Permission is not allowed for this resource.")
         if isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= 1440:
             raise GrantError("minutes must be an integer from 1 through 1440.")

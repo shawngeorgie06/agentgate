@@ -11,6 +11,7 @@ from urllib.parse import quote
 import requests
 
 from broker.credential_store import CredentialDecryptionError, CredentialStore
+from broker.integrations.http_headers import own_auth
 
 INTERNAL_PREFIX = "__agentgate:"
 TOKEN_NAME = INTERNAL_PREFIX + "github-token"
@@ -90,7 +91,7 @@ class GitHub:
                     "Accept": "application/vnd.github+json",
                     "X-GitHub-Api-Version": API_VERSION,
                 },
-                params=params, json=json_body, timeout=30, allow_redirects=False,
+                params=params, json=json_body, auth=own_auth, timeout=30, allow_redirects=False,
             )
         except (requests.RequestException, OSError, TimeoutError):
             raise GitHubError("GitHub could not be reached. Check your connection.") from None

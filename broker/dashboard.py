@@ -29,6 +29,7 @@ from broker.grants_dashboard import create_grant, get_grants, revoke_grant
 from broker.grants import GrantError
 from broker.permissions import Permissions, PermissionConflict
 from broker.policy_engine import PolicyError
+from broker.services import SERVICES
 
 ASSETS = Path(__file__).with_name('web')
 # POST action -> broker.imessage_service method. 'imessage-pair' takes an agent_id instead.
@@ -222,7 +223,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                     raise ValueError()
                 if action == 'connection-disconnect':
                     service = payload.get('service')
-                    if service not in ('gmail', 'github', 'calendar'):
+                    if service not in SERVICES:
                         raise ValueError()
                     if service in google_connections:
                         connection, lock = google_connections[service]

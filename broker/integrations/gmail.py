@@ -22,6 +22,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from broker.credential_store import CredentialStore
+from broker.integrations.http_headers import own_auth
 from broker.integrations.oauth_logging import quiet_oauth_logs
 
 INTERNAL_PREFIX = '__agentgate:'
@@ -358,6 +359,7 @@ class Gmail:
         response = requests.post(
             'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
             headers={'Authorization': f'Bearer {self._credentials.token}'},
+            auth=own_auth,
             json=payload, timeout=30, allow_redirects=False,
         )
         if response.status_code != 200:

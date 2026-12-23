@@ -23,6 +23,7 @@ from fastmcp.server.dependencies import get_access_token
 
 MAX_CREDENTIAL_NAME = 256
 USE_API_REQUEST = "This key's value is not released. Use api.request to call its API."
+KEYS_WITHHELD = "AgentGate is set never to release API keys. The operator can link this key to its API so that api.request can use it."
 TOO_MANY_PENDING = "This agent has too many requests waiting for approval. Wait for the operator to answer them."
 
 
@@ -96,8 +97,8 @@ class Broker:
             return {"granted": False, "token": None, "token_expiry": None,
                     "value": None, "reason": "Integration credentials are broker-only."}
 
-        if credential in self.api_links:
-            return self._deny_linked(agent, credential, mode)
+        if self._withheld(credential):
+            return self._deny_withheld(agent, credential, mode)
 
         if mode == "manual":
             return await self._escalate(agent, credential, mode, policy_name="manual-mode", identity_guard=identity_guard)
@@ -109,17 +110,23 @@ class Broker:
             return self._grant(agent, credential, mode, decision.policy_name)
         return await self._escalate(agent, credential, mode, decision.policy_name, identity_guard=identity_guard)
 
-    def _deny_linked(self, agent: str, credential: str, mode: str) -> dict:
+    def _withheld(self, credential: str) -> bool:
+        return credential in self.api_links or self.api_links.withhold_all
+
+    def _deny_withheld(self, agent: str, credential: str, mode: str) -> dict:
+        linked = credential in self.api_links
         self.audit.log(
-            agent=agent, credential_requested=credential, policy_matched="api-request-only",
+            agent=agent, credential_requested=credential,
+            policy_matched="api-request-only" if linked else "keys-withheld",
             decision="denied", mode=mode, token_expiry=None,
         )
-        return {"granted": False, "token": None, "token_expiry": None, "value": None, "reason": USE_API_REQUEST}
+        return {"granted": False, "token": None, "token_expiry": None, "value": None,
+                "reason": USE_API_REQUEST if linked else KEYS_WITHHELD}
 
     def _grant(self, agent: str, credential: str, mode: str, policy_name: str) -> dict:
-        # Checked again here because the key may have been linked during an approval wait.
-        if credential in self.api_links:
-            return self._deny_linked(agent, credential, mode)
+        # Checked again here because the setting may have changed during an approval wait.
+        if self._withheld(credential):
+            return self._deny_withheld(agent, credential, mode)
         try:
             value = self.store.retrieve(credential)
         except KeyError:
@@ -252,6 +259,11 @@ class Broker:
         if identity_guard is not None and not identity_guard():
             self._audit_policy_add(agent, resource, "denied")
             return {"added": False, "reason": f"Agent identity is no longer active; policy '{resource.removeprefix('policy.add:')}' was not added."}
+        # Refused rather than warned about: the operator would approve a rule wider than it reads.
+        unknown = PolicyEngine.unknown_settings([frozen_policy])
+        if unknown:
+            self._audit_policy_add(agent, resource, "failed")
+            return {"added": False, "reason": "; ".join(unknown[:5])}
         self.total_requests += 1
         self.escalated_requests += 1
         self._audit_policy_add(agent, resource, "escalated")
@@ -376,7 +388,8 @@ def build_mcp(broker: Broker, *, auth=None, gmail_tools=None, github_tools=None,
         if identity(agent)[0] is None:
             return {"valid": False, "errors": ["Authenticated agent identity is missing, inactive, or does not match the request."]}
         errors = broker.validate_policies()
-        return {"valid": not errors, "errors": errors}
+        warnings = [] if errors else PolicyEngine.from_file(broker.config.policies_path).warnings()
+        return {"valid": not errors, "errors": errors, "warnings": warnings}
 
     @mcp.tool(name="policy.add")
     async def policy_add(policy: dict, agent: str | None = None) -> dict:

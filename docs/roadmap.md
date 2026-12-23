@@ -10,15 +10,12 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 | Check Google Calendar against a live account | PR #25 was tested with fakes only. Sign-in, listing, free/busy, event creation and the "result uncertain" path have not run against Google | S |
 | Run the macOS checks on a real Mac | The Keychain, Apple Intelligence, Messages and LaunchAgent paths need hardware that CI may not provide | S |
 | Browser tests for the operator app | Approval, mode and permission screens have API tests, but nothing in the suite clicks the page | M |
-| Pin dependencies and split out the test ones | Installs are not reproducible, and `requirements.txt` puts test packages in the Docker image | S |
 
 ## Next: make daily use safer and easier
 
 | Item | Why | Size |
 |---|---|---|
 | Notifications when the app is closed | Desktop notifications need the app open in a tab. The macOS background service could show its own | M |
-| Warn about unknown policy keys | A misspelled `time_window` is ignored, which leaves the rule wider than intended | S |
-| Audit log rotation and UTC timestamps | The log grows without limit | S |
 | Prune old request IDs | Each write adds an ID that is kept forever and rewritten on every write. Needs an age limit that still prevents duplicates | S |
 
 ## Later: more capability
@@ -36,7 +33,6 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 
 | Item | Why | Size |
 |---|---|---|
-| Require a link for every API key | Keys that are not [linked to an API](api-keys.md) are still handed to approved agents. A setting could refuse that everywhere | S |
 | Bind each vault entry to its name | Entries are encrypted but not tied to their names, so someone who can edit the file could swap two. Needs a vault migration | M |
 | Tamper-evident audit log | Chaining each entry to the previous one would reveal edits and deletions | M |
 | Include the agent in GitHub request IDs | Two agents that choose the same ID collide, and the second is refused | S |

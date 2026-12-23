@@ -22,6 +22,7 @@ from broker.integrations.http_headers import own_auth
 from broker.services import RESOURCES
 
 LINKS_NAME = INTERNAL_PREFIX + 'api-links'
+WITHHOLD_NAME = INTERNAL_PREFIX + 'api-keys-withheld'
 READ_METHODS = ('GET', 'HEAD')
 WRITE_METHODS = ('POST', 'PUT', 'PATCH', 'DELETE')
 MAX_BODY = 256 * 1024
@@ -156,6 +157,22 @@ class ApiLinks:
             self._links = {name: ApiLink.parse(values) for name, values in saved.items()}
         except ApiError:
             raise ValueError('The saved API key links are not readable by this version of AgentGate.') from None
+
+        # Only the entry's presence counts, so a damaged one still withholds.
+        self._withhold_all = WITHHOLD_NAME in store.list_names()
+
+    @property
+    def withhold_all(self) -> bool:
+        """True when no key is ever released to an agent, linked or not."""
+        return self._withhold_all
+
+    def set_withhold_all(self, withhold: bool) -> None:
+        with self._lock:
+            if withhold:
+                self._store.store(WITHHOLD_NAME, 'on')
+            elif self._withhold_all:
+                self._store.delete(WITHHOLD_NAME)
+            self._withhold_all = withhold
 
     def __contains__(self, name: object) -> bool:
         with self._lock:

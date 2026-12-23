@@ -35,10 +35,20 @@ export async function renderApiKeys(container, api) {
   const message = make('p', '', 'connection-message'); message.setAttribute('role', 'status');
   const show = (text, failed = false) => { message.textContent = text; message.classList.toggle('error', failed); };
   const list = make('div');
+  let withheld = false;
+  const withhold = checkbox('Never give keys to agents', 'withhold'), withholdInput = withhold.querySelector('input');
+  withholdInput.addEventListener('change', async () => {
+    const wanted = withholdInput.checked;
+    if (!wanted && !window.confirm('Let approved agents receive unlinked keys again? AgentGate cannot take back a key once an agent has it.')) { withholdInput.checked = true; return; }
+    withholdInput.disabled = true;
+    try { await post('api-keys-withhold', {withhold: wanted}); show(wanted ? 'Agents can no longer receive any key.' : 'Approved agents can receive unlinked keys.'); }
+    catch (error) { show(error.message, true); }
+    finally { await refresh().catch(error => show(error.message, true)); withholdInput.disabled = false; }
+  });
   container.replaceChildren(
     make('h2', 'API keys'),
     make('p', 'Link a stored key to its API. AgentGate then makes the calls, and agents never receive the key. Your policies still decide which agents may use it.', 'hint'),
-    message, list);
+    withhold, make('p', 'Agents can then use linked keys only. Keys they already received are not affected.', 'hint'), message, list);
 
   function form(key) {
     const link = key.link, element = make('form', undefined, 'connection-form');
@@ -81,17 +91,17 @@ export async function renderApiKeys(container, api) {
   function card(key) {
     const item = make('article', undefined, 'card connection-card');
     const head = make('div', undefined, 'card-head');
-    head.append(make('h3', key.name), make('span', key.link ? 'Kept inside AgentGate' : 'Given to agents', 'pill')); item.append(head);
+    head.append(make('h3', key.name), make('span', key.link || withheld ? 'Kept inside AgentGate' : 'Given to agents', 'pill')); item.append(head);
     if (!key.stored) item.append(make('p', 'This key is no longer stored. Its link is kept so the key is not released if you store it again.'));
     else item.append(make('p', key.link ? `Requests go to ${key.link.base_url}. ` + (key.link.allow_writes ? (key.link.ask_writes ? 'Changes need your approval.' : 'Changes follow your policies without asking here.') : 'Read only.')
-      : 'Agents your policies approve receive the key itself, and AgentGate cannot take it back.'));
+      : (withheld ? 'Agents cannot use this key until you link it to its API.' : 'Agents your policies approve receive the key itself, and AgentGate cannot take it back.')));
     if (key.stored) {
       const details = make('details'); details.append(make('summary', key.link ? 'Edit link' : 'Link to an API'), form(key)); item.append(details);
     }
     if (key.link) {
       const remove = make('button', 'Remove link', 'danger'); remove.type = 'button';
       remove.addEventListener('click', async () => {
-        if (!window.confirm(`Remove the link for ${key.name}? Agents your policies approve will receive the key itself again.`)) return;
+        if (!window.confirm(`Remove the link for ${key.name}? ` + (withheld ? 'Agents will not be able to use this key.' : 'Agents your policies approve will receive the key itself again.'))) return;
         remove.disabled = true;
         try { await post('api-key-unlink', {name: key.name}); await refresh(); show(`${key.name} is no longer linked.`); }
         catch (error) { show(error.message, true); remove.disabled = false; }
@@ -102,6 +112,7 @@ export async function renderApiKeys(container, api) {
 
   async function refresh() {
     const data = await api('api-keys');
+    withheld = withholdInput.checked = data.withhold_all;
     list.replaceChildren(...data.keys.map(card));
     if (!data.keys.length) list.append(make('p', 'No API keys are stored. Stop the broker and add one with "python -m cli.commands cred-store NAME".', 'empty'));
   }

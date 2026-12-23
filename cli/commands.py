@@ -198,6 +198,8 @@ def _run(args: argparse.Namespace, config: Config, master_password: str | None) 
             for e in errors:
                 print(f"INVALID: {e}", file=sys.stderr)
             return 1
+        for warning in PolicyEngine.from_file(config.policies_path).warnings():
+            print(f"WARNING: {warning}", file=sys.stderr)
         print("policy file is valid")
         return 0
 

@@ -18,13 +18,17 @@ Settings:
 - **Allow requests that can change data:** off by default, so agents can only use GET and HEAD.
 - **Ask me before each of those requests:** on by default. You see the exact method, address, query and body. Model APIs use POST for ordinary requests, so you may want this off for those keys. Your policies then decide.
 
-Removing a link means approved agents receive the key again.
+Removing a link means approved agents receive the key again, unless **Never give keys to agents** is on.
+
+## Never give keys to agents
+
+Turn on **Never give keys to agents** at the top of the **API keys** screen to refuse every request for a key's value, whatever your policies say. Agents can then use linked keys only. It is off by default, and agents that already received a key still have it.
 
 ## Who can use it
 
 The [policy](../README.md) for the key's name decides, as before. Reads are allowed, asked about or denied by that policy, and MANUAL mode asks every time. AgentGate can't know what a GET does at a given API, so don't auto-approve a key if its API changes data on GET.
 
-Changing or removing a link cancels waiting agent requests.
+Changing or removing a link, or changing **Never give keys to agents**, cancels waiting agent requests.
 
 ## Making requests
 

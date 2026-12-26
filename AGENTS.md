@@ -1,6 +1,6 @@
 # AgentGate
 
-A local broker that lets AI agents use your accounts without seeing the credentials, and asks you before anything is sent.
+A local broker that lets AI agents use your accounts without seeing the sign-ins, and asks you before they send mail or create anything in them. API keys have [their own rules](docs/PRODUCT.md#principles).
 
 Read before changing:
 

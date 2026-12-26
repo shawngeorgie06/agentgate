@@ -5,7 +5,7 @@ The operator app is where someone decides whether an agent may act. It should be
 ## Approvals
 
 - Show who is asking, what will happen, where it goes and the full content before the buttons.
-- Never shorten or hide content that will be sent.
+- Never shorten or hide content that will be sent. Attachments are the exception: list their names and types.
 - Approve and deny look different, and their labels say what they do.
 - If a request has a time limit, show when it expires. An expired one cannot be approved.
 - If a result is uncertain, say so and say what to check. Do not show it as a success or failure.

@@ -1,0 +1,39 @@
+# Threat model
+
+AgentGate runs on one person's computer. It assumes an agent may be careless, or tricked by something it read.
+
+## What we protect
+
+- Account sign-ins and API keys in the vault
+- The person's say over what is sent or created in their name
+- Private mail, events and messages
+
+## Who we defend against
+
+| Threat | Defence that must stay |
+| --- | --- |
+| An agent acts beyond its permission | Per-agent rules. Connected accounts and linked APIs check them again just before the call |
+| An agent pretends to be another | Over HTTP, identity comes from its bearer token, never from what it says. Over STDIO it is set by whoever launches the process, and revoking an agent in the app does not reach it |
+| An agent approves its own request | Agent tokens cannot use the operator API |
+| Text in an email or page carries instructions | It is data. It cannot change a rule or approve anything |
+| A website reaches the local broker through the browser | Host and Origin checks, and no third-party scripts. Email is shown as text |
+| Someone copies the vault file | Argon2id and AES-256-GCM under the master password |
+| Another account on this computer | Files holding secrets or private content are `0600`. The file recording AUTO or MANUAL is not secret and uses the system default, and a folder that already existed keeps its permissions |
+| Two brokers write at once | One broker per store, enforced with a lock |
+
+## Accepted risks
+
+- **Other programs running as the same user.** They can reach what the user can.
+- **An unlocked broker.** It must hold credentials in memory to use them.
+- **An approved action.** The approval screen is the control. Nothing undoes an action after it is sent.
+- **An approved policy.** An agent can propose a rule. If you approve it, it goes ahead of your existing rules, including a deny. Read the agent, credential and effect before approving.
+- **Approving by text.** If the owner turns it on, anyone who can send from their Apple ID into the paired self-chat can approve. The texts also sync to their other Apple devices. A request the text cannot show in full must be decided in the [dashboard](imessage.md#when-a-text-has-a-code).
+
+Known gaps are in the [roadmap](roadmap.md#security-hardening). The main one: an API key not [linked to its API](api-keys.md) is handed to an agent that a rule or the owner allows. Linking stops that from then on, but a key an agent has already seen must also be replaced at its provider.
+
+## Rules
+
+- Keep the broker local. Never put it behind a public address or proxy.
+- The audit log holds no credentials or email content.
+- If a check fails or cannot run, deny or ask the owner. Never allow.
+- Ask the owner before adding an action that skips approval, a new outside service, or a new way to read a stored credential.

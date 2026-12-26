@@ -1,0 +1,51 @@
+name: Retry tests that never started
+
+# GitHub sometimes gives up on finding a free Mac after about 15 minutes and
+# marks the run as failed. Rerun those, at most twice. Real failures are left alone.
+on:
+  workflow_run:
+    workflows: [tests]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Rerun if no failed job ever got a machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_REPO_ID: ${{ github.event.workflow_run.head_repository.id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          set -euo pipefail
+          never_started=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" --jq '
+            [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")]
+            | length > 0 and all(.[]; (.runner_id // 0) == 0 and (.steps | length) == 0)')
+          if [[ "$never_started" != true ]]; then
+            echo "A job ran and failed, so this needs a person."
+            exit 0
+          fi
+          # Check right before rerunning: only the newest tests.yml run for this
+          # branch and fork, and only if nobody has rerun it since. Rerunning an
+          # old commit could cancel the run for a newer one.
+          current=$(gh api -X GET "repos/$REPO/actions/workflows/tests.yml/runs" \
+            -f branch="$BRANCH" -f event="$EVENT" -F per_page=100 --jq '
+            [.workflow_runs[] | select((.head_repository.id | tostring) == env.HEAD_REPO_ID)][0]
+            | (.id | tostring) == env.RUN_ID and (.run_attempt | tostring) == env.ATTEMPT
+              and .conclusion == "failure"')
+          if [[ "$current" != true ]]; then
+            echo "This attempt is no longer the latest run for this branch."
+            exit 0
+          fi
+          gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
+          echo "Asked GitHub to rerun attempt $ATTEMPT."

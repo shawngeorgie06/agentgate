@@ -7,21 +7,26 @@ is sent, comes from the link.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
+import socket
 import threading
-import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 from urllib.parse import unquote, urlsplit
 
 import requests
+from requests.adapters import HTTPAdapter
+from requests.utils import requote_uri
 
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.integrations.http_headers import own_auth
 from broker.services import RESOURCES
 
 LINKS_NAME = INTERNAL_PREFIX + 'api-links'
+WITHHOLD_NAME = INTERNAL_PREFIX + 'api-keys-withheld'
 READ_METHODS = ('GET', 'HEAD')
 WRITE_METHODS = ('POST', 'PUT', 'PATCH', 'DELETE')
 MAX_BODY = 256 * 1024
@@ -29,6 +34,7 @@ MAX_RESPONSE = 1024 * 1024
 MIN_KEY = 8
 _DEADLINE_SECONDS = 180
 _CONNECT_TIMEOUT, _READ_TIMEOUT = 10, 120
+KEY_CHANGED = 'A different key was stored after this link was made. The operator must save the link again in the app.'
 _REMOVED = '[key removed by AgentGate]'
 _HOST = re.compile(r'(?!-)[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})*')
 _HEADER_NAME = re.compile(r'[A-Za-z0-9-]{1,64}')
@@ -38,6 +44,10 @@ _BAD_ESCAPE = re.compile(r'%(?![0-9A-Fa-f]{2})')
 _RESERVED_HEADERS = {'host', 'content-length', 'content-type', 'transfer-encoding', 'connection', 'upgrade',
                      'te', 'trailer', 'expect', 'cookie', 'accept-encoding', 'proxy-authorization'}
 _RETURNED_HEADERS = ('content-type', 'link', 'retry-after')
+
+
+class KeyWithheld(Exception):
+    """Agents may not receive this key."""
 
 
 class ApiError(Exception):
@@ -98,7 +108,8 @@ class ApiLink:
             raise problem
         path = parts.path.rstrip('/')
         if path:
-            check_path(path)
+            # Saved the way it will be sent, so that the two can be compared before dispatch.
+            path = requote_uri(check_path(path))
         return f'https://{host}' + (f':{port}' if port not in (None, 443) else '') + path
 
 
@@ -153,9 +164,29 @@ class ApiLinks:
         try:
             if not isinstance(saved, dict):
                 raise ApiError('not a mapping')
+            if not all(isinstance(values, dict) for values in saved.values()):
+                raise ApiError('not a mapping')
+            # Which key each link was made for. The record is encrypted together with the keys themselves.
+            self._digests = {name: values.pop('key_digest', None) for name, values in saved.items()}
             self._links = {name: ApiLink.parse(values) for name, values in saved.items()}
         except ApiError:
             raise ValueError('The saved API key links are not readable by this version of AgentGate.') from None
+
+        # Only the entry's presence counts, so a damaged one still withholds.
+        self._withhold_all = WITHHOLD_NAME in store.list_names()
+
+    @property
+    def withhold_all(self) -> bool:
+        """True when no key is ever released to an agent, linked or not."""
+        return self._withhold_all
+
+    def set_withhold_all(self, withhold: bool) -> None:
+        with self._lock:
+            if withhold:
+                self._store.store(WITHHOLD_NAME, 'on')
+            elif self._withhold_all:
+                self._store.delete(WITHHOLD_NAME)
+            self._withhold_all = withhold
 
     def __contains__(self, name: object) -> bool:
         with self._lock:
@@ -169,9 +200,25 @@ class ApiLinks:
         with self._lock:
             return dict(sorted(self._links.items()))
 
-    def _replace(self, links: dict[str, ApiLink]) -> None:
-        self._store.store(LINKS_NAME, json.dumps({name: asdict(link) for name, link in links.items()}))
-        self._links = links
+    def release(self, name: str) -> str:
+        """The key itself, for an approved agent. Checked and read in one step, so no change can slip between."""
+        with self._lock:
+            if self._withhold_all or name in self._links:
+                raise KeyWithheld()
+            return self._store.retrieve(name)
+
+    def key_changed(self, name: str) -> bool:
+        """True when a different key was stored under this name after it was linked."""
+        with self._lock:
+            try:
+                return name in self._links and self._digests.get(name) != _digest(self._store.retrieve(name))
+            except KeyError:
+                return False
+
+    def _replace(self, links: dict[str, ApiLink], digests: dict[str, str | None]) -> None:
+        self._store.store(LINKS_NAME, json.dumps(
+            {name: {**asdict(link), 'key_digest': digests.get(name)} for name, link in links.items()}))
+        self._links, self._digests = links, digests
 
     def save(self, name: object, values: object) -> ApiLink:
         link = ApiLink.parse(values)
@@ -182,15 +229,20 @@ class ApiLinks:
             key = self._store.retrieve(name)
             if len(key) < MIN_KEY or not _header_value(link.prefix + key):
                 raise ApiError('This stored value cannot be sent as an API key.')
-            self._replace({**self._links, name: link})
+            self._replace({**self._links, name: link}, {**self._digests, name: _digest(key)})
             return link
 
     def remove(self, name: object) -> bool:
         with self._lock:
             if name not in self._links:
                 return False
-            self._replace({other: link for other, link in self._links.items() if other != name})
+            self._replace({other: link for other, link in self._links.items() if other != name},
+                          {other: digest for other, digest in self._digests.items() if other != name})
             return True
+
+
+def _digest(key: str) -> str:
+    return hashlib.sha256(key.encode('utf-8')).hexdigest()
 
 
 def validate_request(link: ApiLink | None, method: object, path: object, query: object, body: object) -> dict:
@@ -247,6 +299,52 @@ def _not_json(constant):
     raise ValueError(constant)
 
 
+class _Adapter(HTTPAdapter):
+    """Can be stopped from another thread, because socket timeouts restart with every byte received."""
+
+    def __init__(self):
+        super().__init__()
+        self._sockets: list[socket.socket] = []
+        self._lock = threading.Lock()
+        self.expired = False
+
+    def get_connection_with_tls_context(self, *args, **kwargs):
+        pool = super().get_connection_with_tls_context(*args, **kwargs)
+        adapter = self
+
+        class Connection(pool.ConnectionCls):
+            def connect(self):
+                super().connect()
+                with adapter._lock:
+                    adapter._sockets.append(self.sock)
+                    if adapter.expired:
+                        adapter._shut_down()
+        pool.ConnectionCls = Connection
+        return pool
+
+    def _shut_down(self):
+        for sock in self._sockets:
+            try:
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def _expire(self):
+        with self._lock:
+            self.expired = True
+            self._shut_down()
+
+    @contextmanager
+    def deadline(self, seconds: float):
+        timer = threading.Timer(seconds, self._expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+
+
 class ApiProxy:
     def __init__(self, store, links: ApiLinks):
         self.store = store
@@ -261,6 +359,8 @@ class ApiProxy:
             key = self.store.retrieve(credential)
         except KeyError:
             raise ApiError('This API key is no longer stored.') from None
+        if self.links.key_changed(credential):
+            raise ApiError(KEY_CHANGED)
         # A new session per call keeps one agent's cookies away from the next.
         with requests.Session() as session:
             headers = {'Accept': 'application/json, text/*;q=0.9, */*;q=0.1', **link.headers, link.header: link.prefix + key}
@@ -273,20 +373,27 @@ class ApiProxy:
             if not prepared.url.startswith(link.base_url + '/'):
                 raise ApiError('The request would leave the linked address.')
             before_dispatch()
-            started = time.monotonic()
+            adapter = _Adapter()
+            session.mount('https://', adapter)
+            too_long = ApiError('The API took too long to answer.')
             try:
-                # The stock adapter never retries, and a redirect could carry the key elsewhere.
-                response = session.send(prepared, timeout=(_CONNECT_TIMEOUT, _READ_TIMEOUT), allow_redirects=False,
-                                        **settings)
-                content = bytearray()
-                for chunk in response.iter_content(16384):
-                    content += chunk
-                    if len(content) > MAX_RESPONSE:
-                        raise ApiError('The API answered with more than 1 MiB.')
-                    if time.monotonic() - started > _DEADLINE_SECONDS:
-                        raise ApiError('The API took too long to answer.')
+                # Sent through the adapter because Session.send reads a redirect's whole body, whatever its size.
+                # The adapter never retries, and a redirect is not followed: it could carry the key elsewhere.
+                with adapter.deadline(_DEADLINE_SECONDS):
+                    response = adapter.send(prepared, timeout=(_CONNECT_TIMEOUT, _READ_TIMEOUT), **settings)
+                    try:
+                        content = bytearray()
+                        for chunk in response.iter_content(16384):
+                            content += chunk
+                            if len(content) > MAX_RESPONSE:
+                                raise ApiError('The API answered with more than 1 MiB.')
+                    finally:
+                        response.close()
             except (requests.RequestException, OSError):
-                raise ApiError('The API could not be reached or did not answer in time.') from None
+                raise too_long if adapter.expired else ApiError(
+                    'The API could not be reached or did not answer in time.') from None
+            if adapter.expired:  # a reply cut off by the deadline can look complete
+                raise too_long
         return self._result(response, bytes(content), _KeyRemover(key))
 
     @staticmethod

@@ -61,7 +61,7 @@ Change the master password with `python -m cli.commands password-change` while t
 
 Other operator commands are `cred-list`, `cred-delete`, `policy-validate`, `status`, `gmail-connect`, `gmail-disconnect` and `mcp-token-create`.
 
-To let agents use a key without receiving it, [link it to its API](docs/api-keys.md) in the app.
+To let agents use a key without receiving it, [link it to its API](docs/api-keys.md) in the app. You can also stop AgentGate from ever giving a key to an agent.
 
 ### Try it without real credentials
 
@@ -169,6 +169,8 @@ policies:
     escalate: true              # ask the operator instead of denying outright
 ```
 
+A setting AgentGate doesn't recognise, such as a misspelled `time_window`, has no effect, so the rule may allow more than you meant. AgentGate warns about these in the app, at startup and in `policy-validate`, and refuses an agent's `policy.add` that contains one.
+
 Gmail, GitHub and Google Calendar access for each agent is set in the app's **Permissions** screen. Those rules are stored by the broker and applied immediately. A temporary grant overrides one saved rule, even an explicit deny, until it expires or you revoke it. Access is checked again just before each call to Gmail, GitHub or Google Calendar, so expiry or revocation stops queued work. See [docs/permissions.md](docs/permissions.md).
 
 ## Approval modes
@@ -185,10 +187,14 @@ Sends, issue creation, event creation and policy changes always ask, whatever th
 `logs/audit.log` holds one JSON object per line:
 
 ```json
-{"timestamp": "2026-06-24T14:32:05", "agent": "claude-code", "credential_requested": "anthropic-api-key", "policy_matched": "claude-code-anthropic", "decision": "approved", "mode": "auto", "token_expiry": "2026-06-24T15:32:05"}
+{"timestamp": "2026-06-24T14:32:05Z", "agent": "claude-code", "credential_requested": "anthropic-api-key", "policy_matched": "claude-code-anthropic", "decision": "approved", "mode": "auto", "token_expiry": "2026-06-24T15:32:05Z"}
 ```
 
 `decision` is one of `approved`, `denied`, `escalated`, `expired`, `completed` or `failed`. The last two record the outcome of an operation that was carried out, such as a Gmail send, an issue creation, an event creation, a policy change, a mode change or a service being connected or disconnected. For entries that aren't API-key requests, `credential_requested` holds the resource instead, such as `github:write` or `imessage:gmail_search`. Credential values and issued tokens are never written.
+
+Times are in UTC. Entries written by older versions have no `Z` and are in the computer's local time.
+
+When the log reaches 10 MB it is renamed `audit.log.1` and a new one starts. The ten most recent older files are kept, and the oldest is then deleted. Copy the files elsewhere if you need a longer history.
 
 ## Configuration
 
@@ -233,7 +239,17 @@ The container runs the STDIO broker with `policies`, `state`, `logs` and `data` 
 ## Testing
 
 ```bash
+uv pip install --python .venv/bin/python -r requirements-dev.txt
 python -m pytest
 ```
 
 The suite runs on macOS and Linux. Tests that use the native Keychain helper or the real on-device model skip themselves on machines where those aren't available.
+
+## Dependencies
+
+`requirements.txt` holds exact versions and hashes of everything AgentGate runs on, so every install is the same. `requirements-dev.txt` adds the test tools. Don't edit either by hand: change the matching `.in` file, then regenerate both. Add `--upgrade` to the first command to move to newer versions, and do that regularly, because pinned packages don't receive security fixes by themselves.
+
+```bash
+uv pip compile --universal --python-version 3.11 --generate-hashes --no-header requirements.in -o requirements.txt
+uv pip compile --universal --python-version 3.11 --generate-hashes --no-header requirements-dev.in -o requirements-dev.txt
+```

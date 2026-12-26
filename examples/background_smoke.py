@@ -24,6 +24,8 @@ with tempfile.TemporaryDirectory(prefix='agentgate-background-smoke-') as direct
   reserve.bind(('127.0.0.1',0));port=reserve.getsockname()[1]
  definition=generate_plist(project,config,helper,port)
  definition['Label']=label;definition['ThrottleInterval']=1
+ # The job would otherwise inherit real helper paths from the launchd session.
+ definition['EnvironmentVariables'].update(AGENTGATE_IMSG_PATH=str(config/'bin'/'imsg'),AGENTGATE_MODEL_HELPER=str(config/'bin'/'agentgate-model'))
  plist=config/'smoke.plist';plist.write_bytes(plistlib.dumps(definition));plist.chmod(0o600)
  h={'Authorization':'Bearer '+read_token_file(str(config/'operator-token'))}
  def ready():

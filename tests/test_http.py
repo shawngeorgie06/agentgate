@@ -107,6 +107,7 @@ async def test_real_http_auth_and_terminal_send_approval(tmp_path, approve):
         env={**os.environ, 'TEST_TTY_FD': str(slave),
              'POLICIES_PATH': str(policies), 'STATE_PATH': str(tmp_path / 'mode.json'),
              'LOGS_PATH': str(tmp_path / 'audit.log'), 'CREDENTIALS_PATH': str(tmp_path / 'credentials.json'),
+             'AGENTS_PATH': str(tmp_path / 'agents.sqlite3'),
              'AGENTGATE_MASTER_PASSWORD': 'dummy-password', 'ESCALATION_TIMEOUT_SECONDS': '5'},
         pass_fds=(slave,), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=error_log,
     )

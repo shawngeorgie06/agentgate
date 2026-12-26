@@ -44,6 +44,6 @@ The agent bearer credential cannot read the operator API or approve requests. Th
 .venv/bin/python examples/app_demo.py
 ```
 
-The demo uses sample messages and fake sends, runs on port 8766, and never accesses Google. Its operator credential is public sample data; never use that credential for a real account.
+The demo uses sample messages and fake sends, runs on port 8766, and never accesses Google. It makes a new operator credential for each run and prints a link that contains it.
 
 A canceled Gmail sign-in never installs staged credentials after disconnect. Google's loopback sign-in worker may remain alive until its callback or 180-second timeout; shutdown during sign-in can wait for that worker. A credential commit already holding the provider lock finishes before shutdown and is reported as completed.

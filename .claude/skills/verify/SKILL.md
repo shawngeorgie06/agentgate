@@ -33,7 +33,7 @@ env -u AGENTS_PATH -u GMAIL_CLIENT_PATH -u AGENTGATE_IMSG_PATH -u AGENTGATE_MODE
   .venv/bin/python examples/app_demo.py --no-open --port 8766
 ```
 
-It prints a link with a key made for this run. If it exits because the address is in use, choose another port, but never 8765.
+It prints a link with a key made for this run. Wait for `Uvicorn running on` before using it. If the demo exits because the address is in use, choose another port, but never 8765.
 
 This is the real broker and app in a temporary folder. Only the mailbox is fake. GitHub, Calendar and iMessage are the real integrations, which is why the command removes the settings that point to them. In the demo, do not use Connect, Reconnect or iMessage pairing, and do not enter real accounts or API keys. Check changes to those with the tests that use fakes, such as `tests/test_connections.py`, `tests/test_connections_http.py`, `tests/test_github*.py` and `tests/test_calendar*.py`, and report the live connection as untested.
 

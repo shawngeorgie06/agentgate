@@ -28,18 +28,25 @@ It exits with 1 if any part fails. Rerun a failing file on its own to see whethe
 ## 2. Use the operator app
 
 ```bash
-.venv/bin/python examples/app_demo.py --no-open      # port 8766; change it with --port
+PORT=8766
+env -u GMAIL_CLIENT_PATH -u AGENTGATE_IMSG_PATH -u AGENTGATE_MODEL_HELPER \
+  .venv/bin/python examples/app_demo.py --no-open --port "$PORT"
 ```
 
-This is the real broker and app with a fake mailbox, in a temporary folder. In another shell:
+This is the real broker and app in a temporary folder. Only the mailbox is fake. GitHub, Calendar and iMessage are the real integrations, which is why the command removes the settings that point to them. In the demo, do not use Connect, Reconnect or iMessage pairing, and do not enter real accounts or API keys. Check changes to those with the tests that use fakes, such as `tests/test_connections.py`, `tests/test_connections_http.py`, `tests/test_github*.py` and `tests/test_calendar*.py`, and report the live connection as untested.
+
+In another shell:
 
 ```bash
-KEY=agentgate-demo-operator-credential-123456        # public demo value from app_demo.py
-curl -s http://127.0.0.1:8766/api/status                                    # must be refused
-curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8766/api/status    # "demo":true
+PORT=8766 KEY=agentgate-demo-operator-credential-123456        # public demo value from app_demo.py
+curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$PORT/api/status"            # must print 401
+curl -sf -H "Authorization: Bearer $KEY" "http://127.0.0.1:$PORT/api/status"            # must contain "demo":true
+echo "http://127.0.0.1:$PORT/app#key=$KEY"
 ```
 
-Confirm `"demo":true` before you go on. For a visible change, open `http://127.0.0.1:8766/app#key=agentgate-demo-operator-credential-123456` and go through the flow you changed. For approvals, check deny and timeout as well as approve. Stop the demo with Ctrl-C.
+Do not go on unless both are right: another service may own the port. For a visible change, open the printed address and go through the flow you changed.
+
+To raise an approval, choose New draft, fill it in and save it. In Drafts, choose "Review & request send", then Approve send or Reject. Check approve, reject and timeout. An unanswered request is refused after 180 seconds. Stop the demo with Ctrl-C.
 
 ## 3. Check the background service
 

@@ -11,7 +11,7 @@ It is for one person running agents on their own computer.
 3. **You approve exactly what is sent.** The approval shows the full content, except that attachments are listed by name and type only, so open those in Gmail first. A change needs a new approval. Approval does not promise success: the action can still be stopped or fail.
 4. **No answer never means yes.** A request waits until someone answers. If the owner sets a time limit (`ESCALATION_TIMEOUT_SECONDS`, off by default), running out of time is a denial.
 5. **Never repeat a write automatically.** A lost reply may mean it worked. Say the result is uncertain and let the person check. A request id is what catches a repeat; it is optional only on linked APIs that do not ask.
-6. **For connected accounts and linked APIs, a saved deny wins over a saved allow.** Only a temporary grant that you create can override it, and it expires. The older `credential.request` tool differs: the first matching rule decides, and anything not allowed is put to you rather than refused.
+6. **A denied permission stays denied until the owner changes it.** For connected accounts and linked APIs, a deny is refused without asking. It ends when the owner changes the setting, creates a temporary grant, or approves a new policy that allows it: rules are read in order and the first match decides, and an approved policy goes first. The older `credential.request` tool asks the owner instead of refusing.
 7. **Permissions are per agent.** Connected accounts and linked APIs check them again just before the call.
 
 ## Not goals

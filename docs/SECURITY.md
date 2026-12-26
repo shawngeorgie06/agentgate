@@ -26,6 +26,7 @@ AgentGate runs on one person's computer. It assumes an agent may be careless, or
 - **Other programs running as the same user.** They can reach what the user can.
 - **An unlocked broker.** It must hold credentials in memory to use them.
 - **An approved action.** The approval screen is the control. Nothing undoes an action after it is sent.
+- **An approved policy.** An agent can propose a rule. If you approve it, it goes ahead of your existing rules, including a deny. Read the agent, credential and effect before approving.
 - **Approving by text.** If the owner turns it on, anyone who can send from their Apple ID into the paired self-chat can approve. The texts also sync to their other Apple devices. A request the text cannot show in full must be decided in the [dashboard](imessage.md#when-a-text-has-a-code).
 
 Known gaps are in the [roadmap](roadmap.md#security-hardening). The main one: an API key not [linked to its API](api-keys.md) is handed to an agent that a rule or the owner allows. Linking stops that from then on, but a key an agent has already seen must also be replaced at its provider.

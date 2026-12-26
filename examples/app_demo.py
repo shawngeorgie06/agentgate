@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from broker.config import Config
-from broker.http_auth import create_token_file
+from broker.http_auth import create_token_file, read_token_file
 from broker.integrations import gmail as module
 from broker.main import run
 
@@ -63,14 +63,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix='agentgate-app-demo-') as directory:
         root = Path(directory)
         for name in ('agent-token', 'operator-token'): create_token_file(str(root/name))
-        # Public demo credential, only for sample data and visual verification.
-        (root/'operator-token').write_text('agentgate-demo-operator-credential-123456\n')
         policies = root/'policies.yaml'
         policies.write_text('policies:\n  - name: demo\n    agent: agentgate-local\n    credential: "*"\n    auto_approve: true\n')
         config = Config.from_env({'POLICIES_PATH':str(policies),'STATE_PATH':str(root/'mode.json'),
                                  'LOGS_PATH':str(root/'audit.log'),'CREDENTIALS_PATH':str(root/'credentials.json'),
                                  'AGENTGATE_MASTER_PASSWORD':'demo-only','ESCALATION_TIMEOUT_SECONDS':'180'})
         print('AgentGate sample-data app; no Google account is accessed.', file=sys.stderr)
+        # This key opens only this run's sample data.
+        print(f"Open http://127.0.0.1:{args.port}/app#key={read_token_file(str(root/'operator-token'))}", file=sys.stderr, flush=True)
         asyncio.run(run(config, http=True, port=args.port, token_file=str(root/'agent-token'),
                         operator_token_file=str(root/'operator-token'), open_app=not args.no_open))
 

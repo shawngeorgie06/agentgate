@@ -23,7 +23,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          HEAD_REPO_ID: ${{ github.event.workflow_run.head_repository.id }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           EVENT: ${{ github.event.workflow_run.event }}
         run: |
@@ -35,11 +35,16 @@ jobs:
             echo "A job ran and failed, so this needs a person."
             exit 0
           fi
-          # Rerunning an old commit could cancel the run for a newer one.
-          newest=$(gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" \
-            -f branch="$BRANCH" -f event="$EVENT" -F per_page=1 --jq '.workflow_runs[0].id')
-          if [[ "$newest" != "$RUN_ID" ]]; then
-            echo "A newer run exists for this branch."
+          # Check right before rerunning: only the newest tests.yml run for this
+          # branch and fork, and only if nobody has rerun it since. Rerunning an
+          # old commit could cancel the run for a newer one.
+          current=$(gh api -X GET "repos/$REPO/actions/workflows/tests.yml/runs" \
+            -f branch="$BRANCH" -f event="$EVENT" -F per_page=100 --jq '
+            [.workflow_runs[] | select((.head_repository.id | tostring) == env.HEAD_REPO_ID)][0]
+            | (.id | tostring) == env.RUN_ID and (.run_attempt | tostring) == env.ATTEMPT
+              and .conclusion == "failure"')
+          if [[ "$current" != true ]]; then
+            echo "This attempt is no longer the latest run for this branch."
             exit 0
           fi
           gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"

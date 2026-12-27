@@ -10,7 +10,7 @@ import httplib2
 import requests
 from google_auth_httplib2 import AuthorizedHttp
 from email import policy
-from email.errors import CharsetError, UndecodableBytesDefect
+from email.errors import CharsetError, InvalidBase64CharactersDefect, InvalidBase64LengthDefect, UndecodableBytesDefect
 from email.message import EmailMessage
 from email.parser import BytesParser
 from typing import Callable
@@ -135,6 +135,13 @@ def _is_text(value: str) -> bool:
     except UnicodeError:
         return False
     return True
+
+
+def _unreadable_words(name: str, value: str) -> bool:
+    """A header written in valid UTF-8 whose encoded words still cannot be decoded."""
+    header = policy.default.header_factory(name, value.encode('utf-8', 'surrogateescape').decode('utf-8'))
+    return any(isinstance(defect, (CharsetError, InvalidBase64CharactersDefect, InvalidBase64LengthDefect, UndecodableBytesDefect))
+               for defect in header.defects)
 
 
 def _parse(raw: str):
@@ -345,10 +352,10 @@ class Gmail:
         if {'SENT', 'DRAFT'} & set(source['label_ids']):
             raise ReplyDraftValidationError('Choose a received email; sent messages and drafts cannot be reply sources.')
         # The description is made for reading, so anything copied into the reply must be the same in the original.
-        original = _parse(result['raw'])
-        senders = original.get_all('From', []) + original.get_all('Reply-To', [])
-        if any(isinstance(defect, (CharsetError, UndecodableBytesDefect)) for value in senders for defect in value.defects) or any(not _is_text(value) or (name in ('message-id', 'references') and not value.isascii())
-               for name, value in _headers(original) if name in ('from', 'reply-to', 'message-id', 'references')):
+        originals = _headers(_parse(result['raw']))
+        if any(not _is_text(value) or (name in ('message-id', 'references') and not value.isascii())
+               or (name in ('from', 'reply-to') and _unreadable_words(name, value))
+               for name, value in originals if name in ('from', 'reply-to', 'message-id', 'references')):
             raise ReplyDraftValidationError('The source has sender or thread headers that cannot be copied exactly.')
         recipients = source['reply_to'] or source['from']
         if any(re.search(r'[\x00-\x1f\x7f]', value) for value in recipients):

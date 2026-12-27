@@ -606,13 +606,21 @@ def test_reply_draft_rejects_ambiguous_or_invalid_address(tmp_path, reply_to):
                                     b'Message-ID: <one@example.test>\r\nReferences: <zero\xff@example.test>',
                                     b'Message-ID: <one@example.test>\r\nReply-To: a\xff@example.test',
                                     b'Message-ID: <one@example.test>\r\nReply-To: =?utf-8?Q?=FF?= <b@example.test>',
-                                    b'Message-ID: <one@example.test>\r\nReply-To: =?nope?Q?a?= <b@example.test>'])
+                                    b'Message-ID: <one@example.test>\r\nReply-To: =?nope?Q?a?= <b@example.test>',
+                                    b'Message-ID: <one@example.test>\r\nReply-To: =?utf-8?B?!!!!?= <b@example.test>'])
 def test_reply_draft_refuses_headers_it_cannot_copy_exactly(tmp_path, header):
     _, service, gmail, _ = make_tools(tmp_path)
     service.raw = base64.urlsafe_b64encode(b'From: a@example.test\r\n' + header + b'\r\n\r\nHi').decode()
     with pytest.raises(GmailError, match='cannot be copied exactly'):
         gmail.call('reply_draft', message_id='message-1', body='Friday works.')
     assert not [call for call in service.calls if call[1] == 'create']
+
+
+@pytest.mark.parametrize('sender', ['José <b@example.test>', '=?utf-8?Q?Jos=C3=A9?= <b@example.test>'])
+def test_reply_draft_accepts_a_sender_name_that_is_not_ascii(tmp_path, sender):
+    _, service, gmail, _ = make_tools(tmp_path)
+    service.raw = base64.urlsafe_b64encode(f'From: {sender}\r\nMessage-ID: <one@example.test>\r\n\r\nHi'.encode()).decode()
+    assert gmail.call('reply_draft', message_id='message-1', body='Friday works.')['to'] == 'b@example.test'
 
 
 def test_reply_draft_rechecks_access_after_source_read_before_creation(tmp_path):

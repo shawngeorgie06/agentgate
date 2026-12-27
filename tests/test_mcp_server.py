@@ -242,7 +242,8 @@ async def test_policy_covered_by_a_deny_is_refused_without_asking(tmp_path):
 async def test_policy_is_checked_against_the_saved_file_before_asking(tmp_path, edited, reason):
     broker = _make_broker(tmp_path, _AUTO_POLICY)
     (tmp_path / 'policies.yaml').write_text(edited)
-    result = await broker.add_policy({'name': 'n', 'agent': 'x', 'credential': 'y', 'auto_approve': True})
+    proposal = {'name': 'n', 'agent': 'x', 'credential': 'y', 'auto_approve': True}
+    result = await asyncio.wait_for(broker.add_policy(proposal), 5)  # asking would wait forever
     assert not result['added'] and reason in result['reason']
     assert broker.approvals.pending_count() == 0 and broker.escalated_requests == 0
     assert (tmp_path / 'policies.yaml').read_text() == edited

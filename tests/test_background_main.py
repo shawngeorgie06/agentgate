@@ -116,3 +116,13 @@ def test_vault_is_read_through_the_descriptor_that_was_checked(tmp_path, monkeyp
         return False
     monkeypatch.setattr(main, 'access_list_allows', swap_after_checking)
     assert main.open_vault(str(vault), 'pw').retrieve('k') == 'v'
+
+
+@pytest.mark.parametrize('content', ['', '{}', 'null', '[]'])
+def test_damaged_vault_is_refused_and_left_alone(tmp_path, content):
+    vault = tmp_path / 'creds.json'
+    vault.write_text(content)
+    vault.chmod(0o600)
+    with pytest.raises(main.ConfigError, match='may be damaged'):
+        main.open_vault(str(vault), 'pw')
+    assert vault.read_text() == content

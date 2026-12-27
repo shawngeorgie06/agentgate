@@ -40,7 +40,7 @@ class CredentialStore:
         self._path = path
         self._password = master_password.encode("utf-8")
         saved = self._load(check_open)
-        self._data = saved or {"salt": _b64e(os.urandom(_SALT_LEN)), "credentials": {}}
+        self._data = {"salt": _b64e(os.urandom(_SALT_LEN)), "credentials": {}} if saved is None else saved
         self._key = self._derive_key(_b64d(self._data["salt"]))
         if saved is None:
             self._write(self._data)
@@ -57,7 +57,10 @@ class CredentialStore:
             if check_open is not None:
                 check_open(fd)
             with open(fd, "r", encoding="utf-8", closefd=False) as fh:
-                return json.load(fh)
+                data = json.load(fh)
+            if not isinstance(data, dict):
+                raise ValueError("the saved credentials file does not hold credentials")
+            return data
         finally:
             os.close(fd)
 

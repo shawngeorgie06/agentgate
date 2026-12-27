@@ -2,13 +2,9 @@
 from __future__ import annotations
 
 import hashlib
-import os
-import tempfile
 from pathlib import Path
 
-import yaml
-
-from broker.policy_engine import PolicyEngine, PolicyError
+from broker.policy_engine import PolicyEngine, PolicyError, load_policies, replace_policies
 from broker.services import SERVICES, WRITE_RESOURCES, choices
 
 MARKER = 'agentgate-permissions'
@@ -24,15 +20,11 @@ class Permissions:
         self.path = Path(broker.config.policies_path)
 
     def _snapshot(self):
-        raw = self.path.read_bytes()
-        errors = PolicyEngine.validate_file(str(self.path))
-        if errors:
-            raise PolicyError('The policy file is invalid. Repair it before editing permissions.')
         try:
-            doc = yaml.safe_load(raw)
-        except yaml.YAMLError:
+            raw, doc = load_policies(self.path)
+        except PolicyError:
             raise PolicyError('The policy file is invalid. Repair it before editing permissions.') from None
-        return doc, hashlib.sha256(raw).hexdigest()
+        return raw, doc
 
     def _agent(self, agent_id):
         registry = self.broker.agent_registry
@@ -65,14 +57,14 @@ class Permissions:
         service = self._service(service)
         resources = SERVICES[service].resources
         agent = self._agent(agent_id)
-        doc, revision = self._snapshot()
+        raw, doc = self._snapshot()
         engine = PolicyEngine(doc['policies'])
         permissions = {}
         for resource in resources:
             decision = engine.evaluate(agent_id, resource)
             write = resource in WRITE_RESOURCES
             permissions[resource] = ('ask' if write else 'allow') if decision.auto_approve else ('ask' if decision.escalate else 'deny')
-        return {'agent': agent, 'connection': service, 'permissions': permissions, 'revision': revision,
+        return {'agent': agent, 'connection': service, 'permissions': permissions, 'revision': hashlib.sha256(raw).hexdigest(),
                 'time_windows': self._time_windows(doc, agent_id, service)}
 
     def save(self, agent_id, permissions, revision, *, service='gmail', acknowledge_time_windows=False):
@@ -87,8 +79,8 @@ class Permissions:
             if not isinstance(value, str) or value not in (*choices(resource), 'deny'):
                 message = 'Sending must require approval or be denied.' if resource == 'gmail:send' else 'Write operations must require approval or be denied.'
                 raise ValueError('Invalid permission selection. ' + message)
-        doc, current_revision = self._snapshot()
-        if not isinstance(revision, str) or revision != current_revision:
+        raw, doc = self._snapshot()
+        if not isinstance(revision, str) or revision != hashlib.sha256(raw).hexdigest():
             raise PermissionConflict('Permissions changed elsewhere. Reload and review before saving.')
         if self._time_windows(doc, agent_id, service) and acknowledge_time_windows is not True:
             raise ValueError('Explicitly acknowledge replacing existing time windows with all-time rules.')
@@ -100,21 +92,9 @@ class Permissions:
                    for resource, value in permissions.items()]
         retained = [rule for rule in doc['policies'] if not (rule.get('managed_by') == marker and rule.get('agent') == agent_id)]
         doc['policies'] = managed + retained
-        fd, temporary = tempfile.mkstemp(prefix='.agentgate-permissions-', dir=self.path.parent)
-        try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-                yaml.safe_dump(doc, stream, sort_keys=False)
-                stream.flush()
-                os.fsync(stream.fileno())
-            candidate = PolicyEngine.from_file(temporary)
-            # No await between conflict check and replace: operator and agent
-            # policy writes execute on the broker's single event loop.
-            if hashlib.sha256(self.path.read_bytes()).hexdigest() != current_revision:
-                raise PermissionConflict('Permissions changed elsewhere. Reload and review before saving.')
-            os.replace(temporary, self.path)
-            self.broker.engine = candidate
-            self.broker.invalidate_agent_requests()
-        finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
+        engine = replace_policies(self.path, raw, doc)
+        if engine is None:
+            raise PermissionConflict('Permissions changed elsewhere. Reload and review before saving.')
+        self.broker.engine = engine
+        self.broker.invalidate_agent_requests()
         return self.view(agent_id, service)

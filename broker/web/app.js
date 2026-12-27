@@ -2,6 +2,7 @@ import {renderConnections} from './connections.js';
 import {renderGrants} from './grants.js';
 import {renderIMessage} from './imessage.js';
 import {renderApiKeys} from './apikeys.js';
+import {node, detail, preview} from './message.js';
 const $ = id => document.getElementById(id);
 const supplied = new URLSearchParams(location.hash.slice(1)).get('key');
 if (supplied) { sessionStorage.setItem('agentgate-operator', supplied); history.replaceState(null, '', '/app'); }
@@ -10,7 +11,6 @@ let nextDraftPage = null, draftsGeneration = 0;
 let nextPage = null, pendingId = null, activeView = 'agents', inboxGeneration = 0;
 let viewController = null, viewGeneration = 0;
 let reissueAgentId = null, revokeAgentId = null, revokeAgentName = null;
-function node(tag, text, cls) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
 function notice(message, error = false) { $('notice').textContent = message; $('notice').classList.toggle('error', error); $('notice').hidden = !message; }
 async function api(action, options = {}) {
   const response = await fetch('/api/' + action, { ...options, headers: { Authorization: 'Bearer ' + token, ...(options.body ? {'Content-Type': 'application/json'} : {}) } });
@@ -39,22 +39,6 @@ function showView(view) {
   if (view === 'inbox') loadInbox().catch(e => notice(e.message, true));
 }
 function empty(target, text) { target.replaceChildren(node('div', text, 'empty')); }
-function detail(target, label, value) { target.append(node('div', label, 'detail-label'), node('div', Array.isArray(value) ? value.join(', ') : (value || '—'), 'detail-value')); }
-function bodyText(message) {
-  const parts = message.parts || [];
-  const plain = parts.filter(p => p.type === 'text/plain').map(p => p.content).join('\n');
-  return plain || (parts.length ? 'HTML content (shown as source for safe review):\n\n' + parts.map(p => p.content).join('\n') : 'No text body.');
-}
-function preview(target, message, review = false) {
-  detail(target, 'To', message.to); if (message.cc?.length) detail(target, 'Cc', message.cc); if (message.bcc?.length) detail(target, 'Bcc', message.bcc);
-  target.append(node('pre', bodyText(message), 'email-body'));
-  if (review && (message.parts || []).some(p => p.type === 'text/plain')) {
-    for (const part of message.parts || []) {
-      if (part.type !== 'text/plain') { detail(target, 'Additional version · ' + part.type, 'Shown as source for safe review'); target.append(node('pre', part.content, 'email-body')); }
-    }
-  }
-  if (message.attachments?.length) detail(target, 'Attachments', message.attachments.map(a => (a.filename || 'Unnamed') + ' · ' + a.type).join('\n'));
-}
 async function loadInbox(pageToken = null) {
   const generation = ++inboxGeneration;
   empty($('message-list'), 'Loading your inbox…');

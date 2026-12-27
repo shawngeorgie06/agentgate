@@ -10,6 +10,8 @@ from argon2.low_level import Type, hash_secret_raw
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from broker.access_list import clear_access_list
+
 # Argon2id parameters (interactive-grade; tune up for production hardware).
 _ARGON2_TIME_COST = 3
 _ARGON2_MEMORY_COST = 64 * 1024  # KiB
@@ -32,22 +34,35 @@ def _b64d(text: str) -> bytes:
 
 
 class CredentialStore:
-    def __init__(self, path: str, master_password: str) -> None:
+    def __init__(self, path: str, master_password: str, check_open=None) -> None:
+        """check_open gets the descriptor of an existing file before it is read, and raises to refuse it."""
         self._lock = threading.RLock()
         self._path = path
         self._password = master_password.encode("utf-8")
-        is_new = not os.path.exists(self._path)
-        self._data = self._load()
+        saved = self._load(check_open)
+        self._data = {"salt": _b64e(os.urandom(_SALT_LEN)), "credentials": {}} if saved is None else saved
         self._key = self._derive_key(_b64d(self._data["salt"]))
-        if is_new:
+        if saved is None:
             self._write(self._data)
 
     # --- persistence -----------------------------------------------------
-    def _load(self) -> dict:
-        if os.path.exists(self._path):
-            with open(self._path, "r", encoding="utf-8") as fh:
-                return json.load(fh)
-        return {"salt": _b64e(os.urandom(_SALT_LEN)), "credentials": {}}
+    def _load(self, check_open=None) -> dict | None:
+        """The saved file, or None when there is none yet."""
+        try:
+            # Without O_NONBLOCK a pipe at this path would hang before check_open could refuse it.
+            fd = os.open(self._path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        except FileNotFoundError:
+            return None
+        try:
+            if check_open is not None:
+                check_open(fd)
+            with open(fd, "r", encoding="utf-8", closefd=False) as fh:
+                data = json.load(fh)
+            if not isinstance(data, dict):
+                raise ValueError("the saved credentials file does not hold credentials")
+            return data
+        finally:
+            os.close(fd)
 
     def _write(self, data: dict, check=None) -> None:
         directory = os.path.dirname(os.path.abspath(self._path))
@@ -55,6 +70,7 @@ class CredentialStore:
         fd, temporary = tempfile.mkstemp(prefix='.agentgate-credentials-', dir=directory)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                clear_access_list(stream.fileno())
                 json.dump(data, stream, indent=2)
                 stream.flush()
                 os.fsync(stream.fileno())

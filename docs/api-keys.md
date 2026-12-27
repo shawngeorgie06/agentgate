@@ -28,7 +28,7 @@ Turn on **Never give keys to agents** at the top of the **API keys** screen to r
 
 The [policy](../README.md) for the key's name decides, as before. Reads are allowed, asked about or denied by that policy, and MANUAL mode asks every time. AgentGate can't know what a GET does at a given API, so don't auto-approve a key if its API changes data on GET.
 
-If you store a different key under a linked name, agents can't use it until you open **Edit link** and save. This stops a new key from going to the old address by mistake.
+If you store a different key under a linked name, agents can't use it until you open **Edit link** and save. This stops a new key from going to the old address by mistake. Links saved by a version without this check also need to be opened and saved once.
 
 Changing or removing a link, or changing **Never give keys to agents**, cancels waiting agent requests.
 

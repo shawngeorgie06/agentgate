@@ -97,6 +97,7 @@ async def test_mcp_search_read_and_create_draft(tmp_path):
         assert search['data']['messages'][0]['id'] == 'message-1'
         read = (await client.call_tool('gmail.read', {'agent': 'local-agent', 'message_id': 'message-1'})).data
         assert read['data']['parts'][0]['content'] == 'Hello!\n'
+        assert not {'forwarded', 'outside'} & set(read['data'])  # only a send review shows these
         draft = (await client.call_tool('gmail.draft', {
             'agent': 'local-agent', 'to': 'recipient@example.test', 'subject': 'Subject', 'body': 'Body',
         })).data
@@ -463,6 +464,24 @@ def test_describe_message_exposes_top_level_type_and_header_names():
     assert {'to', 'content-type'} <= {name for name, _value in described['headers']}
 
 
+def test_describe_message_lists_unnamed_and_forwarded_content():
+    from email.message import EmailMessage
+    import base64
+    inner = EmailMessage()
+    inner['Subject'] = 'Forwarded'
+    inner.set_content('Inner text')
+    message = EmailMessage()
+    message['To'] = 'bob@example.com'
+    message.set_content('Hi')
+    message.add_attachment(b'data', maintype='image', subtype='png', disposition='inline')
+    message.add_attachment(inner, disposition='inline')
+    raw = base64.urlsafe_b64encode(message.as_bytes()).decode('ascii')
+    described = describe_message(raw)
+    assert described['attachments'] == [{'filename': None, 'type': 'image/png'},
+                                        {'filename': None, 'type': 'message/rfc822'}]
+    assert [part['content'].strip() for part in described['parts']] == ['Hi', 'Inner text']
+
+
 def test_describe_message_reports_raw_unfolded_header_values():
     from email.message import EmailMessage
     import base64
@@ -582,6 +601,28 @@ def test_reply_draft_rejects_ambiguous_or_invalid_address(tmp_path, reply_to):
     with pytest.raises(GmailError):
         gmail.call('reply_draft', message_id='message-1', body='Friday works.')
     assert not any(operation == 'create' for _, operation, _ in service.calls)
+
+
+@pytest.mark.parametrize('header', [b'Message-ID: <one\xff@example.test>', 'Message-ID: <oné@example.test>'.encode(),
+                                    b'Message-ID: <one@example.test>\r\nReferences: <zero\xff@example.test>',
+                                    b'Message-ID: <one@example.test>\r\nReply-To: a\xff@example.test',
+                                    b'Message-ID: <one@example.test>\r\nReply-To: =?utf-8?Q?=FF?= <b@example.test>',
+                                    b'Message-ID: <one@example.test>\r\nReply-To: =?nope?Q?a?= <b@example.test>',
+                                    b'Message-ID: <one@example.test>\r\nReply-To: =?utf-8?B?!!!!?= <b@example.test>',
+                                    b'Message-ID: <one@example.test>\r\nReply-To: =?utf-8?B?Sm9zw6k?= <b@example.test>'])
+def test_reply_draft_refuses_headers_it_cannot_copy_exactly(tmp_path, header):
+    _, service, gmail, _ = make_tools(tmp_path)
+    service.raw = base64.urlsafe_b64encode(b'From: a@example.test\r\n' + header + b'\r\n\r\nHi').decode()
+    with pytest.raises(GmailError, match='cannot be copied exactly'):
+        gmail.call('reply_draft', message_id='message-1', body='Friday works.')
+    assert not [call for call in service.calls if call[1] == 'create']
+
+
+@pytest.mark.parametrize('sender', ['José <b@example.test>', '=?utf-8?Q?Jos=C3=A9?= <b@example.test>'])
+def test_reply_draft_accepts_a_sender_name_that_is_not_ascii(tmp_path, sender):
+    _, service, gmail, _ = make_tools(tmp_path)
+    service.raw = base64.urlsafe_b64encode(f'From: {sender}\r\nMessage-ID: <one@example.test>\r\n\r\nHi'.encode()).decode()
+    assert gmail.call('reply_draft', message_id='message-1', body='Friday works.')['to'] == 'b@example.test'
 
 
 def test_reply_draft_rechecks_access_after_source_read_before_creation(tmp_path):

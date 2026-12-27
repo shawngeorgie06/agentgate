@@ -1,4 +1,5 @@
 import textwrap
+from pathlib import Path
 from broker.config import Config
 from cli import commands
 
@@ -41,6 +42,17 @@ def test_status_prints_mode(tmp_path, capsys):
     cfg = _cfg(tmp_path)
     assert commands.run(["status"], config=cfg) == 0
     assert "auto" in capsys.readouterr().out.lower()
+
+
+def test_status_reports_an_unreadable_policy_file(tmp_path, capsys):
+    cfg = _cfg(tmp_path)
+    policies = Path(cfg.policies_path)
+    policies.unlink()
+    assert commands.run(["status"], config=cfg) == 1
+    assert "INVALID" in capsys.readouterr().err
+    policies.mkdir()
+    assert commands.run(["status"], config=cfg) == 1
+    assert "INVALID" in capsys.readouterr().err
 
 
 def test_cli_returns_nonzero_on_invalid_config(monkeypatch, capsys):

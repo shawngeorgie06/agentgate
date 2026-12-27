@@ -6,11 +6,14 @@ import getpass
 import os
 import sys
 import secrets
+import shlex
+import stat
 import webbrowser
 from pathlib import Path
 import uvicorn
 from argon2.exceptions import Argon2Error
 
+from broker.access_list import access_list_allows
 from broker.approval import ApprovalQueue
 from broker.audit import AuditLogger
 from broker.config import Config, ConfigError
@@ -29,14 +32,35 @@ def resolve_master_password(config: Config) -> str:
     return getpass.getpass("AgentGate master password: ")
 
 
-def build_broker(config: Config, master_password: str) -> Broker:
+def open_vault(path: str, master_password: str) -> CredentialStore:
+    """Open the saved credentials, refusing a file that other accounts on this computer can open."""
+    def refuse_shared(fd: int) -> None:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode):
+            raise ConfigError(f'The saved credentials path is not a file: {path}')
+        if mode & 0o077:
+            raise ConfigError('Other accounts on this computer can open your saved credentials. '
+                              f'Run this, then start AgentGate again: chmod 600 {shlex.quote(path)}')
+        if access_list_allows(fd):
+            raise ConfigError('An access list lets other accounts on this computer open your saved credentials. '
+                              f'Run this, then start AgentGate again: chmod -N {shlex.quote(path)}')
+
     # Opening the file derives a key but does not verify it. Validate before
     # serving an apparently connected app or accepting credential changes.
     try:
-        store = CredentialStore(config.credentials_path, master_password)
+        store = CredentialStore(path, master_password, refuse_shared)
         store.verify()
+    except ConfigError:
+        raise
+    except OSError:
+        raise ConfigError(f'Could not open the saved credentials at {path}. Check who owns it.') from None
     except (CredentialDecryptionError, Argon2Error, KeyError, ValueError, TypeError, AttributeError):
         raise ConfigError('Could not unlock saved credentials. Enter the original AgentGate master password; if it is correct, the credential file may be damaged.') from None
+    return store
+
+
+def build_broker(config: Config, master_password: str) -> Broker:
+    store = open_vault(config.credentials_path, master_password)
     from broker.policy_engine import PolicyEngine
     return Broker(
         config=config,

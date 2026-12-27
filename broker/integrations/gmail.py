@@ -295,7 +295,10 @@ class Gmail:
         return {'email': email}
 
     def _read(self, service, message_id: str):
-        return self._described(self._fetch(service, message_id))
+        message = self._described(self._fetch(service, message_id))
+        # Agents get these results too. Only a send review needs what hides inside or between the parts.
+        del message['forwarded'], message['outside']
+        return message
 
     def _fetch(self, service, message_id: str):
         return service.users().messages().get(userId='me', id=message_id, format='raw').execute()

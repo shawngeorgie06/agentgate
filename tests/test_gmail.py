@@ -97,6 +97,7 @@ async def test_mcp_search_read_and_create_draft(tmp_path):
         assert search['data']['messages'][0]['id'] == 'message-1'
         read = (await client.call_tool('gmail.read', {'agent': 'local-agent', 'message_id': 'message-1'})).data
         assert read['data']['parts'][0]['content'] == 'Hello!\n'
+        assert not {'forwarded', 'outside'} & set(read['data'])  # only a send review shows these
         draft = (await client.call_tool('gmail.draft', {
             'agent': 'local-agent', 'to': 'recipient@example.test', 'subject': 'Subject', 'body': 'Body',
         })).data

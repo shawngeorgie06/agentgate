@@ -89,8 +89,11 @@ def place_policy(policies: list[dict], new: dict) -> tuple[int, str | None]:
 
 def load_policies(path: str) -> tuple[bytes, dict]:
     """The policy file's bytes and the valid document they hold, from one read."""
-    with open(path, "rb") as fh:
-        raw = fh.read()
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError as exc:
+        raise PolicyError(f"could not read policy file: {exc}") from None
     doc, errors = PolicyEngine.parse(raw)
     if errors:
         raise PolicyError("; ".join(errors))

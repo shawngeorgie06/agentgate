@@ -1,4 +1,5 @@
 import dataclasses
+import os
 import subprocess
 import sys
 import pytest
@@ -50,8 +51,8 @@ def test_vault_other_accounts_can_open_is_refused_with_the_fix(tmp_path):
     vault = tmp_path / 'my creds.json'
     main.CredentialStore(str(vault), 'pw').store('k', 'v')
     assert vault.stat().st_mode & 0o777 == 0o600
-    main.require_private_vault(str(vault))
-    main.require_private_vault(str(tmp_path / 'missing.json'))
+    main.open_vault(str(vault), 'pw')
+    main.open_vault(str(tmp_path / 'missing.json'), 'pw')
     policies = tmp_path / 'policies.yaml'
     policies.write_text('policies: []')
     config = Config.from_env({'CREDENTIALS_PATH': str(vault), 'POLICIES_PATH': str(policies),
@@ -64,7 +65,7 @@ def test_vault_other_accounts_can_open_is_refused_with_the_fix(tmp_path):
     vault.chmod(0o600)
     assert main.build_broker(config, 'pw').store.retrieve('k') == 'v'
     with pytest.raises(ConfigError, match='not a file'):
-        main.require_private_vault(str(tmp_path))
+        main.open_vault(str(tmp_path), 'pw')
 
 
 @pytest.mark.skipif(sys.platform != 'darwin', reason='macOS access lists')
@@ -73,16 +74,17 @@ def test_vault_shared_through_a_macos_access_list_is_refused(tmp_path):
     vault = tmp_path / 'my creds.json'
     main.CredentialStore(str(vault), 'pw').store('k', 'v')
     subprocess.run(['chmod', '+a', 'everyone deny delete', str(vault)], check=True)
-    main.require_private_vault(str(vault))
-    for entry in ('everyone allow read', 'nobody allow read,write'):
+    subprocess.run(['chmod', '+a', 'everyone allow readattr,readextattr,readsecurity', str(vault)], check=True)
+    main.open_vault(str(vault), 'pw')
+    for entry in ('everyone allow read', 'nobody allow read,write', 'nobody allow writesecurity', 'everyone allow readattr,chown'):
         subprocess.run(['chmod', '-N', str(vault)], check=True)
         subprocess.run(['chmod', '+a', entry, str(vault)], check=True)
         assert vault.stat().st_mode & 0o777 == 0o600
         with pytest.raises(ConfigError) as refused:
-            main.require_private_vault(str(vault))
+            main.open_vault(str(vault), 'pw')
         assert f"chmod -N '{vault}'" in str(refused.value)
     subprocess.run(['chmod', '-N', str(vault)], check=True)
-    main.require_private_vault(str(vault))
+    main.open_vault(str(vault), 'pw')
 
 
 @pytest.mark.skipif(sys.platform != 'darwin', reason='macOS access lists')
@@ -96,8 +98,21 @@ def test_vault_does_not_inherit_its_folders_access_list(tmp_path):
         assert main.access_list_allows(other.fileno())  # the folder does pass its list on
     vault = folder / 'creds.json'
     store = main.CredentialStore(str(vault), 'pw')
-    main.require_private_vault(str(vault))
+    main.open_vault(str(vault), 'pw')
     store.store('k', 'v')
-    main.require_private_vault(str(vault))
+    main.open_vault(str(vault), 'pw')
     store.change_password('new')
-    main.require_private_vault(str(vault))
+    main.open_vault(str(vault), 'new')
+
+
+def test_vault_is_read_through_the_descriptor_that_was_checked(tmp_path, monkeypatch):
+    vault = tmp_path / 'creds.json'
+    main.CredentialStore(str(vault), 'pw').store('k', 'v')
+    swapped = tmp_path / 'other.json'
+    main.CredentialStore(str(swapped), 'pw').store('k', 'swapped')
+
+    def swap_after_checking(fd):
+        os.replace(swapped, vault)
+        return False
+    monkeypatch.setattr(main, 'access_list_allows', swap_after_checking)
+    assert main.open_vault(str(vault), 'pw').retrieve('k') == 'v'

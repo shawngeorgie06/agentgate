@@ -73,6 +73,22 @@ def test_encoded_forwards_and_text_outside_the_parts_are_not_passed_over():
     assert inner.decode() not in text and 'Forwarded message headers' not in text
 
 
+def test_text_with_a_file_name_is_shown_unless_marked_as_an_attachment():
+    named = (b'Content-Type: text/plain; charset=%s\r\nContent-Disposition: %s; filename="note.txt"\r\n\r\nWire the money')
+    for disposition in (b'inline', b'attachment'):  # the whole message is the text, whatever it is marked as
+        described = describe_message(encode(b'To: bob@example.com\r\n' + named % (b'utf-8', disposition)))
+        text = rendered(described)
+        assert 'Wire the money' in text and 'note.txt' in text and 'No text body' not in text
+
+    def beside_a_body(charset, disposition):
+        return rendered(describe_message(encode(
+            b'To: bob@example.com\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n'
+            b'--b\r\nContent-Type: text/plain\r\n\r\nHi\r\n--b\r\n' + named % (charset, disposition) + b'\r\n--b--\r\n')))
+    assert 'Wire the money' in beside_a_body(b'utf-8', b'inline')
+    assert 'Wire the money' not in beside_a_body(b'utf-8', b'attachment')
+    assert 'note.txt · text/plain (unsupported text encoding, contents not shown)' in beside_a_body(b'nope', b'inline')
+
+
 @pytest.mark.asyncio
 async def test_raw_utf8_and_malformed_headers_reach_the_owner(tmp_path):
     async with dashboard(tmp_path) as (client, broker, service, tools, _mcp, _token):

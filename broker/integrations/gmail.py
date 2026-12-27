@@ -10,6 +10,7 @@ import httplib2
 import requests
 from google_auth_httplib2 import AuthorizedHttp
 from email import policy
+from email.errors import CharsetError, UndecodableBytesDefect
 from email.message import EmailMessage
 from email.parser import BytesParser
 from typing import Callable
@@ -170,16 +171,19 @@ def describe_message(raw: str) -> dict:
             continue
         if part.is_multipart() and part.get_content_maintype() == 'message' and not _encoded_message(part):
             forwarded.extend(_headers(inner) for inner in part.get_payload())
-        if named or part.get_content_maintype() != 'text':
-            kind = part.get_content_type() + (' (encoded message, contents not shown)' if _encoded_message(part) else '')
-            attachments.append({'filename': part.get_filename(), 'type': kind})
-        else:
+        is_text = part.get_content_maintype() == 'text'
+        kind = part.get_content_type() + (' (encoded message, contents not shown)' if _encoded_message(part) else '')
+        # Mail apps show text in the message even when it has a file name, unless it is marked as an attachment.
+        if is_text and (part is message or part.get_content_disposition() != 'attachment'):
             try:
-                text = part.get_content()
+                parts.append({'type': part.get_content_type(), 'content': part.get_content()})
             except (LookupError, UnicodeError):
-                raise GmailError('This message uses an unsupported text encoding.') from None
-            parts.append({'type': part.get_content_type(), 'content': text})
+                if not named:
+                    raise GmailError('This message uses an unsupported text encoding.') from None
+                kind += ' (unsupported text encoding, contents not shown)'
             strict_encoding = strict_encoding and _canonical_transfer_encoding(part)
+        if named or not is_text:
+            attachments.append({'filename': part.get_filename(), 'type': kind})
     return _readable({
         'from': message.get_all('From', []),
         'to': message.get_all('To', []),
@@ -341,9 +345,10 @@ class Gmail:
         if {'SENT', 'DRAFT'} & set(source['label_ids']):
             raise ReplyDraftValidationError('Choose a received email; sent messages and drafts cannot be reply sources.')
         # The description is made for reading, so anything copied into the reply must be the same in the original.
-        originals = _headers(_parse(result['raw']))
-        if any(not _is_text(value) or (name in ('message-id', 'references') and not value.isascii())
-               for name, value in originals if name in ('from', 'reply-to', 'message-id', 'references')):
+        original = _parse(result['raw'])
+        senders = original.get_all('From', []) + original.get_all('Reply-To', [])
+        if any(isinstance(defect, (CharsetError, UndecodableBytesDefect)) for value in senders for defect in value.defects) or any(not _is_text(value) or (name in ('message-id', 'references') and not value.isascii())
+               for name, value in _headers(original) if name in ('from', 'reply-to', 'message-id', 'references')):
             raise ReplyDraftValidationError('The source has sender or thread headers that cannot be copied exactly.')
         recipients = source['reply_to'] or source['from']
         if any(re.search(r'[\x00-\x1f\x7f]', value) for value in recipients):

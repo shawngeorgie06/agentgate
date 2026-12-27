@@ -236,6 +236,19 @@ async def test_policy_covered_by_a_deny_is_refused_without_asking(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('edited, reason', [
+    ('policies:\n- {name: late, agent: x, credential: y, auto_approve: false, escalate: false}\n', 'late'),
+    ('policies: [', 'could not be read')])
+async def test_policy_is_checked_against_the_saved_file_before_asking(tmp_path, edited, reason):
+    broker = _make_broker(tmp_path, _AUTO_POLICY)
+    (tmp_path / 'policies.yaml').write_text(edited)
+    result = await broker.add_policy({'name': 'n', 'agent': 'x', 'credential': 'y', 'auto_approve': True})
+    assert not result['added'] and reason in result['reason']
+    assert broker.approvals.pending_count() == 0 and broker.escalated_requests == 0
+    assert (tmp_path / 'policies.yaml').read_text() == edited
+
+
+@pytest.mark.asyncio
 async def test_approved_wildcard_policy_leaves_an_explicit_deny_standing(tmp_path):
     broker = _make_broker(tmp_path, """
         policies:

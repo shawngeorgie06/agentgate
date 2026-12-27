@@ -260,7 +260,12 @@ class Broker:
         self.total_requests += 1
         # Malformed proposals fail validation after review, as before.
         if not PolicyEngine.validate([frozen_policy]):
-            _, denied_by = place_policy(self.engine.list_policies(), frozen_policy)
+            try:
+                _, saved = load_policies(self.config.policies_path)
+            except (OSError, yaml.YAMLError, PolicyError, TypeError, ValueError):
+                self._audit_policy_add(agent, resource, "failed")
+                return {"added": False, "reason": "The policy file could not be read, so nothing can be added to it. The owner needs to fix it first."}
+            _, denied_by = place_policy(saved["policies"], frozen_policy)
             if denied_by is not None:
                 return self._refuse_denied_policy(agent, resource, denied_by)
         self.escalated_requests += 1

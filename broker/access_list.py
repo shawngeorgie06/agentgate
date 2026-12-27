@@ -9,6 +9,7 @@ from contextlib import contextmanager
 
 _ACL_TYPE_EXTENDED = 0x100
 _NO_LIST = (errno.ENOENT, errno.ENOTSUP)  # no list, or a disk that has none
+_ONLY_ABOUT = {'readattr', 'readextattr', 'readsecurity'}  # details about a file, not what is in it
 
 
 def _libc():
@@ -34,7 +35,7 @@ def _owned(libc, pointer):
 
 
 def access_list_allows(fd: int) -> bool:
-    """True when an access list lets anyone into the open file."""
+    """True when an access list lets anyone read or change the open file."""
     if sys.platform != 'darwin':
         return False
     libc = _libc()
@@ -43,8 +44,9 @@ def access_list_allows(fd: int) -> bool:
         return False
     with _owned(libc, entries), _owned(libc, libc.acl_to_text(entries, None)) as text:
         # One entry a line: kind:id:name:number:allow or deny[,flags]:permissions
-        return any(re.search(r':allow(?:,[a-z_,]+)?:', line)
-                   for line in ctypes.string_at(text).decode('utf-8', 'replace').splitlines())
+        allowed = [re.search(r':allow(?:,[a-z_,]+)?:(.*)$', line)
+                   for line in ctypes.string_at(text).decode('utf-8', 'replace').splitlines()]
+        return any(entry and not set(entry[1].split(',')) <= _ONLY_ABOUT for entry in allowed)
 
 
 def clear_access_list(fd: int) -> None:

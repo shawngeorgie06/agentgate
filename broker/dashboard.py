@@ -100,7 +100,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
 
     async def asset(request):
         names = {'app': 'index.html', 'app.js': 'app.js', 'app.css': 'app.css',
-                 'connections.js': 'connections.js', 'timer.js': 'timer.js', 'apikeys.js': 'apikeys.js', 'grants.js': 'grants.js', 'imessage.js': 'imessage.js'}
+                 'connections.js': 'connections.js', 'message.js': 'message.js', 'timer.js': 'timer.js', 'apikeys.js': 'apikeys.js', 'grants.js': 'grants.js', 'imessage.js': 'imessage.js'}
         name = names.get(request.path_params.get('asset', 'app'))
         if not name:
             return JSONResponse({'ok': False}, status_code=404)

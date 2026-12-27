@@ -17,7 +17,7 @@ from broker.credential_store import CredentialStore
 from broker.integrations.api_proxy import ApiLinks
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.gmail_tools import register_gmail_tools
-from broker.policy_engine import PolicyEngine, PolicyError, place_policy
+from broker.policy_engine import PolicyEngine, PolicyError, load_policies, place_policy, replace_policies
 from fastmcp.server.dependencies import get_access_token
 
 
@@ -236,7 +236,7 @@ class Broker:
 
     def _refuse_denied_policy(self, agent: str, resource: str, denied_by: str) -> dict:
         self._audit_policy_add(agent, resource, "denied")
-        return {"added": False, "reason": f"The owner's rule '{denied_by}' denies this. A proposed policy cannot override it; "
+        return {"added": False, "reason": f"The owner's rule '{denied_by}' denies this, so the policy would have no effect. A proposed policy cannot override it; "
                                           "the owner can change it in Permissions or the policy file."}
 
     async def add_policy(self, policy: dict, *, identity_guard=None, agent: str = "SYSTEM") -> dict:
@@ -259,7 +259,7 @@ class Broker:
             return {"added": False, "reason": f"Agent identity is no longer active; policy '{resource.removeprefix('policy.add:')}' was not added."}
         self.total_requests += 1
         # Malformed proposals fail validation after review, as before.
-        if all(isinstance(frozen_policy.get(field), str) for field in ("agent", "credential")):
+        if not PolicyEngine.validate([frozen_policy]):
             _, denied_by = place_policy(self.engine.list_policies(), frozen_policy)
             if denied_by is not None:
                 return self._refuse_denied_policy(agent, resource, denied_by)
@@ -289,46 +289,26 @@ class Broker:
             self._audit_policy_add(agent, resource, "denied")
             return {"added": False, "reason": f"Agent identity is no longer active; policy '{resource.removeprefix('policy.add:')}' was not added."}
 
-        # Build the candidate doc in memory.
-        policies_dir = os.path.dirname(os.path.abspath(self.config.policies_path))
-        tmp = os.path.join(policies_dir, f".policies_candidate_{os.getpid()}.tmp")
         try:
-            with open(self.config.policies_path, "r", encoding="utf-8") as fh:
-                doc = yaml.safe_load(fh) or {"policies": []}
-            if not isinstance(doc, dict) or not isinstance(doc.get("policies"), list):
-                self._audit_policy_add(agent, resource, "failed")
-                return {"added": False, "reason": f"invalid policy file while adding '{resource.removeprefix('policy.add:')}'"}
-            # Validate the proposal and the current file before working out where the rule goes.
-            errors = PolicyEngine.validate_file(self.config.policies_path) + PolicyEngine.validate([frozen_policy])
+            errors = PolicyEngine.validate([frozen_policy])
             if errors:
                 self._audit_policy_add(agent, resource, "failed")
                 return {"added": False, "reason": f"invalid policy '{resource.removeprefix('policy.add:')}': {errors}"}
+            # Decide from one read of the file, then save only if it still holds the same bytes.
+            raw, doc = load_policies(self.config.policies_path)
             index, denied_by = place_policy(doc["policies"], frozen_policy)
             if denied_by is not None:
                 return self._refuse_denied_policy(agent, resource, denied_by)
             doc["policies"].insert(index, frozen_policy)
-
-            # Write and validate the candidate before atomically replacing the file.
-            with open(tmp, "w", encoding="utf-8") as fh:
-                yaml.safe_dump(doc, fh)
-            errors = PolicyEngine.validate_file(tmp)
-            if errors:
-                self._audit_policy_add(agent, resource, "failed")
-                return {"added": False, "reason": f"invalid policy '{resource.removeprefix('policy.add:')}': {errors}"}
-
-            PolicyEngine.from_file(tmp)
-            os.replace(tmp, self.config.policies_path)
-            self.engine = PolicyEngine.from_file(self.config.policies_path)
+            engine = replace_policies(self.config.policies_path, raw, doc)
+            if engine is None:
+                self._audit_policy_add(agent, resource, "denied")
+                return {"added": False, "reason": "The policy file changed while this was being saved. Request a fresh review."}
+            self.engine = engine
             self.invalidate_agent_requests()
         except (OSError, yaml.YAMLError, PolicyError, TypeError, ValueError):
             self._audit_policy_add(agent, resource, "failed")
             return {"added": False, "reason": f"could not apply policy '{resource.removeprefix('policy.add:')}'"}
-        finally:
-            if os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
         self._audit_policy_add(agent, resource, "completed")
         return {"added": True, "reason": f"policy '{resource.removeprefix('policy.add:')}' added"}
 

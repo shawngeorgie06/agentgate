@@ -201,6 +201,18 @@ _NIGHT = {'start': '22:00', 'end': '06:00'}
     # A deny that an earlier rule already replaces is not in force; a timed one replaces it only sometimes.
     ([_rule('ask', '*', '*', 'ask'), _rule('d', 'x', 'y')], _rule('n', 'x', 'y', 'allow'), (0, None)),
     ([_rule('a', 'x', 'y', 'allow', _NIGHT), _rule('d', 'x', 'y')], _rule('n', 'x', 'y', 'allow'), (0, 'd')),
+    # Only denies in force during the proposal's own hours count, up to and including the end time.
+    ([_rule('ask', 'x', 'y', 'ask', {'start': '09:00', 'end': '17:00'}), _rule('d', 'x', 'y', window=_NIGHT)],
+     _rule('n', 'x', 'y', 'allow', {'start': '10:00', 'end': '11:00'}), (0, None)),
+    ([_rule('ask', 'x', 'y', 'ask', {'start': '09:00', 'end': '17:00'}), _rule('d', 'x', 'y')],
+     _rule('n', 'x', 'y', 'allow', {'start': '10:00', 'end': '11:00'}), (0, None)),
+    ([_rule('d', 'x', 'y', window=_NIGHT), _rule('ask', '*', '*', 'ask')],
+     _rule('n', 'x', 'y', 'allow', {'start': '06:00', 'end': '07:00'}), (1, None)),
+    ([_rule('d', 'x', 'y', window=_NIGHT)], _rule('n', 'x', 'y', 'allow', {'start': '06:01', 'end': '07:00'}), (0, None)),
+    # Timed denies that together cover the proposal's hours leave it no effect.
+    ([_rule('d', 'x', 'y', window=_NIGHT)], _rule('n', 'x', 'y', 'allow', {'start': '23:00', 'end': '05:00'}), (0, 'd')),
+    ([_rule('d', 'x', 'y', window=_NIGHT), _rule('d2', 'x', '*', window={'start': '05:00', 'end': '22:30'})],
+     _rule('n', 'x', 'y', 'allow'), (0, 'd2')),
     # A new deny always goes first.
     ([_rule('d', 'x', 'y')], _rule('n', 'x', 'y'), (0, None)),
 ])
@@ -248,3 +260,40 @@ async def test_deny_written_to_the_file_while_approval_waits_still_wins(tmp_path
     result = await task
     assert not result['added'] and 'late' in result['reason']
     assert (tmp_path / 'policies.yaml').read_text() == edited
+
+
+def test_placed_rules_match_what_evaluation_decides():
+    """No placement changes a denied decision, at any minute or just after it."""
+    import datetime
+    import itertools
+    windows = [None, {'start': '09:00', 'end': '17:00'}, _NIGHT]
+    rules = [_rule('r', agent, 'y', effect, window) for agent in ('x', '*') for effect in ('allow', 'ask', 'deny') for window in windows]
+    moments = [datetime.time(hour, minute, second) for hour in (0, 6, 9, 12, 17, 22) for minute in (0, 1) for second in (0, 1)]
+    for first, second, new in itertools.product(rules, rules, [rule for rule in rules if rule['auto_approve']]):
+        existing = [{**first, 'name': 'first'}, {**second, 'name': 'second'}]
+        new = {**new, 'name': 'new'}
+        index, denied_by = place_policy(existing, new)
+        before, after = PolicyEngine(existing), PolicyEngine(existing[:index] + [new] + existing[index:])
+        for agent, now in itertools.product(('x', 'z'), moments):
+            old = before.evaluate(agent, 'y', now)
+            if denied_by is None and not old.auto_approve and not old.escalate:
+                assert after.evaluate(agent, 'y', now) == old, (existing, new, now)
+
+
+@pytest.mark.asyncio
+async def test_deny_saved_just_before_the_file_is_replaced_is_kept(tmp_path, monkeypatch):
+    broker = _make_broker(tmp_path, _AUTO_POLICY)
+    edited = 'policies:\n- {name: late, agent: x, credential: y, auto_approve: false, escalate: false}\n'
+    load = PolicyEngine.from_file.__func__
+
+    def owner_saves_first(cls, path):
+        (tmp_path / 'policies.yaml').write_text(edited)
+        return load(cls, path)
+    monkeypatch.setattr(PolicyEngine, 'from_file', classmethod(owner_saves_first))
+    task = asyncio.create_task(broker.add_policy({'name': 'n', 'agent': 'x', 'credential': 'y', 'auto_approve': True}))
+    await asyncio.sleep(0)
+    broker.approvals.resolve(broker.approvals.get_pending(), True)
+    result = await task
+    assert not result['added'] and 'changed' in result['reason']
+    assert (tmp_path / 'policies.yaml').read_text() == edited
+    assert not list(tmp_path.glob('.agentgate-policies-*'))

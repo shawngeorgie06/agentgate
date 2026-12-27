@@ -78,6 +78,7 @@ async def test_connections_endpoints_require_operator_auth_and_return_safe_metad
         assert (await client.post('/api/connection-disconnect', json={'service':'github'},
                                   headers={'Authorization':''})).status_code == 401
         assert (await client.get('/app/connections.js')).status_code == 200
+        assert (await client.get('/app/message.js')).status_code == 200
 
 
 @pytest.mark.asyncio

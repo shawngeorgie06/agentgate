@@ -109,17 +109,48 @@ def _canonical_transfer_encoding(part) -> bool:
     return False
 
 
+def _readable(value):
+    """Text that can be shown and saved as JSON: raw UTF-8 decoded, bytes that are not text written as \\xNN."""
+    if isinstance(value, dict):
+        return {key: _readable(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_readable(item) for item in value]
+    if not isinstance(value, str):
+        return value
+    try:
+        return value.encode('utf-8', 'surrogateescape').decode('utf-8', 'backslashreplace')
+    except UnicodeEncodeError:
+        return value.encode('utf-8', 'backslashreplace').decode('utf-8')
+
+
+def _headers(message) -> list:
+    # Raw, unfolded values: decoding drops comments that would still be sent.
+    return [[name.lower(), re.sub(r'\r?\n(?=[ \t])', '', value)] for name, value in message.raw_items()]
+
+
+def _is_text(value: str) -> bool:
+    try:
+        value.encode('utf-8', 'surrogateescape').decode('utf-8')
+    except UnicodeError:
+        return False
+    return True
+
+
 def describe_message(raw: str) -> dict:
     content = decode_raw(raw)
     message = BytesParser(policy=policy.default).parsebytes(content)
     parts = []
     attachments = []
-    strict_encoding = True
+    forwarded = []
+    # A header holding bytes that are not text cannot be shown exactly.
+    strict_encoding = all(_is_text(value) for _name, value in message.raw_items())
     for part in message.walk():
         named = part.get_content_disposition() == 'attachment' or part.get_filename()
         # Containers only hold other parts, except a forwarded message, which has headers of its own.
         if part.is_multipart() and not named and part.get_content_maintype() != 'message':
             continue
+        if part.is_multipart() and part.get_content_maintype() == 'message':
+            forwarded.extend(_headers(inner) for inner in part.get_payload())
         if named or part.get_content_maintype() != 'text':
             attachments.append({'filename': part.get_filename(), 'type': part.get_content_type()})
         else:
@@ -129,22 +160,22 @@ def describe_message(raw: str) -> dict:
                 raise GmailError('This message uses an unsupported text encoding.') from None
             parts.append({'type': part.get_content_type(), 'content': text})
             strict_encoding = strict_encoding and _canonical_transfer_encoding(part)
-    return {
+    return _readable({
         'from': message.get_all('From', []),
         'to': message.get_all('To', []),
         'cc': message.get_all('Cc', []),
         'bcc': message.get_all('Bcc', []),
         'reply_to': message.get_all('Reply-To', []),
         'content_type': message.get_content_type(),
-        # Raw, unfolded values: decoding drops comments that would still be sent.
-        'headers': [[name.lower(), re.sub(r'\r?\n(?=[ \t])', '', value)] for name, value in message.raw_items()],
+        'headers': _headers(message),
+        'forwarded': forwarded,
         'subject': message.get('Subject', ''),
         'date': message.get('Date', ''),
         'parts': parts,
         'attachments': attachments,
         'strict_encoding': strict_encoding,
         'sha256': hashlib.sha256(content).hexdigest(),
-    }
+    })
 
 
 class Gmail:

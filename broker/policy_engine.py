@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import datetime
+import os
+import tempfile
 from dataclasses import dataclass
 
 import yaml
@@ -40,13 +42,34 @@ def _is_deny(pol: dict) -> bool:
     return not approve and not pol.get("escalate", not approve)
 
 
-def place_policy(policies: list[dict], new: dict) -> tuple[int, str | None]:
-    """Where a proposed rule goes, and the deny that leaves it no effect, if any.
+def _times(pol: dict) -> set[int]:
+    """When a rule applies, exactly as evaluation sees it.
 
-    A proposed rule goes first, except that it never goes ahead of a deny it overlaps.
+    Even slots are the instant a minute starts and odd slots the rest of that minute,
+    because a window includes its end time but nothing after it.
+    """
+    window = pol.get("time_window")
+    if window is None:
+        return set(range(2 * 24 * 60))
+    start, end = (2 * (at.hour * 60 + at.minute) for at in (_parse_hhmm(window["start"]), _parse_hhmm(window["end"])))
+    if start <= end:
+        return set(range(start, end + 1))
+    return set(range(start, 2 * 24 * 60)) | set(range(end + 1))
+
+
+def _covers_scope(pol: dict, agent: str, credential: str) -> bool:
+    return _covers(pol["agent"], agent) and _covers(pol["credential"], credential)
+
+
+def place_policy(policies: list[dict], new: dict) -> tuple[int, str | None]:
+    """Where a valid proposed rule goes, and the deny that leaves it no effect, if any.
+
+    A proposed rule goes first, except that it never goes ahead of a deny in force
+    for something, and at some time, the proposal also covers.
     """
     if _is_deny(new):
         return 0, None
+    wanted = _times(new)
     index = 0
     for i, pol in enumerate(policies):
         if not _is_deny(pol):
@@ -58,16 +81,51 @@ def place_policy(policies: list[dict], new: dict) -> tuple[int, str | None]:
             overlap.append(pol[field] if new[field] == "*" else new[field])
         if len(overlap) != 2:
             continue
-        # An earlier all-day rule already decides everything here, so this deny is not in force.
-        if any(not _is_deny(earlier) and earlier.get("time_window") is None
-               and _covers(earlier["agent"], overlap[0]) and _covers(earlier["credential"], overlap[1])
-               for earlier in policies[:i]):
-            continue
-        if (pol.get("time_window") is None and _covers(pol["agent"], new["agent"])
-                and _covers(pol["credential"], new["credential"])):
-            return 0, pol["name"]
-        index = i + 1
-    return index, None
+        in_force = _times(pol) & wanted
+        # Earlier rules may already decide everything here, so the deny is not in force.
+        for earlier in policies[:i]:
+            if not _is_deny(earlier) and _covers_scope(earlier, *overlap):
+                in_force -= _times(earlier)
+        if in_force:
+            index = i + 1
+    # Rules ahead of the proposal may leave it nothing to decide.
+    for pol in policies[:index]:
+        if _covers_scope(pol, new["agent"], new["credential"]):
+            wanted -= _times(pol)
+    return (index, None) if wanted else (0, policies[index - 1]["name"])
+
+
+def load_policies(path: str) -> tuple[bytes, dict]:
+    """The policy file's bytes and the valid document they hold, from one read."""
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    doc, errors = PolicyEngine.parse(raw)
+    if errors:
+        raise PolicyError("; ".join(errors))
+    return raw, doc
+
+
+def replace_policies(path: str, expected: bytes, doc: dict) -> "PolicyEngine | None":
+    """Save doc atomically and return its engine, or None if the file no longer holds the expected bytes.
+
+    Every broker write goes through here on the single event loop, so two cannot interleave.
+    The last read is just before the replace, to keep an owner's edit made meanwhile.
+    """
+    fd, temporary = tempfile.mkstemp(prefix=".agentgate-policies-", dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            yaml.safe_dump(doc, stream, sort_keys=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        engine = PolicyEngine.from_file(temporary)
+        with open(path, "rb") as fh:
+            if fh.read() != expected:
+                return None
+        os.replace(temporary, path)
+        return engine
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 class PolicyEngine:
@@ -76,27 +134,27 @@ class PolicyEngine:
 
     @classmethod
     def from_file(cls, path: str) -> "PolicyEngine":
-        errors = cls.validate_file(path)
-        if errors:
-            raise PolicyError("; ".join(errors))
-        with open(path, "r", encoding="utf-8") as fh:
-            doc = yaml.safe_load(fh)
-        return cls(doc["policies"])
+        return cls(load_policies(path)[1]["policies"])
+
+    @staticmethod
+    def parse(raw: bytes) -> tuple[object, list[str]]:
+        try:
+            doc = yaml.safe_load(raw)
+        except (yaml.YAMLError, ValueError) as exc:
+            return None, [f"could not parse policy file: {exc}"]
+        if not isinstance(doc, dict) or "policies" not in doc:
+            return doc, ["policy file must have a top-level 'policies' list"]
+        if not isinstance(doc["policies"], list):
+            return doc, ["'policies' must be a list"]
+        return doc, PolicyEngine.validate(doc["policies"])
 
     @staticmethod
     def validate_file(path: str) -> list[str]:
         try:
-            with open(path, "r", encoding="utf-8") as fh:
-                doc = yaml.safe_load(fh)
-        except (OSError, yaml.YAMLError) as exc:
+            with open(path, "rb") as fh:
+                return PolicyEngine.parse(fh.read())[1]
+        except OSError as exc:
             return [f"could not parse policy file: {exc}"]
-
-        if not isinstance(doc, dict) or "policies" not in doc:
-            return ["policy file must have a top-level 'policies' list"]
-        if not isinstance(doc["policies"], list):
-            return ["'policies' must be a list"]
-
-        return PolicyEngine.validate(doc["policies"])
 
     @staticmethod
     def validate(policies: list) -> list[str]:

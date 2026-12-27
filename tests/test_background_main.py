@@ -1,4 +1,6 @@
 import dataclasses
+import subprocess
+import sys
 import pytest
 from broker import main
 from tests.test_main import _cfg
@@ -63,3 +65,21 @@ def test_vault_other_accounts_can_open_is_refused_with_the_fix(tmp_path):
     assert main.build_broker(config, 'pw').store.retrieve('k') == 'v'
     with pytest.raises(ConfigError, match='not a file'):
         main.require_private_vault(str(tmp_path))
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS access lists')
+def test_vault_shared_through_a_macos_access_list_is_refused(tmp_path):
+    from broker.config import ConfigError
+    vault = tmp_path / 'my creds.json'
+    main.CredentialStore(str(vault), 'pw').store('k', 'v')
+    subprocess.run(['chmod', '+a', 'everyone deny delete', str(vault)], check=True)
+    main.require_private_vault(str(vault))
+    for entry in ('everyone allow read', 'nobody allow read,write'):
+        subprocess.run(['chmod', '-N', str(vault)], check=True)
+        subprocess.run(['chmod', '+a', entry, str(vault)], check=True)
+        assert vault.stat().st_mode & 0o777 == 0o600
+        with pytest.raises(ConfigError) as refused:
+            main.require_private_vault(str(vault))
+        assert f"chmod -N '{vault}'" in str(refused.value)
+    subprocess.run(['chmod', '-N', str(vault)], check=True)
+    main.require_private_vault(str(vault))

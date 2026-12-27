@@ -18,4 +18,5 @@ export function preview(target, message, review = false) {
   if (message.attachments?.length) detail(target, 'Attachments', message.attachments.map(a => (a.filename || 'Unnamed') + ' · ' + a.type).join('\n'));
   if (review && message.headers?.length) { detail(target, 'All headers', 'Exactly as written in this message'); target.append(headerList(message.headers)); }
   if (review) for (const headers of message.forwarded || []) { detail(target, 'Forwarded message headers', 'From a message inside this one, exactly as written'); target.append(headerList(headers)); }
+  if (review) for (const text of message.outside || []) { detail(target, 'Text outside the message parts', 'Most mail apps hide this, but it is sent'); target.append(node('pre', text, 'email-body')); }
 }

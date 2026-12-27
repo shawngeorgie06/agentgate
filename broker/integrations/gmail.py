@@ -136,23 +136,43 @@ def _is_text(value: str) -> bool:
     return True
 
 
+def _parse(raw: str):
+    return BytesParser(policy=policy.default).parsebytes(decode_raw(raw))
+
+
+def _encoded_message(part) -> bool:
+    """A message inside this one that is base64 or similar, so its headers and text cannot be read as they stand."""
+    return part.get_content_maintype() == 'message' and any(
+        str(value).strip().lower() not in ('7bit', '8bit', 'binary') for value in part.get_all('Content-Transfer-Encoding', []))
+
+
+def _walk(part):
+    yield part
+    if part.is_multipart() and not _encoded_message(part):
+        for inner in part.get_payload():
+            yield from _walk(inner)
+
+
 def describe_message(raw: str) -> dict:
-    content = decode_raw(raw)
-    message = BytesParser(policy=policy.default).parsebytes(content)
+    message = _parse(raw)
     parts = []
     attachments = []
     forwarded = []
+    outside = []
     # A header holding bytes that are not text cannot be shown exactly.
     strict_encoding = all(_is_text(value) for _name, value in message.raw_items())
-    for part in message.walk():
+    for part in _walk(message):
+        if part.is_multipart():
+            outside.extend(text for text in (part.preamble, part.epilogue) if text and text.strip())
         named = part.get_content_disposition() == 'attachment' or part.get_filename()
         # Containers only hold other parts, except a forwarded message, which has headers of its own.
         if part.is_multipart() and not named and part.get_content_maintype() != 'message':
             continue
-        if part.is_multipart() and part.get_content_maintype() == 'message':
+        if part.is_multipart() and part.get_content_maintype() == 'message' and not _encoded_message(part):
             forwarded.extend(_headers(inner) for inner in part.get_payload())
         if named or part.get_content_maintype() != 'text':
-            attachments.append({'filename': part.get_filename(), 'type': part.get_content_type()})
+            kind = part.get_content_type() + (' (encoded message, contents not shown)' if _encoded_message(part) else '')
+            attachments.append({'filename': part.get_filename(), 'type': kind})
         else:
             try:
                 text = part.get_content()
@@ -169,12 +189,13 @@ def describe_message(raw: str) -> dict:
         'content_type': message.get_content_type(),
         'headers': _headers(message),
         'forwarded': forwarded,
+        'outside': outside,
         'subject': message.get('Subject', ''),
         'date': message.get('Date', ''),
         'parts': parts,
         'attachments': attachments,
-        'strict_encoding': strict_encoding,
-        'sha256': hashlib.sha256(content).hexdigest(),
+        'strict_encoding': strict_encoding and not outside,
+        'sha256': hashlib.sha256(decode_raw(raw)).hexdigest(),
     })
 
 
@@ -262,7 +283,13 @@ class Gmail:
         return {'email': email}
 
     def _read(self, service, message_id: str):
-        result = service.users().messages().get(userId='me', id=message_id, format='raw').execute()
+        return self._described(self._fetch(service, message_id))
+
+    def _fetch(self, service, message_id: str):
+        return service.users().messages().get(userId='me', id=message_id, format='raw').execute()
+
+    @staticmethod
+    def _described(result: dict) -> dict:
         return {'id': result['id'], 'thread_id': result.get('threadId'),
                 'label_ids': result.get('labelIds', []), **describe_message(result['raw'])}
 
@@ -309,9 +336,15 @@ class Gmail:
         from email.errors import HeaderParseError
         if not isinstance(body, str) or not body.strip() or len(body) > 1000 or '\x00' in body:
             raise ReplyDraftValidationError('Reply body must contain between 1 and 1000 characters.')
-        source = self._read(service, message_id)
+        result = self._fetch(service, message_id)
+        source = self._described(result)
         if {'SENT', 'DRAFT'} & set(source['label_ids']):
             raise ReplyDraftValidationError('Choose a received email; sent messages and drafts cannot be reply sources.')
+        # The description is made for reading, so anything copied into the reply must be the same in the original.
+        originals = _headers(_parse(result['raw']))
+        if any(not _is_text(value) or (name in ('message-id', 'references') and not value.isascii())
+               for name, value in originals if name in ('from', 'reply-to', 'message-id', 'references')):
+            raise ReplyDraftValidationError('The source has sender or thread headers that cannot be copied exactly.')
         recipients = source['reply_to'] or source['from']
         if any(re.search(r'[\x00-\x1f\x7f]', value) for value in recipients):
             raise ReplyDraftValidationError('The source has an unsafe reply address.')

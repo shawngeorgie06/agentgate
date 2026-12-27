@@ -83,3 +83,21 @@ def test_vault_shared_through_a_macos_access_list_is_refused(tmp_path):
         assert f"chmod -N '{vault}'" in str(refused.value)
     subprocess.run(['chmod', '-N', str(vault)], check=True)
     main.require_private_vault(str(vault))
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS access lists')
+def test_vault_does_not_inherit_its_folders_access_list(tmp_path):
+    import subprocess
+    folder = tmp_path / 'shared'
+    folder.mkdir()
+    subprocess.run(['chmod', '+a', 'everyone allow read,file_inherit', str(folder)], check=True)
+    (folder / 'other').touch()
+    with open(folder / 'other') as other:
+        assert main.access_list_allows(other.fileno())  # the folder does pass its list on
+    vault = folder / 'creds.json'
+    store = main.CredentialStore(str(vault), 'pw')
+    main.require_private_vault(str(vault))
+    store.store('k', 'v')
+    main.require_private_vault(str(vault))
+    store.change_password('new')
+    main.require_private_vault(str(vault))

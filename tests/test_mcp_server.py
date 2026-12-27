@@ -198,14 +198,15 @@ _NIGHT = {'start': '22:00', 'end': '06:00'}
     ([_rule('d', 'x', 'y'), _rule('ask', '*', '*', 'ask')], _rule('n', '*', '*', 'allow'), (1, None)),
     ([_rule('d', '*', 'y'), _rule('ask', '*', '*', 'ask')], _rule('n', 'x', '*', 'allow'), (1, None)),
     ([_rule('d', 'x', 'y', window=_NIGHT), _rule('ask', '*', '*', 'ask')], _rule('n', 'x', 'y', 'allow'), (1, None)),
-    # A deny that an earlier rule already replaces is not in force; a timed one replaces it only sometimes.
-    ([_rule('ask', '*', '*', 'ask'), _rule('d', 'x', 'y')], _rule('n', 'x', 'y', 'allow'), (0, None)),
+    # A deny that an earlier rule hides still counts, because the owner may remove that rule.
+    ([_rule('ask', '*', '*', 'ask'), _rule('d', 'x', 'y')], _rule('n', 'x', 'y', 'allow'), (0, 'd')),
+    ([_rule('ask', 'x', 'y', 'ask'), _rule('d', 'x', 'y')], _rule('n', 'x', '*', 'allow'), (2, None)),
     ([_rule('a', 'x', 'y', 'allow', _NIGHT), _rule('d', 'x', 'y')], _rule('n', 'x', 'y', 'allow'), (0, 'd')),
-    # Only denies in force during the proposal's own hours count, up to and including the end time.
+    # Only denies that apply during the proposal's own hours count, up to and including the end time.
     ([_rule('ask', 'x', 'y', 'ask', {'start': '09:00', 'end': '17:00'}), _rule('d', 'x', 'y', window=_NIGHT)],
      _rule('n', 'x', 'y', 'allow', {'start': '10:00', 'end': '11:00'}), (0, None)),
     ([_rule('ask', 'x', 'y', 'ask', {'start': '09:00', 'end': '17:00'}), _rule('d', 'x', 'y')],
-     _rule('n', 'x', 'y', 'allow', {'start': '10:00', 'end': '11:00'}), (0, None)),
+     _rule('n', 'x', 'y', 'allow', {'start': '10:00', 'end': '11:00'}), (0, 'd')),
     ([_rule('d', 'x', 'y', window=_NIGHT), _rule('ask', '*', '*', 'ask')],
      _rule('n', 'x', 'y', 'allow', {'start': '06:00', 'end': '07:00'}), (1, None)),
     ([_rule('d', 'x', 'y', window=_NIGHT)], _rule('n', 'x', 'y', 'allow', {'start': '06:01', 'end': '07:00'}), (0, None)),
@@ -216,7 +217,7 @@ _NIGHT = {'start': '22:00', 'end': '06:00'}
     # A new deny always goes first.
     ([_rule('d', 'x', 'y')], _rule('n', 'x', 'y'), (0, None)),
 ])
-def test_a_proposed_rule_never_goes_ahead_of_a_deny_in_force(existing, new, expected):
+def test_a_proposed_rule_never_goes_ahead_of_a_deny_it_overlaps(existing, new, expected):
     assert place_policy(existing, new) == expected
 
 
@@ -278,6 +279,11 @@ def test_placed_rules_match_what_evaluation_decides():
             old = before.evaluate(agent, 'y', now)
             if denied_by is None and not old.auto_approve and not old.escalate:
                 assert after.evaluate(agent, 'y', now) == old, (existing, new, now)
+            # Removing the first rule later must not let the new one past the second.
+            old = PolicyEngine(existing[1:]).evaluate(agent, 'y', now)
+            if denied_by is None and not old.auto_approve and not old.escalate:
+                kept = [rule for rule in existing[:index] + [new] + existing[index:] if rule['name'] != 'first']
+                assert PolicyEngine(kept).evaluate(agent, 'y', now) == old, (existing, new, now)
 
 
 @pytest.mark.asyncio

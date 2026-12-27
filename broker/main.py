@@ -2,11 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import argparse
-import ctypes
-import errno
 import getpass
 import os
-import re
 import sys
 import secrets
 import shlex
@@ -16,6 +13,7 @@ from pathlib import Path
 import uvicorn
 from argon2.exceptions import Argon2Error
 
+from broker.access_list import access_list_allows
 from broker.approval import ApprovalQueue
 from broker.audit import AuditLogger
 from broker.config import Config, ConfigError
@@ -34,41 +32,13 @@ def resolve_master_password(config: Config) -> str:
     return getpass.getpass("AgentGate master password: ")
 
 
-def _access_list_allows(fd: int) -> bool:
-    """True when a macOS access list lets anyone in; these work on top of the normal permissions."""
-    if sys.platform != 'darwin':
-        return False
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.acl_get_fd_np.restype = libc.acl_to_text.restype = ctypes.c_void_p
-    libc.acl_to_text.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    libc.acl_free.argtypes = [ctypes.c_void_p]
-    ctypes.set_errno(0)
-    entries = libc.acl_get_fd_np(fd, 0x100)  # ACL_TYPE_EXTENDED
-    if not entries:
-        if ctypes.get_errno() in (errno.ENOENT, errno.ENOTSUP):
-            return False  # no list, or a disk that has none
-        raise OSError(ctypes.get_errno(), 'could not read the access list')
-    try:
-        text = libc.acl_to_text(entries, None)
-        if not text:
-            raise OSError(ctypes.get_errno(), 'could not read the access list')
-        try:
-            # One entry a line: kind:id:name:number:allow or deny[,flags]:permissions
-            return any(re.search(r':allow(?:,[a-z_,]+)?:', line)
-                       for line in ctypes.string_at(text).decode('utf-8', 'replace').splitlines())
-        finally:
-            libc.acl_free(text)
-    finally:
-        libc.acl_free(entries)
-
-
 def require_private_vault(path: str) -> None:
     """Refuse an existing vault that other accounts on this computer can open."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
         try:
             mode = os.fstat(fd).st_mode
-            shared = _access_list_allows(fd)
+            shared = access_list_allows(fd)
         finally:
             os.close(fd)
     except FileNotFoundError:

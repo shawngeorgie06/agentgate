@@ -64,29 +64,18 @@ def _covers_scope(pol: dict, agent: str, credential: str) -> bool:
 def place_policy(policies: list[dict], new: dict) -> tuple[int, str | None]:
     """Where a valid proposed rule goes, and the deny that leaves it no effect, if any.
 
-    A proposed rule goes first, except that it never goes ahead of a deny in force
-    for something, and at some time, the proposal also covers.
+    A proposed rule goes first, except that it always goes behind every deny for something,
+    and at some time, the proposal also covers. That includes a deny an earlier rule hides today:
+    if the owner removes that rule, the deny must win, not the proposal.
     """
     if _is_deny(new):
         return 0, None
     wanted = _times(new)
     index = 0
     for i, pol in enumerate(policies):
-        if not _is_deny(pol):
-            continue
-        overlap = []
-        for field in ("agent", "credential"):
-            if not (_covers(pol[field], new[field]) or _covers(new[field], pol[field])):
-                break
-            overlap.append(pol[field] if new[field] == "*" else new[field])
-        if len(overlap) != 2:
-            continue
-        in_force = _times(pol) & wanted
-        # Earlier rules may already decide everything here, so the deny is not in force.
-        for earlier in policies[:i]:
-            if not _is_deny(earlier) and _covers_scope(earlier, *overlap):
-                in_force -= _times(earlier)
-        if in_force:
+        overlaps = all(_covers(pol[field], new[field]) or _covers(new[field], pol[field])
+                       for field in ("agent", "credential"))
+        if _is_deny(pol) and overlaps and _times(pol) & wanted:
             index = i + 1
     # Rules ahead of the proposal may leave it nothing to decide.
     for pol in policies[:index]:

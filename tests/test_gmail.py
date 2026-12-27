@@ -602,6 +602,17 @@ def test_reply_draft_rejects_ambiguous_or_invalid_address(tmp_path, reply_to):
     assert not any(operation == 'create' for _, operation, _ in service.calls)
 
 
+@pytest.mark.parametrize('header', [b'Message-ID: <one\xff@example.test>', 'Message-ID: <oné@example.test>'.encode(),
+                                    b'Message-ID: <one@example.test>\r\nReferences: <zero\xff@example.test>',
+                                    b'Message-ID: <one@example.test>\r\nReply-To: a\xff@example.test'])
+def test_reply_draft_refuses_headers_it_cannot_copy_exactly(tmp_path, header):
+    _, service, gmail, _ = make_tools(tmp_path)
+    service.raw = base64.urlsafe_b64encode(b'From: a@example.test\r\n' + header + b'\r\n\r\nHi').decode()
+    with pytest.raises(GmailError, match='cannot be copied exactly'):
+        gmail.call('reply_draft', message_id='message-1', body='Friday works.')
+    assert not [call for call in service.calls if call[1] == 'create']
+
+
 def test_reply_draft_rechecks_access_after_source_read_before_creation(tmp_path):
     from broker.gmail_tools import IdentityError
     _, service, gmail, _ = make_tools(tmp_path)

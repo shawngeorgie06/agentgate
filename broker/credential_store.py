@@ -10,6 +10,8 @@ from argon2.low_level import Type, hash_secret_raw
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from broker.access_list import clear_access_list
+
 # Argon2id parameters (interactive-grade; tune up for production hardware).
 _ARGON2_TIME_COST = 3
 _ARGON2_MEMORY_COST = 64 * 1024  # KiB
@@ -55,6 +57,7 @@ class CredentialStore:
         fd, temporary = tempfile.mkstemp(prefix='.agentgate-credentials-', dir=directory)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                clear_access_list(stream.fileno())
                 json.dump(data, stream, indent=2)
                 stream.flush()
                 os.fsync(stream.fileno())

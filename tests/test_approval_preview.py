@@ -59,6 +59,20 @@ def test_forwarded_messages_and_named_containers_are_shown():
         assert shown in text
 
 
+def test_encoded_forwards_and_text_outside_the_parts_are_not_passed_over():
+    inner = base64.b64encode(b'From: boss@example.com\r\nSubject: Hidden\r\n\r\nInner text')
+    raw = (b'To: bob@example.com\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n'
+           b'Before the parts\r\n--b\r\nContent-Type: text/plain\r\n\r\nHi\r\n'
+           b'--b\r\nContent-Type: message/global\r\nContent-Transfer-Encoding: base64\r\n\r\n' + inner +
+           b'\r\n--b--\r\nAfter the parts\r\n')
+    described = describe_message(encode(raw))
+    assert described['strict_encoding'] is False
+    text = rendered(described)
+    assert 'Unnamed · message/global (encoded message, contents not shown)' in text
+    assert 'Before the parts' in text and 'After the parts' in text
+    assert inner.decode() not in text and 'Forwarded message headers' not in text
+
+
 @pytest.mark.asyncio
 async def test_raw_utf8_and_malformed_headers_reach_the_owner(tmp_path):
     async with dashboard(tmp_path) as (client, broker, service, tools, _mcp, _token):

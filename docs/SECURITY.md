@@ -18,7 +18,7 @@ AgentGate runs on one person's computer. It assumes an agent may be careless, or
 | Text in an email or page carries instructions | It is data. It cannot change a rule or approve anything |
 | A website reaches the local broker through the browser | Host and Origin checks, and no third-party scripts. Email is shown as text |
 | Someone copies the vault file | Argon2id and AES-256-GCM under the master password |
-| Another account on this computer | Files holding secrets or private content are `0600`. The file recording AUTO or MANUAL is not secret and uses the system default, and a folder that already existed keeps its permissions |
+| Another account on this computer | Files holding secrets or private content are `0600`. The audit log is created `0600`, but one that already exists keeps its permissions, as does a folder. The file recording AUTO or MANUAL is not secret and uses the system default |
 | Two brokers write at once | One broker per store, enforced with a lock |
 
 ## Accepted risks

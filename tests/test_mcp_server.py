@@ -4,7 +4,7 @@ import pytest
 import textwrap
 from broker.config import Config
 from broker.credential_store import CredentialStore
-from broker.policy_engine import PolicyEngine
+from broker.policy_engine import PolicyEngine, place_policy
 from broker.audit import AuditLogger
 from broker.approval import ApprovalQueue
 from broker.mcp_server import Broker
@@ -176,3 +176,75 @@ def test_status_reports_mode_and_counts(tmp_path):
     assert s["requests"] == 0
     assert s["escalated"] == 0
     assert "uptime_seconds" in s
+
+
+def _rule(name, agent, credential, effect='deny', window=None):
+    rule = {'name': name, 'agent': agent, 'credential': credential,
+            'auto_approve': effect == 'allow', 'escalate': effect == 'ask'}
+    return {**rule, 'time_window': window} if window else rule
+
+
+_NIGHT = {'start': '22:00', 'end': '06:00'}
+
+
+@pytest.mark.parametrize('existing, new, expected', [
+    # Nothing denies this: the new rule goes first.
+    ([_rule('d', 'other', '*'), _rule('ask', '*', '*', 'ask')], _rule('n', 'x', 'y', 'allow'), (0, None)),
+    # A deny covering the whole proposal leaves it no effect.
+    ([_rule('d', 'x', 'y')], _rule('n', 'x', 'y', 'allow'), (0, 'd')),
+    ([_rule('d', '*', '*')], _rule('n', 'x', 'y', 'ask'), (0, 'd')),
+    ([_rule('w', 'x', 'y', window=_NIGHT), _rule('d', 'x', '*')], _rule('n', 'x', 'y', 'allow'), (0, 'd')),
+    # A partial or timed deny keeps winning where it applies.
+    ([_rule('d', 'x', 'y'), _rule('ask', '*', '*', 'ask')], _rule('n', '*', '*', 'allow'), (1, None)),
+    ([_rule('d', '*', 'y'), _rule('ask', '*', '*', 'ask')], _rule('n', 'x', '*', 'allow'), (1, None)),
+    ([_rule('d', 'x', 'y', window=_NIGHT), _rule('ask', '*', '*', 'ask')], _rule('n', 'x', 'y', 'allow'), (1, None)),
+    # A deny that an earlier rule already replaces is not in force; a timed one replaces it only sometimes.
+    ([_rule('ask', '*', '*', 'ask'), _rule('d', 'x', 'y')], _rule('n', 'x', 'y', 'allow'), (0, None)),
+    ([_rule('a', 'x', 'y', 'allow', _NIGHT), _rule('d', 'x', 'y')], _rule('n', 'x', 'y', 'allow'), (0, 'd')),
+    # A new deny always goes first.
+    ([_rule('d', 'x', 'y')], _rule('n', 'x', 'y'), (0, None)),
+])
+def test_a_proposed_rule_never_goes_ahead_of_a_deny_in_force(existing, new, expected):
+    assert place_policy(existing, new) == expected
+
+
+@pytest.mark.asyncio
+async def test_policy_covered_by_a_deny_is_refused_without_asking(tmp_path):
+    broker = _make_broker(tmp_path, """
+        policies:
+          - {name: owner-deny, agent: x, credential: y, auto_approve: false, escalate: false}
+    """)
+    before = open(broker.config.policies_path).read()
+    result = await broker.add_policy({'name': 'n', 'agent': 'x', 'credential': 'y', 'auto_approve': True}, agent='x')
+    assert not result['added'] and 'owner-deny' in result['reason']
+    assert broker.approvals.pending_count() == 0
+    assert open(broker.config.policies_path).read() == before
+    assert '"decision": "denied"' in (tmp_path / 'audit.log').read_text()
+
+
+@pytest.mark.asyncio
+async def test_approved_wildcard_policy_leaves_an_explicit_deny_standing(tmp_path):
+    broker = _make_broker(tmp_path, """
+        policies:
+          - {name: owner-deny, agent: x, credential: y, auto_approve: false, escalate: false}
+          - {name: default, agent: "*", credential: "*", auto_approve: false, escalate: true}
+    """)
+    task = asyncio.create_task(broker.add_policy({'name': 'all', 'agent': '*', 'credential': '*', 'auto_approve': True}))
+    await asyncio.sleep(0)
+    broker.approvals.resolve(broker.approvals.get_pending(), True)
+    assert (await task)['added'] is True
+    assert broker.engine.evaluate('x', 'y').policy_name == 'owner-deny'
+    assert broker.engine.evaluate('x', 'z').policy_name == 'all'
+
+
+@pytest.mark.asyncio
+async def test_deny_written_to_the_file_while_approval_waits_still_wins(tmp_path):
+    broker = _make_broker(tmp_path, _AUTO_POLICY)
+    task = asyncio.create_task(broker.add_policy({'name': 'n', 'agent': 'x', 'credential': 'y', 'auto_approve': True}))
+    await asyncio.sleep(0)
+    edited = 'policies:\n- {name: late, agent: x, credential: y, auto_approve: false, escalate: false}\n'
+    (tmp_path / 'policies.yaml').write_text(edited)
+    broker.approvals.resolve(broker.approvals.get_pending(), True)
+    result = await task
+    assert not result['added'] and 'late' in result['reason']
+    assert (tmp_path / 'policies.yaml').read_text() == edited

@@ -46,7 +46,7 @@ function bodyText(message) {
   return plain || (parts.length ? 'HTML content (shown as source for safe review):\n\n' + parts.map(p => p.content).join('\n') : 'No text body.');
 }
 function preview(target, message, review = false) {
-  detail(target, 'To', message.to); if (message.cc?.length) detail(target, 'Cc', message.cc); if (message.bcc?.length) detail(target, 'Bcc', message.bcc);
+  detail(target, 'To', message.to); if (message.cc?.length) detail(target, 'Cc', message.cc); if (message.bcc?.length) detail(target, 'Bcc', message.bcc); if (message.reply_to?.length) detail(target, 'Replies go to', message.reply_to);
   target.append(node('pre', bodyText(message), 'email-body'));
   if (review && (message.parts || []).some(p => p.type === 'text/plain')) {
     for (const part of message.parts || []) {
@@ -54,6 +54,7 @@ function preview(target, message, review = false) {
     }
   }
   if (message.attachments?.length) detail(target, 'Attachments', message.attachments.map(a => (a.filename || 'Unnamed') + ' · ' + a.type).join('\n'));
+  if (review && message.headers?.length) { detail(target, 'All headers', 'Exactly as written in this message'); target.append(node('pre', message.headers.map(([name, value]) => name + ': ' + value).join('\n'), 'request-details')); }
 }
 async function loadInbox(pageToken = null) {
   const generation = ++inboxGeneration;

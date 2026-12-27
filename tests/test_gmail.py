@@ -463,6 +463,24 @@ def test_describe_message_exposes_top_level_type_and_header_names():
     assert {'to', 'content-type'} <= {name for name, _value in described['headers']}
 
 
+def test_describe_message_lists_unnamed_and_forwarded_content():
+    from email.message import EmailMessage
+    import base64
+    inner = EmailMessage()
+    inner['Subject'] = 'Forwarded'
+    inner.set_content('Inner text')
+    message = EmailMessage()
+    message['To'] = 'bob@example.com'
+    message.set_content('Hi')
+    message.add_attachment(b'data', maintype='image', subtype='png', disposition='inline')
+    message.add_attachment(inner, disposition='inline')
+    raw = base64.urlsafe_b64encode(message.as_bytes()).decode('ascii')
+    described = describe_message(raw)
+    assert described['attachments'] == [{'filename': None, 'type': 'image/png'},
+                                        {'filename': None, 'type': 'message/rfc822'}]
+    assert [part['content'].strip() for part in described['parts']] == ['Hi', 'Inner text']
+
+
 def test_describe_message_reports_raw_unfolded_header_values():
     from email.message import EmailMessage
     import base64

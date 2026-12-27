@@ -116,11 +116,13 @@ def describe_message(raw: str) -> dict:
     attachments = []
     strict_encoding = True
     for part in message.walk():
-        if part.is_multipart():
+        named = part.get_content_disposition() == 'attachment' or part.get_filename()
+        # Containers only hold other parts, except a forwarded message, which has headers of its own.
+        if part.is_multipart() and not named and part.get_content_maintype() != 'message':
             continue
-        if part.get_content_disposition() == 'attachment' or part.get_filename():
+        if named or part.get_content_maintype() != 'text':
             attachments.append({'filename': part.get_filename(), 'type': part.get_content_type()})
-        elif part.get_content_maintype() == 'text':
+        else:
             try:
                 text = part.get_content()
             except (LookupError, UnicodeError):

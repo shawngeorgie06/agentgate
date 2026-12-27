@@ -17,7 +17,7 @@ from broker.credential_store import CredentialStore
 from broker.integrations.api_proxy import ApiLinks
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.gmail_tools import register_gmail_tools
-from broker.policy_engine import PolicyEngine, PolicyError
+from broker.policy_engine import PolicyEngine, PolicyError, place_policy
 from fastmcp.server.dependencies import get_access_token
 
 
@@ -234,6 +234,11 @@ class Broker:
             decision=decision, mode=state.read_mode(self.config.state_path), token_expiry=None,
         )
 
+    def _refuse_denied_policy(self, agent: str, resource: str, denied_by: str) -> dict:
+        self._audit_policy_add(agent, resource, "denied")
+        return {"added": False, "reason": f"The owner's rule '{denied_by}' denies this. A proposed policy cannot override it; "
+                                          "the owner can change it in Permissions or the policy file."}
+
     async def add_policy(self, policy: dict, *, identity_guard=None, agent: str = "SYSTEM") -> dict:
         # Hard rule: policy mutation ALWAYS escalates, regardless of mode/policy.
         requested_revision = self.policy_revision
@@ -253,6 +258,11 @@ class Broker:
             self._audit_policy_add(agent, resource, "denied")
             return {"added": False, "reason": f"Agent identity is no longer active; policy '{resource.removeprefix('policy.add:')}' was not added."}
         self.total_requests += 1
+        # Malformed proposals fail validation after review, as before.
+        if all(isinstance(frozen_policy.get(field), str) for field in ("agent", "credential")):
+            _, denied_by = place_policy(self.engine.list_policies(), frozen_policy)
+            if denied_by is not None:
+                return self._refuse_denied_policy(agent, resource, denied_by)
         self.escalated_requests += 1
         self._audit_policy_add(agent, resource, "escalated")
         try:
@@ -288,7 +298,15 @@ class Broker:
             if not isinstance(doc, dict) or not isinstance(doc.get("policies"), list):
                 self._audit_policy_add(agent, resource, "failed")
                 return {"added": False, "reason": f"invalid policy file while adding '{resource.removeprefix('policy.add:')}'"}
-            doc["policies"].insert(0, frozen_policy)
+            # Validate the proposal and the current file before working out where the rule goes.
+            errors = PolicyEngine.validate_file(self.config.policies_path) + PolicyEngine.validate([frozen_policy])
+            if errors:
+                self._audit_policy_add(agent, resource, "failed")
+                return {"added": False, "reason": f"invalid policy '{resource.removeprefix('policy.add:')}': {errors}"}
+            index, denied_by = place_policy(doc["policies"], frozen_policy)
+            if denied_by is not None:
+                return self._refuse_denied_policy(agent, resource, denied_by)
+            doc["policies"].insert(index, frozen_policy)
 
             # Write and validate the candidate before atomically replacing the file.
             with open(tmp, "w", encoding="utf-8") as fh:

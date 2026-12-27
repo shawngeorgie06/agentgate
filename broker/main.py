@@ -6,6 +6,8 @@ import getpass
 import os
 import sys
 import secrets
+import shlex
+import stat
 import webbrowser
 from pathlib import Path
 import uvicorn
@@ -29,7 +31,23 @@ def resolve_master_password(config: Config) -> str:
     return getpass.getpass("AgentGate master password: ")
 
 
+def require_private_vault(path: str) -> None:
+    """Refuse an existing vault that other accounts on this computer can open."""
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:
+        return  # created 0600 on first save
+    except OSError:
+        raise ConfigError(f'Could not read the saved credentials at {path}. Check who owns it.') from None
+    if not stat.S_ISREG(mode):
+        raise ConfigError(f'The saved credentials path is not a file: {path}')
+    if mode & 0o077:
+        raise ConfigError('Other accounts on this computer can open your saved credentials. '
+                          f'Run this, then start AgentGate again: chmod 600 {shlex.quote(path)}')
+
+
 def build_broker(config: Config, master_password: str) -> Broker:
+    require_private_vault(config.credentials_path)
     # Opening the file derives a key but does not verify it. Validate before
     # serving an apparently connected app or accepting credential changes.
     try:

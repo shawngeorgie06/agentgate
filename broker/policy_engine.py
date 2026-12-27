@@ -31,6 +31,45 @@ def _in_window(now: datetime.time, start: datetime.time, end: datetime.time) -> 
     return now >= start or now <= end
 
 
+def _covers(outer: str, inner: str) -> bool:
+    return outer in ("*", inner)
+
+
+def _is_deny(pol: dict) -> bool:
+    approve = pol.get("auto_approve", False)
+    return not approve and not pol.get("escalate", not approve)
+
+
+def place_policy(policies: list[dict], new: dict) -> tuple[int, str | None]:
+    """Where a proposed rule goes, and the deny that leaves it no effect, if any.
+
+    A proposed rule goes first, except that it never goes ahead of a deny it overlaps.
+    """
+    if _is_deny(new):
+        return 0, None
+    index = 0
+    for i, pol in enumerate(policies):
+        if not _is_deny(pol):
+            continue
+        overlap = []
+        for field in ("agent", "credential"):
+            if not (_covers(pol[field], new[field]) or _covers(new[field], pol[field])):
+                break
+            overlap.append(pol[field] if new[field] == "*" else new[field])
+        if len(overlap) != 2:
+            continue
+        # An earlier all-day rule already decides everything here, so this deny is not in force.
+        if any(not _is_deny(earlier) and earlier.get("time_window") is None
+               and _covers(earlier["agent"], overlap[0]) and _covers(earlier["credential"], overlap[1])
+               for earlier in policies[:i]):
+            continue
+        if (pol.get("time_window") is None and _covers(pol["agent"], new["agent"])
+                and _covers(pol["credential"], new["credential"])):
+            return 0, pol["name"]
+        index = i + 1
+    return index, None
+
+
 class PolicyEngine:
     def __init__(self, policies: list[dict]) -> None:
         self._policies = policies
@@ -46,7 +85,6 @@ class PolicyEngine:
 
     @staticmethod
     def validate_file(path: str) -> list[str]:
-        errors: list[str] = []
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 doc = yaml.safe_load(fh)
@@ -58,7 +96,12 @@ class PolicyEngine:
         if not isinstance(doc["policies"], list):
             return ["'policies' must be a list"]
 
-        for i, pol in enumerate(doc["policies"]):
+        return PolicyEngine.validate(doc["policies"])
+
+    @staticmethod
+    def validate(policies: list) -> list[str]:
+        errors: list[str] = []
+        for i, pol in enumerate(policies):
             if not isinstance(pol, dict):
                 errors.append(f"policy #{i} is not a mapping")
                 continue

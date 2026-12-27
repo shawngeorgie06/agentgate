@@ -1,4 +1,6 @@
+import os
 import textwrap
+import os
 import dataclasses
 import pytest
 from broker.config import Config
@@ -92,5 +94,6 @@ def test_broker_reports_invalid_encryption_salt_safely(tmp_path):
     cfg=_cfg(tmp_path)
     with open(cfg.credentials_path,'w') as stream:
         json.dump({'salt':'AA==','credentials':{}},stream)
+    os.chmod(cfg.credentials_path,0o600)
     with pytest.raises(main_mod.ConfigError,match='unlock saved credentials'):
         main_mod.build_broker(cfg,'pw')

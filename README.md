@@ -176,7 +176,7 @@ Gmail, GitHub and Google Calendar access for each agent is set in the app's **Pe
 - **AUTO:** policies with `auto_approve: true` are granted immediately. Everything else escalates.
 - **MANUAL:** every API-key request escalates, and so do Gmail, GitHub and Google Calendar reads and drafts.
 
-Sends, issue creation, event creation and policy changes always ask, whatever the mode. Switch modes in the app, or by entering `s` in terminal mode. The mode is saved to `state/mode.json` and read fresh on every request. If that file is damaged, AgentGate behaves as MANUAL. Changing the mode cancels waiting agent requests.
+Sends, issue creation, event creation and policy changes always ask, whatever the mode. A policy an agent proposes can never override a rule that denies. Switch modes in the app, or by entering `s` in terminal mode. The mode is saved to `state/mode.json` and read fresh on every request. If that file is damaged, AgentGate behaves as MANUAL. Changing the mode cancels waiting agent requests.
 
 `ESCALATION_TIMEOUT_SECONDS` limits how long a request waits for you. When it runs out, the request is denied and audited as `expired`. The default of `0` waits forever, which suits interactive use. Headless setups should set a positive value so pending requests don't pile up in memory. An agent can have at most 20 requests waiting at once; more are denied.
 

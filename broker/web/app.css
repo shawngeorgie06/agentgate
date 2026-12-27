@@ -13,3 +13,4 @@ select{font:inherit;padding:11px 13px;border:1px solid #d8e0d7;border-radius:8px
 .approval-list{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}.approval-list[hidden]{display:none}.approval-list button{text-align:left}.approval-list small{display:block;opacity:.7;margin-top:3px;overflow-wrap:anywhere}.approval-list button[aria-pressed=true]{border-color:var(--green);background:#edf3ed}#notify-button{margin-bottom:14px}
 .agent-card>button+button{margin-left:8px}
 #apikeys-view label:has([type=checkbox]){display:flex;align-items:center;gap:8px}#apikeys-view [type=checkbox]{width:auto;margin:0}#apikeys-view details{margin:12px 0}#apikeys-view summary{cursor:pointer;color:var(--green)}#approval-card h2{overflow-wrap:anywhere}
+#policy-warnings{padding:14px 18px;margin-bottom:18px;border:1px solid #e6d9ae;background:#fbf6e3;color:#6d5a1e;border-radius:9px;font-size:13px;white-space:pre-line;overflow-wrap:anywhere}

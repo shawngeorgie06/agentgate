@@ -9,9 +9,9 @@ from dataclasses import dataclass, field
 
 def issue_token(ttl_minutes: int, now: datetime.datetime | None = None) -> tuple[str, str]:
     if now is None:
-        now = datetime.datetime.now()
+        now = datetime.datetime.now(datetime.timezone.utc)
     token = secrets.token_urlsafe(32)
-    expiry = (now + datetime.timedelta(minutes=ttl_minutes)).isoformat(timespec="seconds")
+    expiry = (now + datetime.timedelta(minutes=ttl_minutes)).isoformat(timespec="seconds").replace("+00:00", "Z")
     return token, expiry
 
 

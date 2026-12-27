@@ -140,6 +140,8 @@ async def _run_locked(
         mcp = build_mcp(broker, auth=auth, gmail_tools=gmail_tools, github_tools=github_tools,
                         calendar_tools=calendar_tools, trusted_agent=stdio_agent)
         print(format_status_line(broker), file=sys.stderr)
+        for warning in broker.engine.warnings():
+            print(f'[AgentGate] warning: {warning}', file=sys.stderr)
         if http:
             print(f'[AgentGate] authenticated MCP endpoint: http://127.0.0.1:{port}/mcp', file=sys.stderr)
             app = mcp.http_app(

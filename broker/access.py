@@ -76,6 +76,17 @@ class AccessController:
                     (baseline is None or baseline_signature() == baseline))
         return active
 
+    def hard_denied(self, agent: str, resource: str) -> bool:
+        """True when the policy refuses this without asking, and no temporary grant overrides it."""
+        decision = self.broker.engine.evaluate(agent, resource)
+        return not decision.auto_approve and not decision.escalate and self._grant(agent, resource) is None
+
+    def will_ask(self, agent: str, resource: str) -> bool:
+        """True when current settings alone make an agent's request wait for the operator."""
+        grant = self._grant(agent, resource)
+        allowed = grant["permission"] == "allow" if grant else self.broker.engine.evaluate(agent, resource).auto_approve
+        return state.read_mode(self.broker.config.state_path) != "auto" or not allowed or resource in WRITE_RESOURCES
+
     async def authorize(self, agent: str, resource: str, details=None, identity_guard=None, *,
                         trusted_operator: bool = False, require_approval: bool = False) -> bool:
         mode = state.read_mode(self.broker.config.state_path)

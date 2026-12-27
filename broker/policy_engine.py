@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import datetime
+import difflib
 from dataclasses import dataclass
 
 import yaml
 
 _REQUIRED_FIELDS = ("name", "agent", "credential", "auto_approve")
+# "access" is a note for the reader, and "managed_by" marks rules saved by the app.
+_KNOWN_FIELDS = {*_REQUIRED_FIELDS, "escalate", "time_window", "access", "managed_by"}
 
 
 class PolicyError(Exception):
@@ -83,6 +86,24 @@ class PolicyEngine:
                     except (ValueError, AttributeError, TypeError):
                         errors.append(f"policy '{pol.get('name', i)}' time_window must use HH:MM")
         return errors
+
+    @staticmethod
+    def unknown_settings(policies: list[dict]) -> list[str]:
+        """Settings that have no effect. A misspelled time_window leaves its rule open all day."""
+        warnings = []
+        for index, pol in enumerate(policies):
+            window = pol.get("time_window")
+            ignored = [str(key) for key in pol if key not in _KNOWN_FIELDS]
+            if isinstance(window, dict):
+                ignored += [f"time_window.{key}" for key in window if key not in ("start", "end")]
+            for key in ignored:
+                meant = difflib.get_close_matches(key, _KNOWN_FIELDS, 1)
+                warnings.append(f"policy {ascii(pol.get('name', index))} has an unknown setting {ascii(key[:64])}, which is ignored"
+                                + (f"; did you mean '{meant[0]}'?" if meant else ""))
+        return warnings
+
+    def warnings(self) -> list[str]:
+        return self.unknown_settings(self._policies)
 
     def list_policies(self) -> list[dict]:
         return list(self._policies)

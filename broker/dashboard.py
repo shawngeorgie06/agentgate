@@ -124,6 +124,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                 details = json.loads(pending.details) if pending and pending.details else None
                 data = {**broker.status(), 'gmail_connected': TOKEN_NAME in broker.store.list_names(),
                         'demo': tools.gmail._factory is not None,
+                        'policy_warnings': broker.engine.warnings(),
                         'pending_count': len(waiting),
                         'waiting': [{'id': item.request_id, 'agent': item.agent, 'credential': item.credential,
                                      'expires_at': item.expires_at} for item in waiting],
@@ -180,32 +181,16 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                 links = broker.api_links.all()
                 names = [name for name in broker.store.list_names() if not name.startswith(INTERNAL_PREFIX)]
                 # A link outlives a deleted key, so that storing the key again does not release it.
-                data = {'keys': [{'name': name, 'stored': name in names,
-                                  'link': asdict(links[name]) if name in links else None}
+                data = {'withhold_all': broker.api_links.withhold_all,
+                        'keys': [{'name': name, 'stored': name in names,
+                                  'link': asdict(links[name]) if name in links else None,
+                                  'key_changed': broker.api_links.key_changed(name)}
                                  for name in sorted({*names, *links})]}
             elif request.method == 'GET' and action == 'permissions':
                 data = permissions.view(request.query_params.get('agent_id', ''),
                                         service=request.query_params.get('service', 'gmail'))
             elif request.method == 'GET' and action == 'activity':
-                def read_activity():
-                    path = Path(broker.config.logs_path)
-                    if not path.exists():
-                        return []
-                    # Limit disk work and return only the newest complete records.
-                    with path.open('rb') as stream:
-                        size = stream.seek(0, 2)
-                        stream.seek(max(0, size - 65536))
-                        lines = stream.read().splitlines()
-                    if size > 65536:
-                        lines = lines[1:]
-                    rows = []
-                    for line in lines[-50:]:
-                        try:
-                            rows.append(json.loads(line))
-                        except (ValueError, UnicodeError):
-                            pass
-                    return list(reversed(rows))
-                data = {'activity': await asyncio.to_thread(read_activity)}
+                data = {'activity': await asyncio.to_thread(broker.audit.recent, 50)}
             elif request.method == 'GET' and action in ('inbox', 'read', 'drafts'):
                 arguments = {}
                 if action == 'inbox':
@@ -311,6 +296,21 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                         raise ValueError()
                     broker.approvals.resolve(pending, payload['approved'])
                     data = {'approved': payload['approved']}
+                elif action == 'api-keys-withhold':
+                    withhold = payload.get('withhold')
+                    if type(withhold) is not bool:
+                        raise ValueError()
+                    change = 'withhold' if withhold else 'release'
+                    broker.invalidate_agent_requests()
+                    try:
+                        await _settled_to_thread(broker.api_links.set_withhold_all, withhold)
+                    except Exception:
+                        audit_applied('api-key:all', change, 'failed')
+                        raise
+                    finally:
+                        broker.invalidate_agent_requests()
+                    audit_applied('api-key:all', change, 'completed')
+                    data = {'withhold_all': withhold}
                 elif action in ('api-key-link', 'api-key-unlink'):
                     name = payload.get('name')
                     change = action.removeprefix('api-key-')

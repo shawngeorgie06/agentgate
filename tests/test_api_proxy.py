@@ -77,7 +77,7 @@ async def test_key_is_added_but_never_returned(tmp_path, web):
     assert sent.headers['Authorization'] == f'Bearer {KEY}' and sent.headers['X-Version'] == '7'
     assert result['ok'] and result['data']['status'] == 200 and 'Set-Cookie' not in str(result)
     log = Path(broker.config.logs_path).read_text()
-    for text in (json.dumps(result), log, json.dumps(tools.list_links())):
+    for text in (json.dumps(result), log, json.dumps(tools.list_links('agent'))):
         assert KEY not in text and base64.b64encode(KEY.encode()).decode() not in text
 
 
@@ -212,7 +212,7 @@ async def test_read_that_needs_approval_shows_the_address(tmp_path, web):
     broker, tools = make(tmp_path)
     state.write_mode(broker.config.state_path, 'manual')
     request, result = await approved(broker, ask(tools, query={'q': 'x'}))
-    assert json.loads(request.details)['url'] == BASE + '/items' and json.loads(request.details)['query'] == ['q=x']
+    assert json.loads(request.details)['url'] == BASE + '/items' and json.loads(request.details)['query'] == [{'q': 'x'}]
     assert result['ok']
     _, result = await approved(broker, ask(tools), answer=False)
     assert not result['ok'] and len(web.sent) == 1
@@ -250,7 +250,8 @@ async def test_app_manages_links_and_cancels_waiting_work(tmp_path, web):
         assert await waiting is False
         response = await client.get('/api/api-keys')
         assert response.json()['data']['keys'] == [{'name': 'my-key', 'stored': True,
-                                                    'link': {k: v for k, v in link.items() if k != 'name'}}]
+                                                    'link': {k: v for k, v in link.items() if k != 'name'},
+                                                    'key_changed': False}]
         assert KEY not in response.text and '__agentgate' not in response.text
         bad = await client.post('/api/api-key-link', json={**link, 'base_url': 'http://x'})
         assert bad.status_code == 400 and 'https' in bad.json()['reason']
@@ -305,3 +306,92 @@ def test_key_removal_stays_fast_on_hostile_text():
     started = time.monotonic()
     _KeyRemover('\\' * 20 + 'abcdefgh').text('\\' * 200_000)
     assert time.monotonic() - started < 20
+
+
+@pytest.mark.asyncio
+async def test_replaced_key_is_not_sent_until_the_link_is_saved_again(tmp_path, web):
+    broker, tools = make(tmp_path)
+    broker.store.store('my-key', 'another-account-key')
+    reopened = build_broker(broker.config, 'pw')
+    tools = ApiTools(reopened)
+    result = await ask(tools)
+    assert not result['ok'] and 'save the link again' in result['reason'] and not web.sent
+    assert (await reopened.request_credential('agent', 'my-key'))['value'] is None
+    reopened.api_links.save('my-key', {'base_url': BASE})
+    assert (await ask(tools))['ok'] and web.sent[0].headers['Authorization'] == 'Bearer another-account-key'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode,policy', [('manual', POLICY), ('auto', POLICY.replace('auto_approve: true', 'auto_approve: false'))])
+async def test_every_approved_change_needs_a_request_id(tmp_path, web, mode, policy):
+    broker, tools = make(tmp_path, policy, allow_writes=True, ask_writes=False)
+    broker.set_mode(mode)
+    refused = await ask(tools, method='POST', body={})
+    assert not refused['ok'] and 'request_id' in refused['reason'] and not broker.approvals.waiting()
+    _, result = await approved(broker, ask(tools, method='POST', body={}, request_id='request-1234567890'))
+    assert result['ok']
+    assert not (await ask(tools, method='POST', body={}, request_id='request-1234567890'))['ok'] and len(web.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_approval_shows_where_each_query_name_ends(tmp_path, web):
+    broker, tools = make(tmp_path)
+    broker.set_mode('manual')
+    request, _ = await approved(broker, ask(tools, query={'a=b': 'c', 'a': 'b=c'}))
+    assert json.loads(request.details)['query'] == [{'a=b': 'c'}, {'a': 'b=c'}]
+
+
+def test_agent_sees_only_links_it_may_use(tmp_path):
+    policy = ('policies:\n  - {name: refuse, agent: blocked, credential: my-key, auto_approve: false, escalate: false}\n'
+              '  - {name: allow, agent: "*", credential: "*", auto_approve: true}\n')
+    _, tools = make(tmp_path, policy)
+    assert tools.list_links('blocked') == [] and len(tools.list_links('agent')) == 1
+
+
+@pytest.mark.asyncio
+async def test_escaped_link_address_still_works(tmp_path, web):
+    broker, tools = make(tmp_path)
+    broker.api_links.save('my-key', {'base_url': 'https://api.example.com/v%31/%7euser'})
+    assert (await ask(tools))['ok'] and web.sent[0].url == 'https://api.example.com/v1/~user/items'
+
+
+@pytest.mark.asyncio
+async def test_large_redirect_is_not_read_into_memory(tmp_path, web):
+    broker, tools = make(tmp_path)
+    web.status, web.headers, web.body = 302, {'Location': 'https://elsewhere.example/'}, b'a' * 5_000_000
+    result = await ask(tools)
+    assert not result['ok'] and '1 MiB' in result['reason'] and len(web.sent) == 1
+
+
+@pytest.mark.parametrize('start', [b'HTTP/1.1 200 OK\r\nX-Slow: ', b'HTTP/1.1 200 OK\r\n\r\n'])
+def test_deadline_stops_a_reply_that_trickles_in(monkeypatch, start):
+    import socket
+    import threading
+    import time
+    from broker.integrations.api_proxy import _Adapter
+    server, stop = socket.create_server(('127.0.0.1', 0)), threading.Event()
+
+    def serve():
+        connection, _ = server.accept()
+        with connection:
+            connection.recv(4096)
+            try:
+                connection.sendall(start)
+                while not stop.wait(0.05):
+                    connection.sendall(b'a')
+            except OSError:
+                pass
+    threading.Thread(target=serve, daemon=True).start()
+    adapter, started = _Adapter(), time.monotonic()
+    request = requests.Request('GET', f'http://127.0.0.1:{server.getsockname()[1]}/').prepare()
+    try:
+        with adapter.deadline(0.5):
+            try:
+                adapter.send(request, stream=True, timeout=(5, 5), proxies={}).content
+            except requests.RequestException:
+                pass
+        assert adapter.expired and time.monotonic() - started < 4
+    finally:
+        stop.set()
+        adapter.close()
+        server.close()

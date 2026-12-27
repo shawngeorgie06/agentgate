@@ -607,7 +607,8 @@ def test_reply_draft_rejects_ambiguous_or_invalid_address(tmp_path, reply_to):
                                     b'Message-ID: <one@example.test>\r\nReply-To: a\xff@example.test',
                                     b'Message-ID: <one@example.test>\r\nReply-To: =?utf-8?Q?=FF?= <b@example.test>',
                                     b'Message-ID: <one@example.test>\r\nReply-To: =?nope?Q?a?= <b@example.test>',
-                                    b'Message-ID: <one@example.test>\r\nReply-To: =?utf-8?B?!!!!?= <b@example.test>'])
+                                    b'Message-ID: <one@example.test>\r\nReply-To: =?utf-8?B?!!!!?= <b@example.test>',
+                                    b'Message-ID: <one@example.test>\r\nReply-To: =?utf-8?B?Sm9zw6k?= <b@example.test>'])
 def test_reply_draft_refuses_headers_it_cannot_copy_exactly(tmp_path, header):
     _, service, gmail, _ = make_tools(tmp_path)
     service.raw = base64.urlsafe_b64encode(b'From: a@example.test\r\n' + header + b'\r\n\r\nHi').decode()

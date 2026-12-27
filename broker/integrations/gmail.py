@@ -10,7 +10,7 @@ import httplib2
 import requests
 from google_auth_httplib2 import AuthorizedHttp
 from email import policy
-from email.errors import CharsetError, InvalidBase64CharactersDefect, InvalidBase64LengthDefect, UndecodableBytesDefect
+from email.errors import CharsetError, InvalidBase64CharactersDefect, InvalidBase64LengthDefect, InvalidBase64PaddingDefect, UndecodableBytesDefect
 from email.message import EmailMessage
 from email.parser import BytesParser
 from typing import Callable
@@ -140,7 +140,8 @@ def _is_text(value: str) -> bool:
 def _unreadable_words(name: str, value: str) -> bool:
     """A header written in valid UTF-8 whose encoded words still cannot be decoded."""
     header = policy.default.header_factory(name, value.encode('utf-8', 'surrogateescape').decode('utf-8'))
-    return any(isinstance(defect, (CharsetError, InvalidBase64CharactersDefect, InvalidBase64LengthDefect, UndecodableBytesDefect))
+    return any(isinstance(defect, (CharsetError, InvalidBase64CharactersDefect, InvalidBase64LengthDefect,
+                                   InvalidBase64PaddingDefect, UndecodableBytesDefect))
                for defect in header.defects)
 
 

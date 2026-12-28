@@ -757,8 +757,9 @@ class IMessageService:
     async def disable(self):
         await self._stop_loop()
         await self._cancel_pairing()
-        if not self._unreadable and self._settings['enabled']:
-            self._save(self._settings_with(enabled=False))
+        if not self._unreadable and self._settings['enabled'] and self._save(self._settings_with(enabled=False)):
+            # Connection trouble no longer matters. A halt has already turned iMessage off, so its reason stays.
+            self._error = self._stalled = None
         return self.status()
 
     @_serialized
@@ -798,6 +799,12 @@ class IMessageService:
         if not self._unreadable:
             self._save(self._settings_with(enabled=False, halted=code))
         self._error = code
+        self._stall(code)
+
+    async def _settle(self):
+        """Clear a lasting problem once the connection has held, so a stream that keeps dropping stays reported."""
+        await asyncio.sleep(STABLE_AFTER.total_seconds())
+        self._stall(None)
 
     # --- command loop ----------------------------------------------------------
 
@@ -807,6 +814,7 @@ class IMessageService:
         while True:
             bridge = None
             connected_at = None
+            settle = None
             try:
                 bridge = self._bridge_factory(chat_id)
                 await bridge.start()
@@ -816,7 +824,9 @@ class IMessageService:
                 await bridge.subscribe(since_rowid=self._cursor)
                 self._error = None
                 self._connected = True
-                self._stall(None)
+                if self._stalled == ERR_ACCESS:
+                    self._stall(None)  # Connecting at all proves access is back.
+                settle = asyncio.create_task(self._settle())
                 connected_at = self._clock()
                 await self._serve(bridge, chat_id, agent_id, identity)
                 # The stream ended without being cancelled: treat it as a failure and restart.
@@ -832,6 +842,8 @@ class IMessageService:
                 self._error = ERR_LOOP
             finally:
                 self._connected = False
+                if settle is not None:
+                    settle.cancel()
                 if bridge is not None:
                     await bridge.close()
             failures = _next_failures(failures, connected_at, self._clock())

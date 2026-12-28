@@ -751,8 +751,25 @@ async def test_other_connection_failures_are_a_problem_only_when_they_last(tmp_p
     monkeypatch.setattr(svc, 'RETRY_BASE_SECONDS', 0.001)
     await service.enable()
     await wait_until(lambda: service.problem() == shown)
-    await service.disable()
-    assert service.problem() is None  # The owner turned it off, so there is nothing to warn about.
+    # The owner turned it off, so there is nothing to warn about.
+    status = await service.disable()
+    assert service.problem() is None and status['error'] is None and status['grant_path'] is None
+
+
+async def test_problem_clears_only_after_the_connection_holds(tmp_path, registry, monkeypatch, capsys):
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry)
+    await pair(service, world)
+    world.crash_messages = 8  # Connects each time, then drops.
+    monkeypatch.setattr(svc, 'STABLE_AFTER', dt.timedelta(seconds=0.4))
+    monkeypatch.setattr(svc, 'RETRY_BASE_SECONDS', 0.0001)
+    await service.enable()
+    await wait_until(lambda: world.crash_messages == 0 and service.status()['connected'])
+    assert service.problem() == svc.ERR_LOOP
+    await wait_until(lambda: service.problem() is None)
+    assert capsys.readouterr().err == ('[AgentGate] iMessage is not working: loop_failed.\n'
+                                       '[AgentGate] iMessage is connected again.\n')
+    await service.stop()
 
 
 async def test_restart_that_cannot_resume_says_why(tmp_path, registry):
@@ -770,7 +787,7 @@ async def test_restart_that_cannot_resume_says_why(tmp_path, registry):
     assert restarted.status()['error'] == restarted.problem() == svc.ERR_UNAVAILABLE
 
 
-async def test_a_halt_stays_a_problem_until_unpaired(tmp_path, registry):
+async def test_a_halt_stays_a_problem_until_unpaired(tmp_path, registry, capsys):
     world = FakeWorld()
     service = make_service(tmp_path, world, Clock(), registry=registry)
     await pair(service, world)
@@ -780,6 +797,8 @@ async def test_a_halt_stays_a_problem_until_unpaired(tmp_path, registry):
     world.database = 'db-2'
     await service.start()
     await wait_until(lambda: service.problem() == svc.ERR_STALE)
+    assert capsys.readouterr().err == '[AgentGate] iMessage is not working: messages_database_changed.\n'
+    assert (await service.disable())['error'] == service.problem() == svc.ERR_STALE
     await service.unpair()
     assert service.problem() is None
 

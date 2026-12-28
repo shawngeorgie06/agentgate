@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import inspect
 import json
 import os
@@ -660,16 +661,16 @@ async def test_oversized_response_line_is_dropped_and_bridge_recovers(tmp_path):
 async def test_child_exit_fails_start_with_bridge_closed(tmp_path):
     helper = make_helper(tmp_path, mode='exit_after_init')
     with pytest.raises(MessagesBridgeError) as error:
-        await bridge_for(helper).start()
+        await bridge_for(helper, tmp_path / 'chat.db').start()  # Never the real database, which macOS may block.
     assert error.value.code == 'bridge_closed'
 
 
-def block_open(monkeypatch, path):
+def block_open(monkeypatch, path, code=errno.EPERM):
     real = os.open
 
     def guarded(target, *args, **kwargs):
         if str(target) == str(path):
-            raise PermissionError(1, 'Operation not permitted')
+            raise OSError(code, os.strerror(code))
         return real(target, *args, **kwargs)
     monkeypatch.setattr(bridge_module.os, 'open', guarded)
 
@@ -687,6 +688,24 @@ async def test_failed_start_names_blocked_database_access(tmp_path, monkeypatch)
     with pytest.raises(MessagesBridgeError) as error:
         await bridge_for(make_helper(tmp_path, mode='chat_group'), db).start()
     assert error.value.code == 'chat_mismatch'
+
+
+async def test_ordinary_file_permissions_and_timeouts_are_not_blamed_on_macos(tmp_path, monkeypatch):
+    db = tmp_path / 'chat.db'
+    db.write_bytes(b'')
+    with monkeypatch.context() as patched:
+        block_open(patched, db, errno.EACCES)
+        with pytest.raises(MessagesBridgeError) as error:
+            await bridge_for(make_helper(tmp_path, mode='exit_after_init'), db).start()
+        assert error.value.code == 'bridge_closed'
+    block_open(monkeypatch, db)
+
+    async def slow(self, method, params, timeout=None):
+        raise MessagesBridgeError('timeout')
+    monkeypatch.setattr(MessagesBridge, '_request', slow)
+    with pytest.raises(MessagesBridgeError) as error:
+        await bridge_for(make_helper(tmp_path), db).start()
+    assert error.value.code == 'timeout'
 
 
 async def test_failed_start_with_readable_or_missing_database_keeps_its_reason(tmp_path):

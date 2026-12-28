@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import errno
 import itertools
 import json
 import os
@@ -311,7 +312,7 @@ class MessagesBridge:
         except MessagesBridgeError as error:
             await self.close()
             # The helper just exits when macOS blocks it. Its own words are never read, so look for the usual cause.
-            if error.code != 'chat_mismatch' and self._access_denied():
+            if error.code in ('bridge_closed', 'rpc_error') and self._access_denied():
                 raise MessagesBridgeError('access_denied') from None
             raise
         except BaseException:
@@ -322,13 +323,12 @@ class MessagesBridge:
         """True when this process may not open the Messages database. Opens and closes it; reads nothing.
 
         macOS judges the helper by the process that started it, so the broker is refused whenever the helper is.
+        It refuses with EPERM. Ordinary file permissions give EACCES, which Full Disk Access would not fix.
         """
         try:
             os.close(os.open(self.db_path, os.O_RDONLY | os.O_NONBLOCK))
-        except PermissionError:
-            return True
-        except OSError:
-            pass
+        except OSError as error:
+            return error.errno == errno.EPERM
         return False
 
     async def _verify_paired_chat(self):
@@ -371,10 +371,8 @@ class MessagesBridge:
         """
         try:
             info = os.stat(self.db_path)
-        except PermissionError:
-            raise MessagesBridgeError('access_denied')
-        except OSError:
-            raise MessagesBridgeError('database_unavailable')
+        except OSError as error:
+            raise MessagesBridgeError('access_denied' if error.errno == errno.EPERM else 'database_unavailable')
         if not stat.S_ISREG(info.st_mode):
             raise MessagesBridgeError('database_unavailable')
         # Only macOS, where Messages exists, reports a creation time here.

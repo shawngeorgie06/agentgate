@@ -1,6 +1,7 @@
 'use strict';
 
 const POLL_MS = 2000;
+const CONNECTION_POLL_MS = 5000;
 
 function element(tag, text, className) {
   const item = document.createElement(tag);
@@ -154,6 +155,29 @@ export async function renderIMessage(container, api) {
     }
     body.append(recentView(Array.isArray(status.recent) ? status.recent : []));
     if (status.error) setMessage(errorText(status.error), true);
+    if (status.paired && status.enabled) watchConnection(status);
+  }
+
+  // The connection changes on its own. Redraw only when it does, so an open confirmation is left alone.
+  function watchConnection(shown) {
+    const current = generation;
+    let checking = false;
+    pollTimer = setInterval(async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        const next = await api('imessage');
+        if (destroyed || current !== generation) return;
+        if (['connected', 'running', 'enabled', 'error'].some(key => next[key] !== shown[key])) {
+          if (message.classList.contains('error')) setMessage('');
+          render(next);
+        }
+      } catch {
+        // The app already shows when the broker cannot be reached.
+      } finally {
+        checking = false;
+      }
+    }, CONNECTION_POLL_MS);
   }
 
   function modelNotice(reason) {

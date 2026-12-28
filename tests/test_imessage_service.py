@@ -756,6 +756,15 @@ async def test_other_connection_failures_are_a_problem_only_when_they_last(tmp_p
     assert service.problem() is None and status['error'] is None and status['grant_path'] is None
 
 
+async def test_disabling_clears_blocked_access_and_its_fix(tmp_path, registry, monkeypatch):
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry)
+    await enabled_with_failing_start(service, world, monkeypatch, 'access_denied')
+    await wait_until(lambda: service.status()['grant_path'] is not None)
+    status = await service.disable()
+    assert status['error'] is None and status['grant_path'] is None and service.problem() is None
+
+
 async def test_problem_clears_only_after_the_connection_holds(tmp_path, registry, monkeypatch, capsys):
     world = FakeWorld()
     service = make_service(tmp_path, world, Clock(), registry=registry)

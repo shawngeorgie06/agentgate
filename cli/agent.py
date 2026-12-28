@@ -41,6 +41,17 @@ def positive_number(value: str) -> float:
     return number
 
 
+GITHUB_LISTS = (
+    ('pulls', 'github.pulls', 'list pull requests'),
+    ('pull-files', 'github.pull_files', "list a pull request's changed files and diffs"),
+    ('pull-reviews', 'github.pull_reviews', "list a pull request's reviews"),
+    ('pull-review-comments', 'github.pull_review_comments', 'list comments on lines of a pull request'),
+    ('comments', 'github.comments', 'list comments on an issue or pull request'),
+    ('workflow-runs', 'github.workflow_runs', 'list GitHub Actions runs for a commit'),
+)
+GITHUB_LIST_TOOLS = {name: tool for name, tool, _ in GITHUB_LISTS}
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description='AgentGate local agent commands; JSON results on stdout')
     parser.add_argument('--token-file', default='~/.config/agentgate/mcp-token')
@@ -63,7 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     draft.add_argument('--body-file', default='-', help='UTF-8 file, or - to read stdin (default)')
     send = commands.add_parser('send-draft', help='request a send; waits for approval in the broker terminal')
     send.add_argument('draft_id')
-    github = commands.add_parser('github', help='read GitHub repositories and issues, or request issue creation')
+    github = commands.add_parser('github', help='read GitHub repositories, issues and pull requests, or request an issue or comment')
     github_commands = github.add_subparsers(dest='github_command', required=True)
     github_commands.add_parser('account', help='show the connected GitHub account')
     repos = github_commands.add_parser('repos', help='list repositories visible to the connected account')
@@ -83,6 +94,28 @@ def build_parser() -> argparse.ArgumentParser:
     issues.add_argument('--state', choices=('open', 'closed', 'all'), default='open')
     issues.add_argument('--limit', type=int, default=30)
     issues.add_argument('--page', type=int, default=1)
+    for name, tool, text in GITHUB_LISTS:
+        listing = github_commands.add_parser(name, help=text)
+        listing.add_argument('owner')
+        listing.add_argument('repo')
+        if tool == 'github.pulls':
+            listing.add_argument('--state', choices=('open', 'closed', 'all'), default='open')
+        elif tool == 'github.workflow_runs':
+            listing.add_argument('commit', help='full commit SHA')
+        else:
+            listing.add_argument('number', type=int)
+        listing.add_argument('--limit', type=int, default=30)
+        listing.add_argument('--page', type=int, default=1)
+    pull = github_commands.add_parser('pull', help='read one pull request')
+    pull.add_argument('owner')
+    pull.add_argument('repo')
+    pull.add_argument('number', type=int)
+    comment = github_commands.add_parser('comment', help='request operator approval to comment on an issue or pull request')
+    comment.add_argument('owner')
+    comment.add_argument('repo')
+    comment.add_argument('number', type=int)
+    comment.add_argument('--body-file', default='-', help='UTF-8 file, or - to read stdin (default)')
+    comment.add_argument('--request-id', required=True, help='stable URL-safe ID reused for retries of this comment')
     create_issue = github_commands.add_parser('create-issue', help='request operator approval to create one issue')
     create_issue.add_argument('owner')
     create_issue.add_argument('repo')
@@ -160,13 +193,22 @@ async def execute(args: argparse.Namespace) -> dict:
         elif args.github_command == 'issues':
             tool = 'github.issues'
             values.update(owner=args.owner, repo=args.repo, state=args.state, limit=args.limit, page=args.page)
+        elif args.github_command == 'pull':
+            tool = 'github.pull'
+            values.update(owner=args.owner, repo=args.repo, number=args.number)
+        elif args.github_command in GITHUB_LIST_TOOLS:
+            tool = GITHUB_LIST_TOOLS[args.github_command]
+            values.update(owner=args.owner, repo=args.repo, limit=args.limit, page=args.page)
+            values.update({key: getattr(args, key) for key in ('state', 'commit', 'number') if hasattr(args, key)})
         else:
-            tool = 'github.create_issue'
+            commenting = args.github_command == 'comment'
+            tool = 'github.create_comment' if commenting else 'github.create_issue'
             try:
                 body = sys.stdin.read() if args.body_file == '-' else Path(args.body_file).expanduser().read_text(encoding='utf-8')
             except (OSError, UnicodeError):
-                raise AgentClientError('Cannot read the issue body. Supply an existing UTF-8 file with --body-file, or provide the body on stdin.') from None
-            values.update(owner=args.owner, repo=args.repo, title=args.title, body=body, request_id=args.request_id)
+                raise AgentClientError(f'Cannot read the {"comment" if commenting else "issue body"}. Supply an existing UTF-8 file with --body-file, or provide the body on stdin.') from None
+            values.update(owner=args.owner, repo=args.repo, body=body, request_id=args.request_id)
+            values.update(number=args.number) if commenting else values.update(title=args.title)
     elif args.command == 'api':
         if args.api_command == 'list':
             tool = 'api.list'
@@ -235,7 +277,7 @@ def run(argv: list[str]) -> int:
                 parser.error('--per-page must be between 1 and 100')
             if not 1 <= args.page <= 10000:
                 parser.error('--page must be between 1 and 10000')
-        if args.github_command == 'issues':
+        if args.github_command == 'issues' or args.github_command in GITHUB_LIST_TOOLS:
             if not 1 <= args.limit <= 100:
                 parser.error('--limit must be between 1 and 100')
             if not 1 <= args.page <= 10000:
@@ -265,8 +307,8 @@ def run(argv: list[str]) -> int:
         result = {'ok': False, 'reason': 'Client interrupted.'}
     if uncertain and args.command in ('draft', 'send-draft'):
         result['notice'] = 'Check Gmail and the broker terminal before another attempt. Do not automatically retry; the operation may have completed.'
-    if uncertain and args.command == 'github' and args.github_command == 'create-issue':
-        result['notice'] = 'Check GitHub and the broker terminal before retrying. Reuse the same request ID, which never creates a duplicate; the issue may have been created. Use a new ID only once you have confirmed that it was not.'
+    if uncertain and args.command == 'github' and args.github_command in ('create-issue', 'comment'):
+        result['notice'] = 'Check GitHub and the broker terminal before retrying. Reuse the same request ID, which never creates a duplicate; the issue or comment may have been created. Use a new ID only once you have confirmed that it was not.'
     if uncertain and args.command == 'api' and args.api_command == 'request' and args.method not in ('GET', 'HEAD'):
         result['notice'] = 'Check the service and the broker before retrying; the request may have been carried out. If you gave a request ID, reusing it never sends a duplicate.'
     if uncertain and args.command == 'calendar' and args.calendar_command == 'create-event':

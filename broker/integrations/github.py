@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 import threading
 from typing import Callable
 from urllib.parse import quote
@@ -19,6 +20,8 @@ ACCOUNT_NAME = INTERNAL_PREFIX + "github-account"
 API_BASE = "https://api.github.com"
 API_VERSION = "2022-11-28"
 _MAX_FILE_SIZE = 1024 * 1024
+_MAX_PATCH = 20_000  # characters of diff per file
+_COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 class GitHubError(Exception):
@@ -56,6 +59,25 @@ def validate_issue(*, owner: object, repo: object, title: object, body: object) 
     _segment(owner, "owner")
     _segment(repo, "repo")
     _issue_text(title, body)
+
+
+def _number(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 2**31 - 1:
+        raise GitHubError("number must be the positive number of an issue or pull request.")
+    return value
+
+
+def _comment_text(body: object) -> str:
+    if not isinstance(body, str) or not body.strip() or len(body) > 65536:
+        raise GitHubError("body must be non-empty text of at most 65536 characters.")
+    return body
+
+
+def validate_comment(*, owner: object, repo: object, number: object, body: object) -> str:
+    """Reject an impossible comment before review. Returns the address of the issue or pull request."""
+    path = f"{_segment(owner, 'owner')}/{_segment(repo, 'repo')}/issues/{_number(number)}"
+    _comment_text(body)
+    return "https://github.com/" + path
 
 
 def _account(data: object) -> dict:
@@ -99,7 +121,9 @@ class GitHub:
         if status < 200 or status >= 300:
             if status == 401:
                 raise GitHubError("GitHub authorization needs renewal. Reconnect GitHub.")
-            raise GitHubError(f"GitHub API request failed (HTTP {status}).")
+            hint = (" The token may be missing a permission, or GitHub's rate limit was reached."
+                    if status == 403 else "")
+            raise GitHubError(f"GitHub API request failed (HTTP {status}).{hint}")
         try:
             data = response.json()
         except (ValueError, TypeError):
@@ -245,7 +269,60 @@ class GitHub:
                 if not isinstance(data, dict) or not isinstance(data.get("number"), int):
                     raise GitHubError("GitHub returned an unexpected issue response.")
                 return {"number": data["number"], "html_url": data.get("html_url")}
+            if operation == "pulls":
+                state = arguments.get("state", "open")
+                if state not in {"open", "closed", "all"}:
+                    raise GitHubError("state must be open, closed, or all.")
+                return self._list(token, before_dispatch, arguments, "pulls", self._pull, {"state": state})
+            if operation == "pull":
+                owner, repo = self._owner_repo(arguments)
+                number = _number(arguments.get("number"))
+                if before_dispatch is not None:
+                    before_dispatch()
+                return self._pull(self._send("GET", f"/repos/{owner}/{repo}/pulls/{number}", token=token))
+            if operation == "pull_files":
+                return self._list(token, before_dispatch, arguments,
+                                  f"pulls/{_number(arguments.get('number'))}/files", self._file)
+            if operation == "pull_reviews":
+                return self._list(token, before_dispatch, arguments,
+                                  f"pulls/{_number(arguments.get('number'))}/reviews", self._comment)
+            if operation == "pull_review_comments":
+                return self._list(token, before_dispatch, arguments,
+                                  f"pulls/{_number(arguments.get('number'))}/comments", self._comment)
+            if operation == "comments":
+                return self._list(token, before_dispatch, arguments,
+                                  f"issues/{_number(arguments.get('number'))}/comments", self._comment)
+            if operation == "workflow_runs":
+                commit = arguments.get("commit")
+                if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
+                    raise GitHubError("commit must be a full commit SHA, such as head.sha from github.pull.")
+                return self._list(token, before_dispatch, arguments, "actions/runs", self._run,
+                                  {"head_sha": commit}, key="workflow_runs")
+            if operation == "create_comment":
+                owner, repo = self._owner_repo(arguments)
+                number, body = _number(arguments.get("number")), _comment_text(arguments.get("body"))
+                if before_dispatch is not None:
+                    before_dispatch()
+                data = self._send("POST", f"/repos/{owner}/{repo}/issues/{number}/comments", token=token,
+                                  json_body={"body": body})
+                if not isinstance(data, dict) or not isinstance(data.get("id"), int):
+                    raise GitHubError("GitHub returned an unexpected comment response.")
+                return {"id": data["id"], "html_url": data.get("html_url")}
             raise GitHubError("Unsupported GitHub operation.")
+
+    def _list(self, token, before_dispatch, arguments, path, shape, params=None, *, key=None) -> list:
+        """One bounded page of a repository collection."""
+        owner, repo = self._owner_repo(arguments)
+        params = {**(params or {}), "per_page": _page(arguments.get("limit", 30), "limit", maximum=100),
+                  "page": _page(arguments.get("page", 1), "page")}
+        if before_dispatch is not None:
+            before_dispatch()
+        data = self._send("GET", f"/repos/{owner}/{repo}/{path}", token=token, params=params)
+        if key is not None:
+            data = data.get(key) if isinstance(data, dict) else None
+        if not isinstance(data, list):
+            raise GitHubError("GitHub returned an unexpected list response.")
+        return [shape(item) for item in data]
 
     @staticmethod
     def _owner_repo(arguments) -> tuple[str, str]:
@@ -267,3 +344,45 @@ class GitHub:
         if isinstance(result.get("labels"), list):
             result["labels"] = [label.get("name") for label in result["labels"] if isinstance(label, dict) and isinstance(label.get("name"), str)]
         return result
+
+    @staticmethod
+    def _picked(item: object, keys: tuple[str, ...]) -> dict:
+        """The named fields only, with people reduced to login and ID."""
+        if not isinstance(item, dict):
+            raise GitHubError("GitHub returned an unexpected response.")
+        result = {key: item[key] for key in keys if key in item}
+        if isinstance(result.get("user"), dict):
+            result["user"] = {key: result["user"][key] for key in ("login", "id") if key in result["user"]}
+        return result
+
+    @classmethod
+    def _pull(cls, item: object) -> dict:
+        result = cls._picked(item, ("number", "title", "state", "draft", "merged", "mergeable", "mergeable_state",
+                                    "html_url", "user", "body", "created_at", "updated_at", "merged_at",
+                                    "commits", "changed_files", "additions", "deletions"))
+        for side in ("head", "base"):
+            branch = item.get(side)
+            if isinstance(branch, dict):
+                result[side] = {key: branch[key] for key in ("label", "ref", "sha") if key in branch}
+        return result
+
+    @classmethod
+    def _file(cls, item: object) -> dict:
+        result = cls._picked(item, ("filename", "previous_filename", "status", "additions", "deletions", "patch"))
+        patch = result.get("patch")
+        if isinstance(patch, str) and len(patch) > _MAX_PATCH:
+            result.update(patch=patch[:_MAX_PATCH], patch_truncated=True)
+        elif patch is None:
+            # GitHub leaves out binary files and very large diffs.
+            result["patch_available"] = False
+        return result
+
+    @classmethod
+    def _comment(cls, item: object) -> dict:
+        return cls._picked(item, ("id", "user", "state", "body", "html_url", "path", "line", "in_reply_to_id",
+                                  "commit_id", "created_at", "updated_at", "submitted_at"))
+
+    @classmethod
+    def _run(cls, item: object) -> dict:
+        return cls._picked(item, ("id", "name", "event", "status", "conclusion", "run_attempt", "html_url",
+                                  "head_sha", "created_at", "updated_at"))

@@ -148,21 +148,25 @@ function renderApproval(pending, waiting = []) {
   const isPolicyChange = typeof pending.credential === 'string' && pending.credential.startsWith('policy.add:');
   const card = node('article', undefined, 'card');
   const isEvent = pending.credential === 'calendar:write' && typeof pending.preview?.event?.summary === 'string';
+  const comment = pending.credential === 'github:write' && typeof pending.preview?.comment?.body === 'string' ? pending.preview.comment : null;
   const isApi = !isPolicyChange && typeof pending.preview?.method === 'string' && typeof pending.preview?.url === 'string';
-  const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? 'New event: ' + pending.preview.event.summary : (isApi ? `${pending.preview.method} ${pending.preview.url}` : 'Access request')));
+  const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? 'New event: ' + pending.preview.event.summary : comment ? `Comment on ${comment.owner}/${comment.repo} #${comment.number}` : (isApi ? `${pending.preview.method} ${pending.preview.url}` : 'Access request')));
   const head = node('div', undefined, 'card-head'); head.append(node('h2', title), node('span', 'Needs your approval', 'pill')); card.append(head);
   detail(card, 'Requested by', pending.agent); detail(card, 'Access', pending.credential);
   if (pending.expires_at) detail(card, 'Expires if unanswered', formatDate(pending.expires_at));
   if (isSend && pending.preview) {
     if (pending.preview.from?.length) detail(card, 'From', pending.preview.from);
     preview(card, pending.preview, true);
+  } else if (comment) {
+    detail(card, 'Posts as', comment.account || 'Unknown account'); detail(card, 'Where', comment.url);
+    detail(card, 'Comment', ''); card.append(node('pre', comment.body, 'request-details'));
   } else if (pending.preview !== undefined && pending.preview !== null) {
     detail(card, isPolicyChange ? 'Policy proposal' : 'Request details', '');
     card.append(node('pre', JSON.stringify(pending.preview, null, 2), 'request-details'));
   }
   const actions = node('div', undefined, 'actions');
   for (const approved of [true, false]) {
-    const label = approved ? (isSend ? 'Approve send' : (isPolicyChange ? 'Approve policy change' : (isEvent ? 'Approve event' : (isApi ? 'Approve request' : 'Approve access')))) : 'Reject';
+    const label = approved ? (isSend ? 'Approve send' : (isPolicyChange ? 'Approve policy change' : (isEvent ? 'Approve event' : comment ? 'Approve comment' : (isApi ? 'Approve request' : 'Approve access')))) : 'Reject';
     const button = node('button', label, approved ? 'primary' : 'danger');
     const id = pending.id;
     button.addEventListener('click', async () => {
@@ -191,8 +195,8 @@ async function loadActivity() {
 const SERVICE_TEXT = {
   gmail: {label: 'Gmail', read: 'Search and read emails', write: 'Send email', ask: 'Ask before every send', writeResource: 'gmail:send',
     rows: [['Read emails','gmail:read'],['Create and inspect drafts','gmail:draft'],['Send email','gmail:send']]},
-  github: {label: 'GitHub', read: 'Read repositories, files, and issues', write: 'Create GitHub issues', ask: 'Ask before every issue creation', writeResource: 'github:write',
-    rows: [['Read repositories and issues','github:read'],['Create issues','github:write']]},
+  github: {label: 'GitHub', read: 'Read repositories, files, issues, and pull requests', write: 'Create GitHub issues and comments', ask: 'Ask before every issue or comment', writeResource: 'github:write',
+    rows: [['Read repositories, issues and pull requests','github:read'],['Create issues and comments','github:write']]},
   calendar: {label: 'Google Calendar', read: 'Read calendars, events, and free/busy', write: 'Create calendar events', ask: 'Ask before every event creation', writeResource: 'calendar:write',
     rows: [['Read calendars and events','calendar:read'],['Create events','calendar:write']]},
 };

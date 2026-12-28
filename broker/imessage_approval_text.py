@@ -200,6 +200,20 @@ def _github_names_plain(details) -> bool:
                for key in ('owner', 'repo'))
 
 
+def _comment_text(details):
+    """(head, body) for a GitHub comment, or None when the text cannot show all of it."""
+    comment = details['comment']
+    if (set(details) != {'comment'} or not isinstance(comment, dict)
+            or set(comment) != {'account', 'owner', 'repo', 'number', 'url', 'body'} or not _github_names_plain(comment)
+            or not isinstance(comment['account'], str) or not _PLAIN_GITHUB_NAME.fullmatch(comment['account'])
+            or type(comment['number']) is not int or not isinstance(comment['body'], str)):
+        return None
+    body = _body_lines(comment['body'])
+    if not body:
+        return None
+    return [f'Comment as: {comment["account"]}', f'On: {comment["owner"]}/{comment["repo"]} #{comment["number"]}'], body
+
+
 def _dashboard_text(agent) -> str:
     return f'AgentGate approval needed from {agent}: open the AgentGate dashboard to review it.'
 
@@ -225,6 +239,11 @@ def announcement(pending, agent: str) -> tuple[str, bool]:
         if recipients is None or subject is None or body is None:
             return _dashboard_text(agent), False
         head = recipients + ([f'Subject: {_quoted(subject)}'] if subject else [])
+    elif pending.credential == GITHUB_WRITE and 'comment' in details:
+        shown = _comment_text(details)
+        if shown is None:
+            return _dashboard_text(agent), False
+        head, body = shown
     elif pending.credential == GITHUB_WRITE and _github_names_plain(details):
         title = _field(details, 'title')
         body = _body_lines(details['body']) if isinstance(details.get('body'), str) else None

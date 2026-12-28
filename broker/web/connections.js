@@ -99,7 +99,7 @@ export async function renderConnections(container, api) {
       }
     } else {
       const form = element('form', undefined, 'connection-form');
-      const warning = element('p', 'Connecting a new token can replace the GitHub account used by every agent on this broker. Use a fine-grained token with repository Contents: read and Issues: read/write access.');
+      const warning = element('p', 'Connecting a new token can replace the GitHub account used by every agent on this broker. Use a fine-grained token with repository Contents: read, Pull requests: read, Actions: read and Issues: read/write access.');
       warning.className = 'hint';
       const docs = element('a', 'GitHub fine-grained token instructions');
       docs.href = 'https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token';

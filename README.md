@@ -9,10 +9,10 @@ It runs on your own machine. On macOS it can run in the background as a login se
 - **Encrypted credential store:** Argon2id key derivation and AES-256-GCM encryption, with a per-credential salt and nonce. Gmail, GitHub and Google Calendar tokens never leave the broker.
 - **Agent identities:** each agent gets its own bearer credential, which can expire, be replaced or be revoked without a restart. A caller can't claim a different identity by passing another agent name.
 - **Policies and permissions:** YAML policies with time windows and auto-approval rules for API keys. Per-agent allow, ask or deny rules for Gmail, GitHub and Google Calendar, plus temporary grants of 1–1440 minutes.
-- **Approvals:** sending email, creating GitHub issues, creating calendar events and adding policies always need your approval. Everything else follows the current mode (AUTO or MANUAL) and the matching policy.
+- **Approvals:** sending email, creating GitHub issues and comments, creating calendar events and adding policies always need your approval. Everything else follows the current mode (AUTO or MANUAL) and the matching policy.
 - **API keys without exposure:** link a key to one API address and AgentGate makes the calls. Agents never see the key.
 - **Gmail:** search, read and create drafts. Sending a draft needs approval.
-- **GitHub:** list repositories and issues and read files. Creating an issue needs approval.
+- **GitHub:** list repositories and issues, read files, and read pull requests with their diffs, reviews, comments and Actions runs. Creating an issue or a comment needs approval.
 - **Google Calendar:** list calendars and events and check free/busy times. Creating an event needs approval, and no invitations are sent.
 - **Operator app:** a local browser UI at `http://127.0.0.1:8765/app` for agents, connections, permissions, temporary access, inbox and drafts, approvals and recent activity.
 - **iMessage assistant:** ask about your email and GitHub, draft email replies, and approve requests by texting yourself. It uses Apple's on-device model.
@@ -95,7 +95,7 @@ On first launch, the `--token-file` credential is enrolled as the `agentgate-loc
 ### Connect services
 
 - **Gmail:** run `python -m cli.commands gmail-connect` or use **Connections** in the app. See [docs/gmail.md](docs/gmail.md).
-- **GitHub:** create a fine-grained personal access token limited to the repositories agents should see. Give it Metadata and Contents read access, Issues read access to list issues, and Issues write access only if you want issue creation (which needs approval). Enter the token in the app's **Connections** form. It is encrypted and never returned to agents.
+- **GitHub:** create a fine-grained personal access token limited to the repositories agents should see. Give it Metadata and Contents read access, Issues read access to list issues and comments, Pull requests read access to read pull requests, and Actions read access to see workflow runs. Add Issues write access only if you want issues and comments created (which needs approval); it covers comments on pull requests too. Enter the token in the app's **Connections** form. It is encrypted and never returned to agents.
 - **Google Calendar:** enable the Google Calendar API in the same Google Cloud project as your OAuth client, then use **Connections** in the app. Calendar has its own sign-in. See [docs/calendar.md](docs/calendar.md).
 
 Disconnecting only removes the local credential. To revoke access at Google or GitHub, do that on their side too.
@@ -115,7 +115,13 @@ Disconnecting only removes the local credential. To revoke access at Google or G
 | `gmail.send_draft` | Send an existing draft; always needs approval |
 | `github.account`, `github.repos`, `github.repo` | Connected account and repositories |
 | `github.read_file`, `github.issues` | Read a UTF-8 file of up to 1 MiB; list issues |
+| `github.pulls`, `github.pull` | List pull requests; read one, with its branches, size and whether it can merge |
+| `github.pull_files` | List changed files with diffs, cut at 20,000 characters per file |
+| `github.pull_reviews`, `github.pull_review_comments` | List reviews; list comments on lines |
+| `github.comments` | List the conversation comments on an issue or pull request |
+| `github.workflow_runs` | List GitHub Actions runs for one commit; checks from other services are not included |
 | `github.create_issue` | Create one issue; always needs approval of the exact repository, title and body |
+| `github.create_comment` | Comment on one issue or pull request; always needs approval of the exact place and text |
 | `calendar.calendars`, `calendar.events`, `calendar.freebusy` | Calendars, events in a time range, busy intervals |
 | `calendar.create_event` | Create one event with no attendees; always needs approval of the exact event |
 
@@ -132,7 +138,7 @@ Agents that don't speak MCP can use `cli.agent` against the running broker:
 .venv/bin/python -m cli.agent --token-file /private/path/agent.token github read-file OWNER REPO README.md
 ```
 
-The commands are `status`, `search`, `read`, `draft`, `send-draft`, `github {account,repos,repo,read-file,issues,create-issue}`, `api {list,request}` and `calendar {calendars,events,freebusy,create-event}`. Issue and event creation need a stable `--request-id`. Reuse that same ID when you check on an uncertain request: an encrypted ledger blocks a second dispatch, even across restarts. AgentGate never retries a send, an issue creation or an event creation automatically.
+The commands are `status`, `search`, `read`, `draft`, `send-draft`, `github {account,repos,repo,read-file,issues,create-issue,pulls,pull,pull-files,pull-reviews,pull-review-comments,comments,workflow-runs,comment}`, `api {list,request}` and `calendar {calendars,events,freebusy,create-event}`. Creating an issue, comment or event needs a stable `--request-id`. Reuse that same ID when you check on an uncertain request: an encrypted ledger blocks a second dispatch, even across restarts. AgentGate never retries a send or the creation of an issue, comment or event automatically.
 
 ## iMessage assistant
 
@@ -144,7 +150,7 @@ After pairing in the app, text yourself in Messages:
 /agent list open issues in OWNER/REPO
 ```
 
-The assistant plans one read-only action per request. It can check unread email, search or read an email, list repositories or issues, read a file, or save a new Gmail reply draft. Then it answers with Apple's on-device model. It can't send email, create issues, edit existing drafts or delete anything. It can also announce pending approvals and accept your reply by text. Sending a threaded reply draft still needs approval in the app.
+The assistant plans one read-only action per request. It can check unread email, search or read an email, list repositories or issues, read a file, or save a new Gmail reply draft. Then it answers with Apple's on-device model. It can't send email, create issues or comments, read pull requests, edit existing drafts or delete anything. It can also announce pending approvals and accept your reply by text. Sending a threaded reply draft still needs approval in the app.
 
 It needs a Mac with Apple Intelligence, Full Disk Access and Automation permission for Messages, and two helpers (`bin/imsg` and `bin/agentgate-model`). See [docs/imessage.md](docs/imessage.md) for setup, rate limits and privacy.
 
@@ -178,7 +184,7 @@ Gmail, GitHub and Google Calendar access for each agent is set in the app's **Pe
 - **AUTO:** policies with `auto_approve: true` are granted immediately. Everything else escalates.
 - **MANUAL:** every API-key request escalates, and so do Gmail, GitHub and Google Calendar reads and drafts.
 
-Sends, issue creation, event creation and policy changes always ask, whatever the mode. A policy an agent proposes can never override a rule that denies. Switch modes in the app, or by entering `s` in terminal mode. The mode is saved to `state/mode.json` and read fresh on every request. If that file is damaged, AgentGate behaves as MANUAL. Changing the mode cancels waiting agent requests.
+Sends, new issues, comments and events, and policy changes always ask, whatever the mode. A policy an agent proposes can never override a rule that denies. Switch modes in the app, or by entering `s` in terminal mode. The mode is saved to `state/mode.json` and read fresh on every request. If that file is damaged, AgentGate behaves as MANUAL. Changing the mode cancels waiting agent requests.
 
 `ESCALATION_TIMEOUT_SECONDS` limits how long a request waits for you. When it runs out, the request is denied and audited as `expired`. The default of `0` waits forever, which suits interactive use. Headless setups should set a positive value so pending requests don't pile up in memory. An agent can have at most 20 requests waiting at once; more are denied.
 
@@ -190,7 +196,7 @@ Sends, issue creation, event creation and policy changes always ask, whatever th
 {"timestamp": "2026-06-24T14:32:05Z", "agent": "claude-code", "credential_requested": "anthropic-api-key", "policy_matched": "claude-code-anthropic", "decision": "approved", "mode": "auto", "token_expiry": "2026-06-24T15:32:05Z"}
 ```
 
-`decision` is one of `approved`, `denied`, `escalated`, `expired`, `completed` or `failed`. The last two record the outcome of an operation that was carried out, such as a Gmail send, an issue creation, an event creation, a policy change, a mode change or a service being connected or disconnected. For entries that aren't API-key requests, `credential_requested` holds the resource instead, such as `github:write` or `imessage:gmail_search`. Credential values and issued tokens are never written.
+`decision` is one of `approved`, `denied`, `escalated`, `expired`, `completed` or `failed`. The last two record the outcome of an operation that was carried out, such as a Gmail send, an issue, comment or event creation, a policy change, a mode change or a service being connected or disconnected. For entries that aren't API-key requests, `credential_requested` holds the resource instead, such as `github:write` or `imessage:gmail_search`. Credential values and issued tokens are never written.
 
 Times are in UTC. Entries written by older versions have no `Z` and are in the computer's local time.
 

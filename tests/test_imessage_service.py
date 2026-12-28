@@ -4,6 +4,7 @@ import json
 import os
 import re
 import stat
+import sys
 import threading
 
 import pytest
@@ -211,7 +212,7 @@ async def test_status_without_helpers_reports_unavailable_and_nothing_else(tmp_p
         'available': False, 'enabled': False, 'paired': False, 'running': False, 'agent': None,
         'model': {'available': True, 'reason': 'Available on this Mac.'},
         'pairing': None, 'recent': [], 'style': {'messages': 0, 'learning': True, 'needed': svc.MIN_MESSAGES}, 'error': None,
-        'approvals': False,
+        'approvals': False, 'connected': False, 'grant_path': None,
     }
 
 
@@ -705,6 +706,82 @@ async def test_loop_crash_sets_safe_error_and_backs_off(tmp_path, registry, monk
     assert status['running'] is True
     assert world.opened.count(SELF_CHAT) == 1
     await service.stop()
+
+
+async def enabled_with_failing_start(service, world, monkeypatch, code):
+    await pair(service, world)
+    failing = {'code': code}
+
+    async def start(bridge):
+        if failing['code']:
+            raise MessagesBridgeError(failing['code'])
+    monkeypatch.setattr(FakeBridge, 'start', start)
+    await service.enable()
+    return failing
+
+
+async def test_blocked_messages_access_is_named_at_once_and_clears_on_recovery(tmp_path, registry, monkeypatch, capsys):
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry)
+    failing = await enabled_with_failing_start(service, world, monkeypatch, 'access_denied')
+    await wait_until(lambda: service.problem() == svc.ERR_ACCESS)
+    status = service.status()
+    assert status['error'] == svc.ERR_ACCESS and status['enabled'] is True and status['connected'] is False
+    assert status['grant_path'] == os.path.realpath(sys.executable)
+    await asyncio.sleep(0.1)  # Several retries, one log line.
+    assert capsys.readouterr().err == '[AgentGate] iMessage is not working: access_denied.\n'
+    failing['code'] = None
+    await wait_until(lambda: service.status()['connected'])
+    status = service.status()
+    assert service.problem() is None and status['error'] is None and status['grant_path'] is None
+    assert capsys.readouterr().err == '[AgentGate] iMessage is connected again.\n'
+    await service.stop()
+    assert service.status()['connected'] is False
+
+
+@pytest.mark.parametrize('code, shown', [('startup_failed', 'startup_failed'), ('chat_mismatch', 'chat_mismatch'),
+                                         ('bridge_closed', svc.ERR_LOOP), ('rpc_error', svc.ERR_LOOP)])
+async def test_other_connection_failures_are_a_problem_only_when_they_last(tmp_path, registry, monkeypatch, code, shown):
+    monkeypatch.setattr(svc, 'RETRY_BASE_SECONDS', 30)
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry)
+    await enabled_with_failing_start(service, world, monkeypatch, code)
+    await wait_until(lambda: service.status()['error'] == shown)
+    assert service.problem() is None
+    monkeypatch.setattr(svc, 'RETRY_BASE_SECONDS', 0.001)
+    await service.enable()
+    await wait_until(lambda: service.problem() == shown)
+    await service.disable()
+    assert service.problem() is None  # The owner turned it off, so there is nothing to warn about.
+
+
+async def test_restart_that_cannot_resume_says_why(tmp_path, registry):
+    world, clock = FakeWorld(), Clock()
+    service = make_service(tmp_path, world, clock, registry=registry)
+    await pair(service, world)
+    await service.enable()
+    await service.stop()
+    restarted = make_service(tmp_path, world, clock, registry=registry, model=FakeModel(available=False))
+    await restarted.start()
+    assert restarted.status()['error'] == restarted.problem() == svc.ERR_MODEL
+    (tmp_path / 'bin' / 'imsg').unlink()
+    restarted = make_service(tmp_path, world, clock, registry=registry, helpers=False)
+    await restarted.start()
+    assert restarted.status()['error'] == restarted.problem() == svc.ERR_UNAVAILABLE
+
+
+async def test_a_halt_stays_a_problem_until_unpaired(tmp_path, registry):
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry)
+    await pair(service, world)
+    world.database = 'db-1'
+    await service.enable()
+    await service.stop()
+    world.database = 'db-2'
+    await service.start()
+    await wait_until(lambda: service.problem() == svc.ERR_STALE)
+    await service.unpair()
+    assert service.problem() is None
 
 
 def live_tasks(name):

@@ -59,6 +59,7 @@ ERRORS = {
     'protocol_error': 'The iMessage helper returned an unexpected response.',
     'bridge_closed': 'The iMessage helper stopped.',
     'database_unavailable': 'The Messages database is not available.',
+    'access_denied': 'macOS did not allow AgentGate to read the Messages database.',
     'overflow': 'Incoming iMessage events overflowed and could not be recovered. Stop and recover before continuing.',
 }
 
@@ -307,9 +308,28 @@ class MessagesBridge:
             if not isinstance(result, dict):
                 raise MessagesBridgeError('protocol_error')
             await self._verify_paired_chat()
+        except MessagesBridgeError as error:
+            await self.close()
+            # The helper just exits when macOS blocks it. Its own words are never read, so look for the usual cause.
+            if error.code != 'chat_mismatch' and self._access_denied():
+                raise MessagesBridgeError('access_denied') from None
+            raise
         except BaseException:
             await self.close()
             raise
+
+    def _access_denied(self):
+        """True when this process may not open the Messages database. Opens and closes it; reads nothing.
+
+        macOS judges the helper by the process that started it, so the broker is refused whenever the helper is.
+        """
+        try:
+            os.close(os.open(self.db_path, os.O_RDONLY | os.O_NONBLOCK))
+        except PermissionError:
+            return True
+        except OSError:
+            pass
+        return False
 
     async def _verify_paired_chat(self):
         chat = _normalize_chat(await self._request('chats.get', {'chat_id': self._paired_chat_id}),
@@ -351,6 +371,8 @@ class MessagesBridge:
         """
         try:
             info = os.stat(self.db_path)
+        except PermissionError:
+            raise MessagesBridgeError('access_denied')
         except OSError:
             raise MessagesBridgeError('database_unavailable')
         if not stat.S_ISREG(info.st_mode):

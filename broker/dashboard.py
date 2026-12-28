@@ -52,7 +52,8 @@ def _imessage_unavailable():
             'agent': None,
             'model': {'available': False, 'reason': 'iMessage is not available on this broker.'},
             'pairing': None, 'recent': [],
-            'style': {'messages': 0, 'learning': True, 'needed': MIN_MESSAGES}, 'error': None}
+            'style': {'messages': 0, 'learning': True, 'needed': MIN_MESSAGES}, 'error': None,
+            'connected': False, 'grant_path': None}
 
 
 async def _settled_to_thread(function, *args):
@@ -119,12 +120,14 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
         try:
             if request.method == 'GET' and action == 'status':
                 waiting = broker.approvals.waiting()
+                imessage = getattr(broker, 'imessage_service', None)
                 # The app may be reviewing a later request; otherwise show the oldest.
                 pending = broker.approvals.find(request.query_params.get('approval')) or next(iter(waiting), None)
                 details = json.loads(pending.details) if pending and pending.details else None
                 data = {**broker.status(), 'gmail_connected': TOKEN_NAME in broker.store.list_names(),
                         'demo': tools.gmail._factory is not None,
                         'policy_warnings': broker.engine.warnings(),
+                        'imessage_problem': imessage.problem() if imessage is not None else None,
                         'pending_count': len(waiting),
                         'waiting': [{'id': item.request_id, 'agent': item.agent, 'credential': item.credential,
                                      'expires_at': item.expires_at} for item in waiting],

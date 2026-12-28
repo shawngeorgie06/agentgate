@@ -1,6 +1,6 @@
 import {renderConnections} from './connections.js';
 import {renderGrants} from './grants.js';
-import {renderIMessage} from './imessage.js';
+import {errorText, renderIMessage} from './imessage.js';
 import {renderApiKeys} from './apikeys.js';
 import {node, detail, preview} from './message.js';
 const $ = id => document.getElementById(id);
@@ -277,6 +277,10 @@ async function pollStatus() {
       ? ['Check your policy file. These settings do nothing, so a rule may allow more than you meant:', ...status.policy_warnings].join('\n') : '';
     if (warnings.textContent !== warningText) warnings.textContent = warningText;
     warnings.hidden = !warningText;
+    const problem = $('imessage-problem'), problemText = status.imessage_problem
+      ? `iMessage is not working, so texts to AgentGate get no answer. ${errorText(status.imessage_problem)} Open iMessage for details.` : '';
+    if (problem.textContent !== problemText) problem.textContent = problemText;
+    problem.hidden = !problemText;
     currentMode = status.mode; $('mode-button').disabled = false;
     $('mode-label').textContent = status.mode === 'auto' ? 'Trusted policies' : 'Ask every time';
     $('mode-caption').textContent = 'Click to change access mode'; notifications.update(status.waiting); renderApproval(status.pending, status.waiting);

@@ -664,6 +664,40 @@ async def test_child_exit_fails_start_with_bridge_closed(tmp_path):
     assert error.value.code == 'bridge_closed'
 
 
+def block_open(monkeypatch, path):
+    real = os.open
+
+    def guarded(target, *args, **kwargs):
+        if str(target) == str(path):
+            raise PermissionError(1, 'Operation not permitted')
+        return real(target, *args, **kwargs)
+    monkeypatch.setattr(bridge_module.os, 'open', guarded)
+
+
+async def test_failed_start_names_blocked_database_access(tmp_path, monkeypatch):
+    db = tmp_path / 'chat.db'
+    db.write_bytes(b'')
+    block_open(monkeypatch, db)
+    with pytest.raises(MessagesBridgeError) as error:
+        await bridge_for(make_helper(tmp_path, mode='exit_after_init'), db).start()
+    assert error.value.code == 'access_denied'
+    # A helper that works is left alone, and so is a failure that reading the database already explained.
+    async with bridge_for(make_helper(tmp_path), db):
+        pass
+    with pytest.raises(MessagesBridgeError) as error:
+        await bridge_for(make_helper(tmp_path, mode='chat_group'), db).start()
+    assert error.value.code == 'chat_mismatch'
+
+
+async def test_failed_start_with_readable_or_missing_database_keeps_its_reason(tmp_path):
+    db = tmp_path / 'chat.db'
+    for _ in range(2):
+        with pytest.raises(MessagesBridgeError) as error:
+            await bridge_for(make_helper(tmp_path, mode='exit_after_init'), db).start()
+        assert error.value.code == 'bridge_closed'
+        db.write_bytes(b'')
+
+
 async def test_not_running_before_start(tmp_path):
     bridge = bridge_for(make_helper(tmp_path))
     with pytest.raises(MessagesBridgeError) as error:

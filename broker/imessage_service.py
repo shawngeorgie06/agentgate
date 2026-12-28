@@ -15,6 +15,7 @@ import os
 import re
 import secrets
 import stat
+import sys
 import tempfile
 import unicodedata
 from collections import deque
@@ -69,6 +70,11 @@ ERR_REVOKED = 'agent_revoked'
 ERR_STALE = 'messages_database_changed'
 ERR_LEDGER = 'ledger_unavailable'
 ERR_STYLE_RESET = 'style_not_reset'
+ERR_ACCESS = 'access_denied'
+# Bridge failures that say what to fix. Any other failure is reported as ERR_LOOP.
+CONNECT_CODES = frozenset({ERR_ACCESS, 'unsafe_helper', 'startup_failed', 'chat_mismatch', 'database_unavailable',
+                           'timeout'})
+PROBLEM_AFTER = 3  # failed connections in a row before the whole app shows it
 RESTART_CODES = frozenset({'send_uncertain', 'send_blocked'})
 HALT_CODES = frozenset({ERR_STALE, ERR_REVOKED})
 
@@ -119,7 +125,10 @@ class UnavailableIMessageService:
                 'agent': None,
                 'model': {'available': False, 'reason': 'iMessage is not available on this broker.'},
                 'pairing': None, 'recent': [], 'style': {'messages': 0, 'learning': True, 'needed': MIN_MESSAGES},
-                'error': self._error}
+                'error': self._error, 'connected': False, 'grant_path': None}
+
+    def problem(self):
+        return self._error
 
     async def snapshot(self):
         return self.status()
@@ -418,6 +427,8 @@ class IMessageService:
         if self._settings['halted'] and self._settings['paired'] and not self._settings['enabled']:
             self._error = self._settings['halted']
         self._loop_task = None
+        self._connected = False
+        self._stalled = None
         self._pairing = None
         self._pairing_task = None
         self._lock = asyncio.Lock()
@@ -446,7 +457,25 @@ class IMessageService:
             'style': {'messages': self._style.count(), 'learning': self._style.count() < MIN_MESSAGES,
                       'needed': MIN_MESSAGES},
             'error': self._error,
+            'connected': self._connected,
+            # Full Disk Access belongs to this exact Python, so a Python update can drop it.
+            'grant_path': os.path.realpath(sys.executable) if self._error == ERR_ACCESS else None,
         }
+
+    def problem(self):
+        """Why iMessage is on but not working, or stopped by itself. None when it works or the owner turned it off."""
+        if self._unreadable:
+            return ERR_UNREADABLE
+        if self._settings['enabled']:
+            return self._stalled
+        return self._settings['halted'] if self._paired() is not None else None
+
+    def _stall(self, code):
+        """Record a lasting problem, with one private log line each time the reason changes. Codes only, no content."""
+        if code == self._stalled:
+            return
+        self._stalled = code
+        print(f'[AgentGate] iMessage {"is not working: " + code if code else "is connected again"}.', file=sys.stderr)
 
     def _paired(self):
         return None if self._unreadable else self._settings['paired']
@@ -580,8 +609,8 @@ class IMessageService:
         bridge = self._bridge_factory(None)
         try:
             chat_id, identity = await self._await_pairing(bridge, code, agent_id, expires)
-        except MessagesBridgeError:
-            self._finish_pairing(ERR_UNAVAILABLE)
+        except MessagesBridgeError as error:
+            self._finish_pairing(ERR_ACCESS if error.code == ERR_ACCESS else ERR_UNAVAILABLE)
             return
         finally:
             await bridge.close()
@@ -710,8 +739,8 @@ class IMessageService:
                 return self.status()
             # Only messages after this moment are answered; anything sent while disabled is skipped.
             self._ledger.baseline(str(paired['chat_id']), identity, self._clock())
-        except MessagesBridgeError:
-            self._error = ERR_UNAVAILABLE
+        except MessagesBridgeError as error:
+            self._error = ERR_ACCESS if error.code == ERR_ACCESS else ERR_UNAVAILABLE
             return self.status()
         except MessageLedgerError:
             self._error = ERR_UNAVAILABLE
@@ -719,6 +748,7 @@ class IMessageService:
         if not self._save(self._settings_with(enabled=True, halted=None)):
             return self.status()
         self._error = None
+        self._stalled = None
         await self._stop_loop()
         self._start_loop(paired)
         return self.status()
@@ -738,6 +768,10 @@ class IMessageService:
             return
         await self._refresh_model()
         if not self._can_run():
+            if not self._unreadable and self._settings['enabled'] and self._paired() is not None:
+                # It was on before, so say why it did not come back.
+                self._error = ERR_UNAVAILABLE if not self._helpers_ready() else ERR_MODEL
+                self._stall(self._error)
             return
         self._start_loop(self._paired())
 
@@ -781,6 +815,8 @@ class IMessageService:
                     raise _Halt(ERR_STALE)
                 await bridge.subscribe(since_rowid=self._cursor)
                 self._error = None
+                self._connected = True
+                self._stall(None)
                 connected_at = self._clock()
                 await self._serve(bridge, chat_id, agent_id, identity)
                 # The stream ended without being cancelled: treat it as a failure and restart.
@@ -790,12 +826,18 @@ class IMessageService:
                 return
             except _Restart:
                 self._error = ERR_LOOP
+            except MessagesBridgeError as error:
+                self._error = error.code if error.code in CONNECT_CODES else ERR_LOOP
             except Exception:
                 self._error = ERR_LOOP
             finally:
+                self._connected = False
                 if bridge is not None:
                     await bridge.close()
             failures = _next_failures(failures, connected_at, self._clock())
+            # A single drop usually recovers in seconds. Blocked access does not recover by itself.
+            if self._error == ERR_ACCESS or failures >= PROBLEM_AFTER:
+                self._stall(self._error)
             delay = min(RETRY_BASE_SECONDS * 2 ** min(failures - 1, 8), RETRY_CAP_SECONDS)
             await asyncio.sleep(delay)
 

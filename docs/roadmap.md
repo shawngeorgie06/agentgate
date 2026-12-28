@@ -7,9 +7,8 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 
 | Item | Why | Size |
 |---|---|---|
-| Check Google Calendar against a live account | PR #25 was tested with fakes only. Sign-in, listing, free/busy, event creation and the "result uncertain" path have not run against Google | S |
+| Finish checking Google Calendar against a live account | Sign-in, listing and event creation have worked on a real account. Free/busy and the "result uncertain" path have only run against fakes | S |
 | Run the macOS checks on a real Mac | The Keychain, Apple Intelligence, Messages and LaunchAgent paths need hardware that CI may not provide | S |
-| Browser tests for the operator app | Approval, mode and permission screens have API tests, but nothing in the suite clicks the page | M |
 
 ## Next: make daily use safer and easier
 

@@ -173,7 +173,8 @@ function renderApproval(pending, waiting = []) {
       actions.querySelectorAll('button').forEach(b => b.disabled = true);
       try { await post('approval', {id, approved}); notice(approved ? 'Approved. Check activity for the result.' : 'Request rejected.'); }
       catch (e) { notice(e.message, true); }
-      pendingId = selectedApproval = null; await pollStatus();
+      // Not null, which means "nothing waiting" is already drawn: the answered card must be replaced.
+      pendingId = undefined; selectedApproval = null; await pollStatus();
     }); actions.append(button);
   }
   if (replaced) {

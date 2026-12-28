@@ -246,6 +246,7 @@ The container runs the STDIO broker with `policies`, `state`, `logs` and `data` 
 
 ```bash
 uv pip install --python .venv/bin/python -r requirements-dev.txt
+.venv/bin/python -m playwright install chromium  # optional: without it, the browser tests are skipped
 python -m pytest
 ```
 

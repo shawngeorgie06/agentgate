@@ -125,6 +125,9 @@ for line in sys.stdin:
         subscriptions += 1
         subscription = 7 if subscriptions == 1 else 8
         reply(request_id, {'subscription': subscription, 'buffer_limit': 64})
+        if MODE == 'flood':
+            for _ in range(400):
+                emit('x' * 4000)
         if MODE == 'burst':
             for rowid in range(201, 206):
                 notify(message(rowid))
@@ -715,6 +718,13 @@ async def test_failed_start_with_readable_or_missing_database_keeps_its_reason(t
             await bridge_for(make_helper(tmp_path, mode='exit_after_init'), db).start()
         assert error.value.code == 'bridge_closed'
         db.write_bytes(b'')
+
+
+async def test_close_finishes_while_the_helper_is_still_writing(tmp_path):
+    bridge = bridge_for(make_helper(tmp_path, mode='flood'))
+    await bridge.start()
+    await bridge.subscribe()
+    await asyncio.wait_for(bridge.close(), 10)
 
 
 async def test_not_running_before_start(tmp_path):

@@ -757,9 +757,13 @@ class IMessageService:
     async def disable(self):
         await self._stop_loop()
         await self._cancel_pairing()
-        if not self._unreadable and self._settings['enabled'] and self._save(self._settings_with(enabled=False)):
-            # Connection trouble no longer matters. A halt has already turned iMessage off, so its reason stays.
-            self._error = self._stalled = None
+        if not self._unreadable and self._settings['enabled']:
+            if self._save(self._settings_with(enabled=False)):
+                # Connection trouble no longer matters. A halt has already turned iMessage off, so its reason stays.
+                self._error = self._stalled = None
+            else:
+                # It has stopped, but is still saved as on and would start again with the broker.
+                self._stall(self._error)
         return self.status()
 
     @_serialized

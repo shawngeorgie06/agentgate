@@ -70,6 +70,7 @@ export async function renderIMessage(container, api) {
   let generation = 0;
   let pollTimer = null;
   let tickTimer = null;
+  let running = 0; // user actions waiting for an answer
 
   const post = (action, data = {}) => api(action, {
     method: 'POST', body: JSON.stringify(data),
@@ -102,6 +103,7 @@ export async function renderIMessage(container, api) {
   // Runs one user action with its controls disabled, then reports the outcome.
   async function run(controls, work, success) {
     controls.forEach(control => { control.disabled = true; });
+    running += 1;
     setMessage('');
     try {
       await work();
@@ -110,6 +112,7 @@ export async function renderIMessage(container, api) {
     } catch (error) {
       setMessage(error.message, true);
     } finally {
+      running -= 1;
       controls.forEach(control => { control.disabled = false; });
     }
   }
@@ -158,19 +161,23 @@ export async function renderIMessage(container, api) {
     if (status.paired && status.enabled) watchConnection(status);
   }
 
-  // The connection changes on its own. Redraw only when it does, so an open confirmation is left alone.
+  // The connection changes on its own. Redraw only when it does, and never under an action or open confirmation:
+  // the next check catches up.
   function watchConnection(shown) {
     const current = generation;
     let checking = false;
+    const inUse = () => running > 0 || body.querySelector('.imessage-confirm:not([hidden])') !== null;
     pollTimer = setInterval(async () => {
-      if (checking) return;
+      if (checking || inUse()) return;
       checking = true;
       try {
         const next = await api('imessage');
-        if (destroyed || current !== generation) return;
+        if (destroyed || current !== generation || inUse()) return;
         if (['connected', 'running', 'enabled', 'error'].some(key => next[key] !== shown[key])) {
           if (message.classList.contains('error')) setMessage('');
+          const focused = body.contains(document.activeElement) ? document.activeElement.textContent : null;
           render(next);
+          if (focused !== null) [...body.querySelectorAll('button')].find(item => item.textContent === focused && !item.hidden)?.focus();
         }
       } catch {
         // The app already shows when the broker cannot be reached.

@@ -348,6 +348,11 @@ class MessagesBridge:
                 proc.stdin.close()
             except OSError:
                 pass
+        # Keep reading what the helper still writes: a full pipe can keep it, and proc.wait(), from ever finishing.
+        if self._reader is not None:
+            self._reader.cancel()
+            await asyncio.gather(self._reader, return_exceptions=True)
+        self._reader = asyncio.create_task(self._discard(proc.stdout))
         try:
             await asyncio.wait_for(proc.wait(), self._shutdown_timeout)
         except asyncio.TimeoutError:
@@ -363,6 +368,14 @@ class MessagesBridge:
         self._reader = None
         self._subscription = None
         self._chat_guid = None
+
+    @staticmethod
+    async def _discard(stream):
+        try:
+            while await stream.read(READ_CHUNK):
+                pass
+        except OSError:
+            pass
 
     def database_identity(self):
         """Stable file identity (inode:creation time) of the Messages database. Contents are never read.

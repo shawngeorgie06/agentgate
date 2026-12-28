@@ -51,10 +51,11 @@ def _one_line(text: str) -> bool:
 
 def _body_lines(text: str):
     """Body lines as written, or None when any line hides characters or layout."""
-    lines = text.replace('\r\n', '\n').rstrip('\n').split('\n')
+    text = text.replace('\r\n', '\n')
+    lines = text.rstrip('\n').split('\n')
     if text and lines == ['']:
         return None
-    if any(not _one_line(line) for line in lines) or '\n\n\n' in '\n'.join(lines):
+    if any(not _one_line(line) for line in lines) or '\n\n\n' in text:
         return None
     return lines if text else []
 

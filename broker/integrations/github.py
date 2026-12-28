@@ -379,8 +379,9 @@ class GitHub:
 
     @classmethod
     def _comment(cls, item: object) -> dict:
-        return cls._picked(item, ("id", "user", "state", "body", "html_url", "path", "line", "in_reply_to_id",
-                                  "commit_id", "created_at", "updated_at", "submitted_at"))
+        return cls._picked(item, ("id", "user", "state", "body", "html_url", "path", "line", "side",
+                                  "start_line", "start_side", "original_line", "original_start_line",
+                                  "in_reply_to_id", "commit_id", "created_at", "updated_at", "submitted_at"))
 
     @classmethod
     def _run(cls, item: object) -> dict:

@@ -67,6 +67,13 @@ def test_bad_arguments_never_reach_github(operation, arguments):
     assert not session.calls
 
 
+def test_line_comments_keep_their_side_and_range():
+    place = {"path": "a.py", "line": None, "side": "LEFT", "start_line": None, "start_side": "LEFT",
+             "original_line": 12, "original_start_line": 10}
+    github, _, _ = provider([Response(data=[{"id": 1, **place, "diff_hunk": "x"}])])
+    assert github.call("pull_review_comments", **REPO, number=7) == [{"id": 1, **place}]
+
+
 def test_large_and_missing_diffs_are_marked():
     github, _, _ = provider([Response(data=[
         {"filename": "big", "patch": "x" * 20_001}, {"filename": "small", "patch": "x" * 20_000}, {"filename": "image.png"},
@@ -198,8 +205,9 @@ def announced(details):
     return announcement(types.SimpleNamespace(credential="github:write", details=json.dumps(details), approval_code="a1b2c3"), "helper")
 
 
-def test_text_approval_shows_the_whole_comment():
-    text, approvable = announced({"comment": REVIEW})
+@pytest.mark.parametrize("ending", ["", "\n"])
+def test_text_approval_shows_the_whole_comment(ending):
+    text, approvable = announced({"comment": {**REVIEW, "body": REVIEW["body"] + ending}})
     assert approvable is True
     for part in ("Comment as: octocat", "On: octocat/demo #7", "First", "Second"):
         assert part in text
@@ -211,6 +219,7 @@ def test_text_approval_shows_the_whole_comment():
     {"comment": {**REVIEW, "owner": "octo cat"}},
     {"comment": {**REVIEW, "body": "x" * 60_000}},
     {"comment": {**REVIEW, "body": "hidden \u202e text"}},
+    {"comment": {**REVIEW, "body": "Looks good." + "\n" * 60_000}},
     {"comment": {**REVIEW, "extra": "unseen"}},
     {"comment": REVIEW, "title": "unseen"},
     {"comment": "text"},

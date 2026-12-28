@@ -2,7 +2,7 @@ import {renderConnections} from './connections.js';
 import {renderGrants} from './grants.js';
 import {errorText, renderIMessage} from './imessage.js';
 import {renderApiKeys} from './apikeys.js';
-import {node, detail, preview} from './message.js';
+import {node, detail, preview, shown} from './message.js';
 const $ = id => document.getElementById(id);
 const supplied = new URLSearchParams(location.hash.slice(1)).get('key');
 if (supplied) { sessionStorage.setItem('agentgate-operator', supplied); history.replaceState(null, '', '/app'); }
@@ -151,18 +151,18 @@ function renderApproval(pending, waiting = []) {
   const comment = pending.credential === 'github:write' && typeof pending.preview?.comment?.body === 'string' ? pending.preview.comment : null;
   const isApi = !isPolicyChange && typeof pending.preview?.method === 'string' && typeof pending.preview?.url === 'string';
   const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? 'New event: ' + pending.preview.event.summary : comment ? `Comment on ${comment.owner}/${comment.repo} #${comment.number}` : (isApi ? `${pending.preview.method} ${pending.preview.url}` : 'Access request')));
-  const head = node('div', undefined, 'card-head'); head.append(node('h2', title), node('span', 'Needs your approval', 'pill')); card.append(head);
+  const head = node('div', undefined, 'card-head'); head.append(node('h2', shown(title)), node('span', 'Needs your approval', 'pill')); card.append(head);
   detail(card, 'Requested by', pending.agent); detail(card, 'Access', pending.credential);
   if (pending.expires_at) detail(card, 'Expires if unanswered', formatDate(pending.expires_at));
   if (isSend && pending.preview) {
-    if (pending.preview.from?.length) detail(card, 'From', pending.preview.from);
+    if (pending.preview.from?.length) detail(card, 'From', shown(pending.preview.from));
     preview(card, pending.preview, true);
   } else if (comment) {
     detail(card, 'Posts as', comment.account || 'Unknown account'); detail(card, 'Where', comment.url);
-    detail(card, 'Comment', ''); card.append(node('pre', comment.body, 'request-details'));
+    detail(card, 'Comment', ''); card.append(node('pre', shown(comment.body), 'request-details'));
   } else if (pending.preview !== undefined && pending.preview !== null) {
     detail(card, isPolicyChange ? 'Policy proposal' : 'Request details', '');
-    card.append(node('pre', JSON.stringify(pending.preview, null, 2), 'request-details'));
+    card.append(node('pre', shown(JSON.stringify(pending.preview, null, 2)), 'request-details'));
   }
   const actions = node('div', undefined, 'actions');
   for (const approved of [true, false]) {

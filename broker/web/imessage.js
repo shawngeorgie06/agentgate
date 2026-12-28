@@ -70,6 +70,7 @@ export async function renderIMessage(container, api) {
   let generation = 0;
   let pollTimer = null;
   let tickTimer = null;
+  let watching = false; // the last good state had a connection to follow
   let running = 0; // user actions waiting for an answer
 
   const post = (action, data = {}) => api(action, {
@@ -87,7 +88,9 @@ export async function renderIMessage(container, api) {
   body.append(element('div', 'Loading iMessage status…', 'empty'));
   container.append(heading, intro, message, body);
 
-  function setMessage(text = '', failed = false) {
+  let aboutStatus = false; // the message describes the status, not the outcome of an action
+  function setMessage(text = '', failed = false, status = false) {
+    aboutStatus = status;
     message.textContent = text;
     message.classList.toggle('error', failed);
     message.hidden = !text;
@@ -127,11 +130,13 @@ export async function renderIMessage(container, api) {
       render(status);
     } catch (error) {
       if (destroyed || current !== generation) return;
-      // Stop background polling on failure; the Refresh button restarts it.
+      // Countdowns and pairing checks stop here; the Refresh button restarts them.
       stopTimers();
-      setMessage(error.message, true);
+      setMessage(error.message, true, true);
       // Keep the last good state visible; only replace the loading placeholder.
       if (!rendered) body.replaceChildren(element('div', 'iMessage status could not be loaded. Refresh to try again.', 'empty'));
+      // The next successful check differs from nothing, so it redraws and clears this error.
+      if (watching) watchConnection({});
     } finally {
       if (!destroyed && current === generation) refreshButton.disabled = false;
     }
@@ -157,8 +162,9 @@ export async function renderIMessage(container, api) {
       body.append(card);
     }
     body.append(recentView(Array.isArray(status.recent) ? status.recent : []));
-    if (status.error) setMessage(errorText(status.error), true);
-    if (status.paired && status.enabled) watchConnection(status);
+    if (status.error) setMessage(errorText(status.error), true, true);
+    watching = Boolean(status.paired && status.enabled);
+    if (watching) watchConnection(status);
   }
 
   // The connection changes on its own. Redraw only when it does, and never under an action or open confirmation:
@@ -174,7 +180,7 @@ export async function renderIMessage(container, api) {
         const next = await api('imessage');
         if (destroyed || current !== generation || inUse()) return;
         if (['connected', 'running', 'enabled', 'error'].some(key => next[key] !== shown[key])) {
-          if (message.classList.contains('error')) setMessage('');
+          if (aboutStatus) setMessage('');
           const focused = body.contains(document.activeElement) ? document.activeElement.textContent : null;
           render(next);
           if (focused !== null) [...body.querySelectorAll('button')].find(item => item.textContent === focused && !item.hidden)?.focus();

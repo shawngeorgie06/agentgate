@@ -1,6 +1,6 @@
 # iMessage assistant
 
-AgentGate can answer questions over iMessage and ask you to approve agent requests by text. You talk to it in a Messages conversation with yourself. The assistant can check and read Gmail and GitHub, and create reply drafts in Gmail when explicitly requested. It cannot send email from an assistant command, create issues, edit existing drafts, or delete data. Sending email and creating GitHub issues still require approval in AgentGate. Eligible requests can be approved by text; sending a threaded reply draft requires dashboard approval.
+AgentGate can answer questions over iMessage and ask you to approve agent requests by text. You talk to it in a Messages conversation with yourself. The assistant can check and read Gmail and GitHub, and create reply drafts in Gmail when explicitly requested. It cannot send email from an assistant command, create issues or comments, read pull requests, edit existing drafts, or delete data. Sending email and creating GitHub issues or comments still require approval in AgentGate. Eligible requests can be approved by text; sending a threaded reply draft requires dashboard approval.
 
 ## Requirements
 
@@ -136,8 +136,9 @@ A code is offered only when the text shows everything the request would send. Ag
   - subjects written as encoded words (`=?...?=`)
   - a charset other than UTF-8 or US-ASCII
   - a base64 or quoted-printable body that does not decode exactly one way
-  - invisible, control, or right-to-left characters, and long bodies
+  - invisible, control, or right-to-left characters, two or more blank lines together (also at the end), and long bodies
 - **GitHub issue creation** gets a code only when the owner and repository are plain names and the title and body can be shown as written.
+- **A GitHub comment** gets a code only when the text can show all of it: the account that posts, the repository, the number and the whole comment as written.
 - **Everything else** gets `AgentGate approval needed from AGENT: open the AgentGate dashboard to review it.` with no code.
 - **Long requests** get `AgentGate approval needed from AGENT: too long to review by text — open the AgentGate dashboard.` with no code. The limit is 300 characters of header lines or 200 characters of body.
 

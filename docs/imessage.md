@@ -147,6 +147,7 @@ Approvals wait for your answer. With the background service, they wait 300 secon
 
 ## Troubleshooting
 
+- **"macOS is not letting AgentGate read Messages."** Full Disk Access is missing for the Python that runs AgentGate. See [After a Python update](#after-a-python-update).
 - **Pairing does nothing.** The text must be exactly `/agent pair AG-XXXXXX` as shown in the app. Check that the code has not expired, and that you sent it in your own self-chat.
 - **Approval replies are ignored.** Check that **Approve from iMessage** is on and iMessage is enabled. Put the code in plain text: `approve 3fa9c1`, with no quotes. Quoted text is not read as an approval, and a message without `/agent` that is not a valid reply gets no response.
 - **"No pending approval matches that code."** The request timed out, was already approved or denied (in the dashboard or by an earlier reply), or you unpaired or re-paired after the text arrived. Check the dashboard's Approvals view.
@@ -155,6 +156,18 @@ Approvals wait for your answer. With the background service, they wait 300 secon
 - **"The on-device model is unavailable."** Turn on Apple Intelligence in System Settings, then refresh.
 - **"The Messages database looked different."** Pair again. Changes to the Messages database disable iMessage until you pair.
 - **"The paired agent was revoked."** Pair an active agent to continue.
+
+If iMessage is on but stops working, every screen of the app shows a warning with the reason, and the iMessage view shows how to fix blocked access. AgentGate keeps retrying a lost connection, up to 5 minutes apart. It does not retry when the on-device model or a helper was unavailable at startup, or when iMessage turned itself off. Fix the cause, then restart AgentGate, or use **Enable iMessage** (after **Disable iMessage** if it is still on). AgentGate writes one line to its error output when the reason changes; the background service keeps that in `broker.stderr.log`. Agents' requests still wait in the dashboard.
+
+### After a Python update
+
+macOS gives Full Disk Access to one exact Python file, not to AgentGate. A Homebrew Python update installs a new file, so the permission can be lost without a prompt.
+
+1. In **System Settings → Privacy & Security → Full Disk Access**, click **+**, press Command-Shift-G and paste the path shown in the iMessage view. To find it yourself, run this in the project folder: `.venv/bin/python -c 'import os, sys; print(os.path.realpath(sys.executable))'`.
+2. Restart AgentGate. In **AgentGate.app**, choose **Disable automatic startup…**, then **Enable automatic startup**. If you started it in Terminal, stop it there and start it again.
+3. Remove entries for old Python versions that nothing else uses.
+
+The permission covers everything that runs with that Python. To choose when this happens, hold the version with `brew pin python@3.15` (use your version). A held Python gets no security fixes, so run `brew unpin` and update it regularly.
 
 ## Controls
 
@@ -170,7 +183,7 @@ These are the iMessage view controls:
 
 - Only messages in your paired self-chat are processed. The bridge subscribes to that chat only, and other messages are dropped before the command loop sees them. During pairing, AgentGate reads metadata for up to 25 chats the helper lists, and reads up to 10 messages only from one-to-one self-chats.
 - Replies and approval texts are ordinary messages in your self-chat. They stay in Messages history, and if Messages in iCloud is on, they sync to your other Apple devices. Replies can quote email senders, subjects, and bodies, and approval texts show email details. To remove them, delete the conversation in Messages.
-- The iMessage code does not write log lines. The ledger stores keyed HMAC digests of message identifiers, plus timestamps and outcomes, not text. The audit log records the agent, a label such as `imessage:gmail_search`, and the decision. Approvals by text are audited as agent `operator` with policy `imessage-approval`.
+- The iMessage code logs only a fixed reason code when iMessage stops working or recovers, never message content. The ledger stores keyed HMAC digests of message identifiers, plus timestamps and outcomes, not text. The audit log records the agent, a label such as `imessage:gmail_search`, and the decision. Approvals by text are audited as agent `operator` with policy `imessage-approval`.
 - The texting style keeps counts such as message length and capitalization, never message text.
 - Conversation memory is kept only in memory. Disabling or stopping iMessage clears it.
 - The settings file, `imessage.json` in your configuration directory, is owner-only.

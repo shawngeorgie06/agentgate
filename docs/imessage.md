@@ -164,7 +164,7 @@ If iMessage is on but stops working, every screen of the app shows a warning wit
 macOS gives Full Disk Access to one exact Python file, not to AgentGate. A Homebrew Python update installs a new file, so the permission can be lost without a prompt.
 
 1. In **System Settings → Privacy & Security → Full Disk Access**, click **+**, press Command-Shift-G and paste the path shown in the iMessage view. To find it yourself, run this in the project folder: `.venv/bin/python -c 'import os, sys; print(os.path.realpath(sys.executable))'`.
-2. In **AgentGate.app**, choose **Disable automatic startup…**, then **Enable automatic startup**.
+2. Restart AgentGate. In **AgentGate.app**, choose **Disable automatic startup…**, then **Enable automatic startup**. If you started it in Terminal, stop it there and start it again.
 3. Remove entries for old Python versions that nothing else uses.
 
 The permission covers everything that runs with that Python. To choose when this happens, hold the version with `brew pin python@3.15` (use your version). A held Python gets no security fixes, so run `brew unpin` and update it regularly.

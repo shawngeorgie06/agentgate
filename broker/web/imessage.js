@@ -215,7 +215,7 @@ export async function renderIMessage(container, api) {
     for (const step of [
       'Open System Settings, Privacy & Security, Full Disk Access.',
       'Click +, press Command-Shift-G, paste the path below and click Open. If it is already listed, switch it off and on.',
-      'In AgentGate.app, choose Disable automatic startup…, then Enable automatic startup.',
+      'Restart AgentGate: in AgentGate.app, choose Disable automatic startup…, then Enable automatic startup. If you started it in Terminal, stop it there and start it again.',
     ]) steps.append(element('li', step));
     card.append(steps);
     if (path) card.append(element('pre', path, 'command-example'));

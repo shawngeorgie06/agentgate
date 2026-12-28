@@ -475,7 +475,10 @@ class IMessageService:
         if code == self._stalled:
             return
         self._stalled = code
-        print(f'[AgentGate] iMessage {"is not working: " + code if code else "is connected again"}.', file=sys.stderr)
+        try:
+            print(f'[AgentGate] iMessage {"is not working: " + code if code else "is connected again"}.', file=sys.stderr)
+        except (OSError, ValueError):
+            pass  # A full disk or closed output must not stop the retries.
 
     def _paired(self):
         return None if self._unreadable else self._settings['paired']

@@ -1,5 +1,6 @@
 import asyncio
 import datetime as dt
+import errno
 import json
 import os
 import re
@@ -754,6 +755,26 @@ async def test_other_connection_failures_are_a_problem_only_when_they_last(tmp_p
     # The owner turned it off, so there is nothing to warn about.
     status = await service.disable()
     assert service.problem() is None and status['error'] is None and status['grant_path'] is None
+
+
+async def test_retries_continue_when_the_reason_cannot_be_logged(tmp_path, registry, monkeypatch):
+    class FullDisk:
+        def write(self, text):
+            raise OSError(errno.ENOSPC, 'No space left on device')
+
+        def flush(self):
+            pass
+
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry)
+    monkeypatch.setattr(svc, 'RETRY_BASE_SECONDS', 0.01)
+    monkeypatch.setattr(sys, 'stderr', FullDisk())
+    failing = await enabled_with_failing_start(service, world, monkeypatch, svc.ERR_ACCESS)
+    await wait_until(lambda: service.problem() == svc.ERR_ACCESS)
+    failing['code'] = None
+    await wait_until(lambda: service.status()['connected'])
+    assert service.problem() is None
+    await service.stop()
 
 
 async def test_disabling_clears_blocked_access_and_its_fix(tmp_path, registry, monkeypatch):

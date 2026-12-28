@@ -31,11 +31,13 @@ class GitHubTools(ConnectorTools):
             validate_issue(**issue)
         except GitHubError as exc:
             return {"ok": False, "reason": str(exc)}
+        # Older records left out the agent. They still count, so an uncertain issue is never created twice.
+        if self.attempt_key(request_id) in self._attempts:
+            return {"ok": False, "reason": self.already_attempted("issue")}
         return await self.write_once(
-            agent, "github:write", "create_issue", noun="issue", attempt_key=self.attempt_key(request_id),
+            agent, "github:write", "create_issue", noun="issue", attempt_key=self.attempt_key("issue", agent, request_id),
             review=issue, arguments=issue, guard=self.guard(agent, "github:write", identity_guard),
             denied="Issue creation denied or approval timed out.", failed="GitHub issue creation failed.")
-
 
     async def create_comment(self, agent: str, *, owner: str, repo: str, number: int, body: str,
                              request_id: str, identity_guard=None) -> dict:

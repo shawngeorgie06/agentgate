@@ -34,7 +34,6 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 |---|---|---|
 | Bind each vault entry to its name | Entries are encrypted but not tied to their names, so someone who can edit the file could swap two. Needs a vault migration | M |
 | Tamper-evident audit log | Chaining each entry to the previous one would reveal edits and deletions | M |
-| Include the agent in GitHub request IDs | Two agents that choose the same ID collide, and the second is refused | S |
 | Run the Docker image as a non-root user | Limits the damage from a flaw in the broker. Existing volumes need an ownership change | S |
 
 ## Code health

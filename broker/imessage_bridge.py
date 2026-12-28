@@ -348,33 +348,30 @@ class MessagesBridge:
                 proc.stdin.close()
             except OSError:
                 pass
-        # Keep reading what the helper still writes: a full pipe can keep it, and proc.wait(), from ever finishing.
-        if self._reader is not None:
-            self._reader.cancel()
-            await asyncio.gather(self._reader, return_exceptions=True)
-        self._reader = asyncio.create_task(self._discard(proc.stdout))
+        reader = self._reader
         try:
             await asyncio.wait_for(proc.wait(), self._shutdown_timeout)
         except asyncio.TimeoutError:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
+            self._kill(proc)
             await proc.wait()
-        if self._reader is not None:
-            self._reader.cancel()
-            await asyncio.gather(self._reader, return_exceptions=True)
-        self._proc = None
-        self._reader = None
-        self._subscription = None
-        self._chat_guid = None
+        except asyncio.CancelledError:
+            # Nobody may wait again, so end the helper now. The reader then ends by itself.
+            self._kill(proc)
+            raise
+        if reader is not None:
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+        if self._proc is proc:
+            self._proc = None
+            self._reader = None
+            self._subscription = None
+            self._chat_guid = None
 
     @staticmethod
-    async def _discard(stream):
+    def _kill(proc):
         try:
-            while await stream.read(READ_CHUNK):
-                pass
-        except OSError:
+            proc.kill()
+        except ProcessLookupError:
             pass
 
     def database_identity(self):
@@ -533,6 +530,9 @@ class MessagesBridge:
                 if not chunk:
                     self._stop('bridge_closed')
                     return
+                if self._stopped:
+                    # Read and drop the rest: a full pipe can keep the helper, and close(), from ever finishing.
+                    continue
                 buffer.extend(chunk)
                 while True:
                     index = buffer.find(b'\n')
@@ -550,7 +550,7 @@ class MessagesBridge:
                         continue
                     self._dispatch(line)
                     if self._stopped:
-                        return
+                        break
         except OSError:
             self._stop('bridge_closed')
 

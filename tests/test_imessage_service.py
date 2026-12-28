@@ -765,7 +765,8 @@ async def test_disabling_clears_blocked_access_and_its_fix(tmp_path, registry, m
     assert status['error'] is None and status['grant_path'] is None and service.problem() is None
 
 
-async def test_failed_disable_stays_a_problem(tmp_path, registry, monkeypatch):
+@pytest.mark.parametrize('action', ['disable', 'unpair'])
+async def test_failed_disable_or_unpair_stays_a_problem(tmp_path, registry, monkeypatch, action):
     world = FakeWorld()
     service = make_service(tmp_path, world, Clock(), registry=registry)
     await pair(service, world)
@@ -775,10 +776,10 @@ async def test_failed_disable_stays_a_problem(tmp_path, registry, monkeypatch):
         def refuse(*args):
             raise OSError('disk full')
         patched.setattr(svc, '_write_settings', refuse)
-        status = await service.disable()
+        status = await getattr(service, action)()
     assert status['enabled'] is True and status['running'] is False
     assert status['error'] == service.problem() == svc.ERR_SAVE
-    assert (await service.disable())['error'] is None and service.problem() is None
+    assert (await getattr(service, action)())['error'] is None and service.problem() is None
 
 
 async def test_problem_clears_only_after_the_connection_holds(tmp_path, registry, monkeypatch, capsys):

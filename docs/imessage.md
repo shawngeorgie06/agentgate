@@ -157,7 +157,7 @@ Approvals wait for your answer. With the background service, they wait 300 secon
 - **"The Messages database looked different."** Pair again. Changes to the Messages database disable iMessage until you pair.
 - **"The paired agent was revoked."** Pair an active agent to continue.
 
-If iMessage is on but stops working, every screen of the app shows a warning with the reason, and the iMessage view shows how to fix blocked access. AgentGate keeps retrying a lost connection, up to 5 minutes apart. It does not retry when the on-device model or a helper was unavailable at startup, or when iMessage turned itself off. Fix the cause, then restart AgentGate, or use **Enable iMessage** (after **Disable iMessage** if it is still on). `broker.stderr.log` gets one line when the reason changes. Agents' requests still wait in the dashboard.
+If iMessage is on but stops working, every screen of the app shows a warning with the reason, and the iMessage view shows how to fix blocked access. AgentGate keeps retrying a lost connection, up to 5 minutes apart. It does not retry when the on-device model or a helper was unavailable at startup, or when iMessage turned itself off. Fix the cause, then restart AgentGate, or use **Enable iMessage** (after **Disable iMessage** if it is still on). AgentGate writes one line to its error output when the reason changes; the background service keeps that in `broker.stderr.log`. Agents' requests still wait in the dashboard.
 
 ### After a Python update
 

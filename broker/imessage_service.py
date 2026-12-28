@@ -690,6 +690,8 @@ class IMessageService:
         self._forget_requests()
         if self._save({'enabled': False, 'paired': None, 'halted': None, 'approvals': False}):
             self._error = None
+        else:
+            self._stall(self._error)
         return self.status()
 
     # --- approvals -------------------------------------------------------------

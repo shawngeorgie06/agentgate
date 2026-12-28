@@ -278,7 +278,7 @@ async function pollStatus() {
     if (warnings.textContent !== warningText) warnings.textContent = warningText;
     warnings.hidden = !warningText;
     const problem = $('imessage-problem'), problemText = status.imessage_problem
-      ? `iMessage is not working, so texts to AgentGate get no answer. ${errorText(status.imessage_problem)} Open iMessage for details.` : '';
+      ? `iMessage has a problem, so texts to AgentGate may get no answer. ${errorText(status.imessage_problem)} Open iMessage for details.` : '';
     if (problem.textContent !== problemText) problem.textContent = problemText;
     problem.hidden = !problemText;
     currentMode = status.mode; $('mode-button').disabled = false;

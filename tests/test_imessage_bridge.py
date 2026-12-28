@@ -727,6 +727,42 @@ async def test_close_finishes_while_the_helper_is_still_writing(tmp_path):
     await asyncio.wait_for(bridge.close(), 10)
 
 
+async def test_overlapping_closes_finish(tmp_path):
+    bridge = bridge_for(make_helper(tmp_path, mode='flood'))
+    await bridge.start()
+    await bridge.subscribe()
+    proc = bridge._proc
+    await asyncio.wait_for(asyncio.gather(bridge.close(), bridge.close(), bridge.close()), 10)
+    assert proc.returncode is not None and bridge._proc is None and bridge._reader is None
+
+
+async def test_close_during_start_ends_the_helper(tmp_path):
+    bridge = bridge_for(make_helper(tmp_path))
+    starting = asyncio.create_task(bridge.start())
+    while bridge._reader is None:
+        await asyncio.sleep(0)
+    proc = bridge._proc
+    await asyncio.wait_for(bridge.close(), 10)
+    with pytest.raises(MessagesBridgeError):
+        await asyncio.wait_for(starting, 10)
+    assert proc.returncode is not None and bridge._proc is None
+
+
+async def test_cancelled_close_still_ends_the_helper_and_reader(tmp_path):
+    bridge = bridge_for(make_helper(tmp_path, mode='ignore_term'), shutdown_timeout=30.0)
+    await bridge.start()
+    proc, reader = bridge._proc, bridge._reader
+    closing = asyncio.create_task(bridge.close())
+    await asyncio.sleep(0.2)
+    assert not closing.done()
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    await asyncio.wait_for(asyncio.gather(proc.wait(), reader), 5)
+    await asyncio.wait_for(bridge.close(), 5)
+    assert bridge._proc is None
+
+
 async def test_not_running_before_start(tmp_path):
     bridge = bridge_for(make_helper(tmp_path))
     with pytest.raises(MessagesBridgeError) as error:

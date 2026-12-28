@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import errno
 import itertools
 import json
 import os
@@ -59,6 +60,7 @@ ERRORS = {
     'protocol_error': 'The iMessage helper returned an unexpected response.',
     'bridge_closed': 'The iMessage helper stopped.',
     'database_unavailable': 'The Messages database is not available.',
+    'access_denied': 'macOS did not allow AgentGate to read the Messages database.',
     'overflow': 'Incoming iMessage events overflowed and could not be recovered. Stop and recover before continuing.',
 }
 
@@ -307,9 +309,27 @@ class MessagesBridge:
             if not isinstance(result, dict):
                 raise MessagesBridgeError('protocol_error')
             await self._verify_paired_chat()
+        except MessagesBridgeError as error:
+            await self.close()
+            # The helper just exits when macOS blocks it. Its own words are never read, so look for the usual cause.
+            if error.code in ('bridge_closed', 'rpc_error') and self._access_denied():
+                raise MessagesBridgeError('access_denied') from None
+            raise
         except BaseException:
             await self.close()
             raise
+
+    def _access_denied(self):
+        """True when this process may not open the Messages database. Opens and closes it; reads nothing.
+
+        macOS judges the helper by the process that started it, so the broker is refused whenever the helper is.
+        It refuses with EPERM. Ordinary file permissions give EACCES, which Full Disk Access would not fix.
+        """
+        try:
+            os.close(os.open(self.db_path, os.O_RDONLY | os.O_NONBLOCK))
+        except OSError as error:
+            return error.errno == errno.EPERM
+        return False
 
     async def _verify_paired_chat(self):
         chat = _normalize_chat(await self._request('chats.get', {'chat_id': self._paired_chat_id}),
@@ -328,21 +348,31 @@ class MessagesBridge:
                 proc.stdin.close()
             except OSError:
                 pass
+        reader = self._reader
         try:
             await asyncio.wait_for(proc.wait(), self._shutdown_timeout)
         except asyncio.TimeoutError:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
+            self._kill(proc)
             await proc.wait()
-        if self._reader is not None:
-            self._reader.cancel()
-            await asyncio.gather(self._reader, return_exceptions=True)
-        self._proc = None
-        self._reader = None
-        self._subscription = None
-        self._chat_guid = None
+        except asyncio.CancelledError:
+            # Nobody may wait again, so end the helper now. The reader then ends by itself.
+            self._kill(proc)
+            raise
+        if reader is not None:
+            reader.cancel()
+            await asyncio.gather(reader, return_exceptions=True)
+        if self._proc is proc:
+            self._proc = None
+            self._reader = None
+            self._subscription = None
+            self._chat_guid = None
+
+    @staticmethod
+    def _kill(proc):
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
 
     def database_identity(self):
         """Stable file identity (inode:creation time) of the Messages database. Contents are never read.
@@ -351,8 +381,8 @@ class MessagesBridge:
         """
         try:
             info = os.stat(self.db_path)
-        except OSError:
-            raise MessagesBridgeError('database_unavailable')
+        except OSError as error:
+            raise MessagesBridgeError('access_denied' if error.errno == errno.EPERM else 'database_unavailable')
         if not stat.S_ISREG(info.st_mode):
             raise MessagesBridgeError('database_unavailable')
         # Only macOS, where Messages exists, reports a creation time here.
@@ -500,6 +530,9 @@ class MessagesBridge:
                 if not chunk:
                     self._stop('bridge_closed')
                     return
+                if self._stopped:
+                    # Read and drop the rest: a full pipe can keep the helper, and close(), from ever finishing.
+                    continue
                 buffer.extend(chunk)
                 while True:
                     index = buffer.find(b'\n')
@@ -517,7 +550,7 @@ class MessagesBridge:
                         continue
                     self._dispatch(line)
                     if self._stopped:
-                        return
+                        break
         except OSError:
             self._stop('bridge_closed')
 

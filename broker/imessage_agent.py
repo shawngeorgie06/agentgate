@@ -20,6 +20,7 @@ REPLY_LIMIT = 1200
 MESSAGE_LIMIT = 3
 ISSUE_LIMIT = 10
 REPO_LIMIT = 20
+EVENT_LIMIT = 20
 BODY_LIMIT = 1200
 HTML_SOURCE_LIMIT = 100000
 FILE_LIMIT = 4000
@@ -29,7 +30,7 @@ REF_LIMIT = 255
 
 READ_ACTIONS = frozenset({
     'chat', 'unsupported', 'gmail_unread', 'gmail_search', 'gmail_read',
-    'github_repos', 'github_issues', 'github_file',
+    'github_repos', 'github_issues', 'github_file', 'calendar_events',
 })
 ACTIONS = READ_ACTIONS | {'gmail_reply_draft'}
 DRAFT_COMMAND = re.compile(r'^(?:(?:please|pls|can\s+you|could\s+you|can\s+u)\s+)*(?:draft|compose|write)\s+(?:me\s+)?'
@@ -77,7 +78,7 @@ _CONTROL = re.compile(r'[\x00-\x1f\x7f]')
 APPROVAL_REPLY = re.compile(r'\s*(approve|deny)\s+([0-9a-fA-F]{6})\s*', re.IGNORECASE)
 
 CAPABILITIES_MESSAGE = ('I can read accounts and draft email replies, such as checking unread email, '
-                     'searching email, or reading GitHub repos, issues, and files. Sending must be initiated and approved in AgentGate.')
+                     'searching email, listing calendar events, or reading GitHub repos, issues, and files. Sending must be initiated and approved in AgentGate.')
 MALFORMED_MESSAGE = 'I could not understand that request. Please rephrase it with more detail.'
 INACTIVE_MESSAGE = 'This agent identity is inactive, so I can\'t access accounts for this request.'
 UNABLE_MESSAGE = 'I was unable to complete that read request, so there is nothing to summarize.'
@@ -99,8 +100,8 @@ DRAFT_TOO_LONG = 'That request is too long to draft from. No draft was created. 
 # Notes handed to the model in place of result data, so it can word the reply itself.
 # The fixed messages above are used only when the model cannot answer.
 REFUSAL_NOTE = ('AgentGate ran nothing for this request. This iMessage assistant can read accounts and create explicitly requested email reply drafts: '
-                'it can check unread Gmail, search and read Gmail messages, list GitHub repos, '
-                'list open issues, and read repository files. It can draft a reply when the user starts with Draft a reply. It cannot send email, create issues, edit, '
+                'it can check unread Gmail, search and read Gmail messages, list calendar events when asked what is on my calendar today, list GitHub repos, '
+                'list open issues, and read repository files. It can draft a reply when the user starts with Draft a reply. It cannot send email, create issues or calendar events, edit, '
                 'delete data, or change permissions. Explain the supported capabilities to the user.')
 MALFORMED_NOTE = ('AgentGate could not tell exactly what to look up from that request. Ask the user '
                   'for the missing detail, such as what to search for or the repository owner and name.')
@@ -109,7 +110,8 @@ FAILURE_NOTE = ('AgentGate tried to look this up but the read did not succeed, s
 
 
 # Plans that mean the user moved on to another lookup instead of continuing a pending draft.
-_OTHER_LOOKUPS = frozenset({'gmail_unread', 'gmail_read', 'github_repos', 'github_issues', 'github_file'})
+_OTHER_LOOKUPS = frozenset({'gmail_unread', 'gmail_read', 'github_repos', 'github_issues', 'github_file',
+                            'calendar_events'})
 _OTHER_REQUESTS = {'email': _OTHER_LOOKUPS, 'confirm': _OTHER_LOOKUPS | {'gmail_search'},
                    'content': _OTHER_LOOKUPS | {'gmail_search'}}
 # Texts that address the assistant about the user's own accounts, or about itself, whatever the model plans for
@@ -193,6 +195,77 @@ def _github_plan(prompt, plan):
         # The model picked the read; the text says which repository. A sentence's full stop is not part of the name.
         return {**plan, 'owner': located[0][0], 'repo': located[0][1].rstrip('.')}
     return plan
+
+
+
+# Calendar reads are recognised only from the user's own words, never planned by the model. Like the GitHub forms, the
+# whole text must match, so a text that also asks to change something is left to the model, which refuses it.
+_CAL_WHEN = rf'(?:today|tomorrow|this\s+week|next\s+week|{"|".join(_WEEKDAYS)})'
+_CAL_DAY = rf'(?:\s+(?:(?:on|for)\s+)?(?P<when>{_CAL_WHEN}))'
+_CAL_MINE = r'my\s+(?:google\s+)?(?:calendar|schedule|agenda)'
+_CAL_ITEMS = r'(?:events|meetings|appointments)'
+_CALENDAR_ASKED = _github_form(
+    r'(?:what[\'’]?s|what\s+is)\s+(?:on\s+)?' + _CAL_MINE + r'(?:\s+(?:look|looking)\s+like)?' + _CAL_DAY + '?',
+    r'what\s+does\s+' + _CAL_MINE + r'\s+look\s+like' + _CAL_DAY + '?',
+    r'(?:what\s+are|' + _GH_VERB + r')\s+my\s+' + _CAL_ITEMS + _CAL_DAY + '?',
+    r'(?:' + _GH_VERB + r'|read|look\s+at|open)\s+' + _CAL_MINE + _CAL_DAY + '?',
+    r'(?:what|which\s+' + _CAL_ITEMS + r'|what\s+' + _CAL_ITEMS + r'|how\s+many\s+' + _CAL_ITEMS + r')\s+do\s+i\s+have'
+    r'(?:\s+(?:on\s+' + _CAL_MINE + r'|scheduled|planned))?' + _CAL_DAY,
+    r'do\s+i\s+have\s+(?:anything|any\s+' + _CAL_ITEMS + r')(?:\s+(?:on\s+' + _CAL_MINE + r'|scheduled|planned))?' + _CAL_DAY,
+    _CAL_MINE + _CAL_DAY + '?')
+
+
+def _calendar_plan(prompt, plan):
+    """A calendar read for a text that is exactly a plain question about the user's own calendar, else the plan."""
+    text = prompt.strip().rstrip('.!?').rstrip()
+    match = next(filter(None, (form.fullmatch(text) for form in _CALENDAR_ASKED)), None)
+    if match is None:
+        return plan
+    when = ' '.join((match['when'] or 'today').lower().split())
+    return {**dict.fromkeys(PLAN_FIELDS, ''), 'action': 'calendar_events', 'query': when}
+
+
+def _calendar_days(when, today):
+    """(first day, day after the last) for one of the _CAL_WHEN words. A weekday is the next one, today included."""
+    if when == 'this week':  # what is left of it, through Sunday
+        return today, today + dt.timedelta(days=7 - today.weekday())
+    if when == 'next week':
+        monday = today + dt.timedelta(days=7 - today.weekday())
+        return monday, monday + dt.timedelta(days=7)
+    ahead = {'today': 0, 'tomorrow': 1}.get(when)
+    if ahead is None:
+        ahead = (_WEEKDAYS.index(when) - today.weekday()) % 7
+    return today + dt.timedelta(days=ahead), today + dt.timedelta(days=ahead + 1)
+
+
+def _day_name(day) -> str:
+    return f'{day:%a}, {day:%b} {day.day}'
+
+
+def _clock_time(moment) -> str:
+    return f'{moment.hour % 12 or 12}:{moment.minute:02d} {"AM" if moment.hour < 12 else "PM"}'
+
+
+def _event_line(event, first, after_last, zone):
+    """(sort key, day, line) for one event in the user's own time zone, or None when it is not on these days."""
+    start, end = event.get('start'), event.get('end')
+    title = _line(event.get('summary'), 120) or '(no title)'
+    try:
+        if isinstance(start, dict) and isinstance(start.get('date'), str):
+            begins, ends = dt.date.fromisoformat(start['date']), dt.date.fromisoformat(end['date'])
+            # Google compares all-day events in the calendar's own zone, which can differ from this one.
+            if begins >= after_last or max(ends, begins + dt.timedelta(days=1)) <= first:
+                return None
+            through = f' (through {_day_name(ends - dt.timedelta(days=1))})' if (ends - begins).days > 1 else ''
+            return (max(begins, first), 0, 0), max(begins, first), f'- All day: {title}{through}'
+        begins, ends = (dt.datetime.fromisoformat(value['dateTime'].replace('Z', '+00:00')).astimezone(zone)
+                        for value in (start, end))
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        raise _Malformed('event') from None
+    day = max(begins.date(), first)
+    until = _clock_time(ends) if ends.date() == begins.date() else f'{_day_name(ends.date())} {_clock_time(ends)}'
+    since = _clock_time(begins) if begins.date() == day else f'{_day_name(begins.date())} {_clock_time(begins)}'
+    return (day, 1, begins.timestamp()), day, f'- {since} to {until}: {title}'
 
 
 class _Malformed(Exception):
@@ -311,6 +384,8 @@ def _parse_args(action: str, plan: dict) -> dict:
         raise _Malformed('unexpected field')
     if action in ('gmail_search', 'gmail_reply_draft'):
         return {'query': _field(plan, 'query', required=True, limit=QUERY_LIMIT)}
+    if action == 'calendar_events':
+        return {'when': _field(plan, 'query', required=True, limit=20, pattern=re.compile(_CAL_WHEN))}
     if action == 'gmail_read':
         return {'message_id': _field(plan, 'message_id', required=True, limit=64, pattern=_MESSAGE_ID)}
     if action == 'github_issues':
@@ -544,10 +619,11 @@ def _clean_reply(answer) -> str:
 
 
 class MessageAgent:
-    def __init__(self, audit, gmail_tools, github_tools, model, clock=None, zone=None):
+    def __init__(self, audit, gmail_tools, github_tools, model, clock=None, zone=None, calendar_tools=None):
         self._audit = audit
         self._gmail = gmail_tools
         self._github = github_tools
+        self._calendar = calendar_tools
         self._model = model
         self._clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
         # Days such as "yesterday" are the user's days: this zone, or the Mac's own when None.
@@ -596,7 +672,7 @@ class MessageAgent:
             return INACTIVE_MESSAGE, 'denied', None
         if not isinstance(plan, dict) or not isinstance(plan.get('action'), str):
             return MALFORMED_MESSAGE, 'denied', None
-        plan = _github_plan(prompt, plan)
+        plan = _calendar_plan(prompt, _github_plan(prompt, plan))
         action = plan['action']
         # While a draft is being gathered, the next text continues it unless it is clearly another request.
         if draft is not None:
@@ -634,8 +710,8 @@ class MessageAgent:
 
         if not _active(identity_guard):
             return INACTIVE_MESSAGE, 'denied', action
-        if action in ('github_repos', 'github_issues'):
-            # A list is reported as GitHub returned it; the model would only add commentary.
+        if action in ('github_repos', 'github_issues', 'calendar_events'):
+            # A list is reported as the service returned it; the model would only add commentary.
             return _clean_reply(context), 'completed', action
         try:
             answer = await self._model.answer(prompt, context, history, style)
@@ -882,6 +958,8 @@ class MessageAgent:
                 return f'There are no open issues in {name}.'
             count = f'first {len(lines)}' if len(lines) == ISSUE_LIMIT else str(len(lines))
             return _listing(f'Open issues in {name} ({count}):', lines)
+        if action == 'calendar_events':
+            return await self._events(args['when'], agent_name, guard)
         # github_file
         data = await self._call(self._github, agent_name, 'github:read', 'read_file', guard,
                                 owner=args['owner'], repo=args['repo'], path=args['path'],
@@ -890,6 +968,32 @@ class MessageAgent:
             return NO_RESULTS
         return (f'Path: {_text(data.get("path"), PATH_LIMIT)}\n'
                 f'Content: {_text(data.get("content"), FILE_LIMIT)}')[:CONTEXT_LIMIT]
+
+    async def _events(self, when, agent_name, guard) -> str:
+        first, after_last = _calendar_days(when, self._clock().astimezone(self._zone).date())
+        time_min, time_max = (dt.datetime.fromtimestamp(_day_start(day, self._zone), dt.timezone.utc).isoformat()
+                              for day in (first, after_last))
+        data = await self._call(self._calendar, agent_name, 'calendar:read', 'events', guard,
+                                time_min=time_min, time_max=time_max, limit=EVENT_LIMIT)
+        if not isinstance(data, dict) or not isinstance(data.get('events'), list):
+            raise _ToolFailed()
+        # Anything unreadable fails the whole answer: leaving an event out would show a busy day as free.
+        found = [_event_line(event, first, after_last, self._zone) for event in data['events']]
+        found = sorted((item for item in found if item is not None), key=lambda item: item[0])
+        one_day = (after_last - first).days == 1
+        last = after_last - dt.timedelta(days=1)
+        period = _day_name(first) if first == last else f'{_day_name(first)} to {_day_name(last)}'
+        more = bool(data.get('next_page_token'))
+        if not found and not more:
+            return f'Nothing on your main Google calendar for {period}.'
+        lines, shown = [], None
+        for _, day, line in found:
+            if not one_day and day != shown:
+                lines.append(_day_name(day))
+                shown = day
+            lines.append(line)
+        count = f' (first {len(found)} only, there are more)' if more else ''
+        return _listing(f'Your main Google calendar for {period}{count}:', lines)
 
     async def _call(self, tools, agent_name, resource, operation, guard, **arguments):
         if not _active(guard):

@@ -402,7 +402,8 @@ class _Halt(Exception):
 
 class IMessageService:
     def __init__(self, config_dir, registry, gmail_tools, github_tools, *, imsg_path, model_helper_path,
-                 audit=None, bridge_factory=None, model=None, clock=None, approvals=None):
+                 audit=None, bridge_factory=None, model=None, clock=None, approvals=None,
+                 calendar_tools=None):
         self._config_dir = Path(config_dir).expanduser().absolute()
         self._settings_path = self._config_dir / SETTINGS_FILE
         self._registry = registry
@@ -413,7 +414,8 @@ class IMessageService:
         if model is None:
             model = AsyncAppleModel(AppleModel(self._model_helper_path))
         self._model = model
-        self._agent = MessageAgent(audit, gmail_tools, github_tools, model, clock=lambda: self._clock())
+        self._agent = MessageAgent(audit, gmail_tools, github_tools, model, clock=lambda: self._clock(),
+                                   calendar_tools=calendar_tools)
         self._audit = audit
         self._approvals = approvals
         self._forget_requests()

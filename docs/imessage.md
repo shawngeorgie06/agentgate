@@ -1,6 +1,6 @@
 # iMessage assistant
 
-AgentGate can answer questions over iMessage and ask you to approve agent requests by text. You talk to it in a Messages conversation with yourself. The assistant can check and read Gmail and GitHub, and create reply drafts in Gmail when explicitly requested. It cannot send email from an assistant command, create issues or comments, read pull requests, edit existing drafts, or delete data. Sending email and creating GitHub issues or comments still require approval in AgentGate. Eligible requests can be approved by text; sending a threaded reply draft requires dashboard approval.
+AgentGate can answer questions over iMessage and ask you to approve agent requests by text. You talk to it in a Messages conversation with yourself. The assistant can check and read Gmail and GitHub, list Google Calendar events, and create reply drafts in Gmail when explicitly requested. It cannot send email from an assistant command, create issues, comments or calendar events, read pull requests, edit existing drafts, or delete data. Sending email and creating GitHub issues or comments still require approval in AgentGate. Eligible requests can be approved by text; sending a threaded reply draft requires dashboard approval.
 
 ## Requirements
 
@@ -34,6 +34,7 @@ Send a message to yourself that starts with `/agent `:
 /agent search my email for invoices from March
 /agent what are the open issues in OWNER/REPO?
 /agent show README.md from OWNER/REPO
+/agent what's on my calendar tomorrow?
 ```
 
 The assistant plans one action for each request:
@@ -47,8 +48,11 @@ The assistant plans one action for each request:
 | GitHub repos | Up to 20 repositories, with names and descriptions |
 | GitHub issues | Up to 10 open issues in one repository |
 | GitHub file | One file from a repository, optionally at a ref |
+| Calendar | Up to 20 events from your main Google calendar for a day or a week |
 
 For GitHub issues and files, name the repository as `owner/name`, for example “list open issues in octocat/hello-world” or “read the README in octocat/hello-world”. A text that is exactly a plain request like these, or “list my GitHub repos”, is recognised from your words and does not depend on the model choosing the right action; the repository, the file path (a README, or a name with a dot or a slash), and an optional “on <branch>” are taken as you typed them. Anything longer, such as a text that also asks to change, send, or do something else, is left to the model and refused as before. Recognised requests go through the same permission checks as any other read. Repository and issue lists are sent as GitHub returned them (names, descriptions, issue numbers and titles) without the model rewording them; a file is still summarised by the model.
+
+For your calendar, ask a plain question about one period: today, tomorrow, a weekday, this week or next week. Examples are “what's on my calendar today”, “do I have any meetings on Friday” and “show my schedule next week”. A weekday means the next one, today included. “This week” runs from today through Sunday. These questions are recognised only from your words, and the whole text must match, so anything longer gets the usual explanation of what the assistant can do. The answer lists times in the Mac's time zone and titles as Google returned them, without the model. It covers only your main calendar, names the days it checked, and says when there are more events than it shows. If any event cannot be read, you are told that the lookup failed instead of getting a partial list. The paired agent needs Google Calendar read permission.
 
 Other questions get a plain chat reply. Requests for unsupported actions get a short explanation of the available capabilities. Replies are capped at 1,200 characters. The last 6 exchanges are kept in memory and cleared 30 minutes after the last one, so follow-up questions work. At most 2,000 characters of them are sent as context.
 

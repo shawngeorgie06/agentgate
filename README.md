@@ -15,7 +15,7 @@ It runs on your own machine. On macOS it can run in the background as a login se
 - **GitHub:** list repositories and issues, read files, and read pull requests with their diffs, reviews, comments and Actions runs. Creating an issue or a comment needs approval.
 - **Google Calendar:** list calendars and events and check free/busy times. Creating an event needs approval, and no invitations are sent.
 - **Operator app:** a local browser UI at `http://127.0.0.1:8765/app` for agents, connections, permissions, temporary access, inbox and drafts, approvals and recent activity.
-- **iMessage assistant:** ask about your email and GitHub, draft email replies, and approve requests by texting yourself. It uses Apple's on-device model.
+- **iMessage assistant:** ask about your email, GitHub and calendar, draft email replies, and approve requests by texting yourself. It uses Apple's on-device model.
 - **macOS background service:** a per-user LaunchAgent with the vault unlock saved in your Keychain, plus a small native `AgentGate.app` opener.
 - **Audit log:** one JSON line per decision. It never records credential values or tokens.
 
@@ -148,9 +148,10 @@ After pairing in the app, text yourself in Messages:
 /agent do I have unread email?
 /agent draft a reply to the AWS email
 /agent list open issues in OWNER/REPO
+/agent what's on my calendar tomorrow?
 ```
 
-The assistant plans one read-only action per request. It can check unread email, search or read an email, list repositories or issues, read a file, or save a new Gmail reply draft. Then it answers with Apple's on-device model. It can't send email, create issues or comments, read pull requests, edit existing drafts or delete anything. It can also announce pending approvals and accept your reply by text. Sending a threaded reply draft still needs approval in the app.
+The assistant plans one read-only action per request. It can check unread email, search or read an email, list repositories or issues, read a file, list calendar events, or save a new Gmail reply draft. Then it answers with Apple's on-device model. It can't send email, create issues, comments or calendar events, read pull requests, edit existing drafts or delete anything. It can also announce pending approvals and accept your reply by text. Sending a threaded reply draft still needs approval in the app.
 
 It needs a Mac with Apple Intelligence, Full Disk Access and Automation permission for Messages, and two helpers (`bin/imsg` and `bin/agentgate-model`). See [docs/imessage.md](docs/imessage.md) for setup, rate limits and privacy.
 

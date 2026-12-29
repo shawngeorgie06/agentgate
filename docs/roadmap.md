@@ -20,7 +20,6 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 
 ## Code health
 
-- Split the `api` function in `broker/dashboard.py` into one handler per route.
 - Split the larger iMessage modules by job: pairing, transport, conversation, approvals.
 - Add a systemd unit so Linux has a background service like macOS.
 

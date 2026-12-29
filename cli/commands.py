@@ -5,7 +5,6 @@ import contextlib
 import getpass
 import os
 import sys
-from pathlib import Path
 
 from broker import state
 from broker.config import Config, ConfigError
@@ -43,10 +42,10 @@ def _password(master_password: str | None) -> str:
     return getpass.getpass("AgentGate master password: ")
 
 
-def _open_store(config: Config, master_password: str | None) -> CredentialStore:
+def _open_store(config: Config, master_password: str | None, vault: str | None = None) -> CredentialStore:
     """Open the vault and check the password, so a typo can never write an entry the broker cannot read."""
     try:
-        store = CredentialStore(config.credentials_path, _password(master_password))
+        store = CredentialStore(vault or config.credentials_path, _password(master_password))
         store.verify()
     except CredentialVersionError as exc:
         raise ConfigError(str(exc)) from None
@@ -59,13 +58,14 @@ def _open_store(config: Config, master_password: str | None) -> CredentialStore:
 @contextlib.contextmanager
 def _editable_store(config: Config, master_password: str | None):
     """The vault, held exclusively: a running broker would overwrite a change made behind its back."""
-    lock_path = str(Path(config.credentials_path).expanduser().resolve()) + ".broker.lock"
+    # Follow links once, so the file that is opened is the one that is locked even if a link changes meanwhile.
+    vault = os.path.realpath(config.credentials_path)
     try:
-        lock = CredentialProcessLock(lock_path).__enter__()
+        lock = CredentialProcessLock(vault + ".broker.lock").__enter__()
     except ConfigError as exc:
         raise ConfigError(f"{exc} Stop the broker, then run this command again.") from None
     try:
-        yield _open_store(config, master_password)
+        yield _open_store(config, master_password, vault)
     finally:
         lock.__exit__(None, None, None)
 

@@ -42,6 +42,11 @@ def _b64d(text: str) -> bytes:
     return base64.b64decode(text.encode("ascii"))
 
 
+def _bound_to(name: str) -> bytes:
+    # A name typed in a terminal can hold bytes that are not text, and older files may have one.
+    return name.encode("utf-8", "surrogatepass")
+
+
 class CredentialStore:
     def __init__(self, path: str, master_password: str, check_open=None) -> None:
         """check_open gets the descriptor of an existing file before it is read, and raises to refuse it."""
@@ -108,7 +113,7 @@ class CredentialStore:
     @staticmethod
     def _seal(key: bytes, name: str, value: str, bound: bool) -> dict:
         nonce = os.urandom(_NONCE_LEN)
-        ciphertext = AESGCM(key).encrypt(nonce, value.encode("utf-8"), name.encode("utf-8") if bound else None)
+        ciphertext = AESGCM(key).encrypt(nonce, value.encode("utf-8"), _bound_to(name) if bound else None)
         return {"nonce": _b64e(nonce), "ciphertext": _b64e(ciphertext)}
 
     # --- public API ------------------------------------------------------
@@ -140,7 +145,7 @@ class CredentialStore:
             try:
                 plaintext = AESGCM(self._key).decrypt(
                     _b64d(entry["nonce"]), _b64d(entry["ciphertext"]),
-                    name.encode("utf-8") if self.bound else None
+                    _bound_to(name) if self.bound else None
                 )
             except InvalidTag as exc:
                 raise CredentialDecryptionError(

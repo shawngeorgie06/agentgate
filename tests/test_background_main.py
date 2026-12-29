@@ -15,8 +15,8 @@ async def test_keychain_startup_uses_private_provider_without_terminal(tmp_path,
     monkeypatch.setattr('broker.mac_keychain.read_password',read_password)
     monkeypatch.setattr(main,'open_terminal',lambda: (_ for _ in ()).throw(AssertionError('must not open terminal')))
     class ReachedBuild(Exception): pass
-    def build(config,password):
-        assert password=='sample-private-unlock'
+    def build(config,password,vault):
+        assert password=='sample-private-unlock' and vault==str((tmp_path/'creds.json').resolve())
         raise ReachedBuild()
     monkeypatch.setattr(main,'build_broker',build)
     with pytest.raises(ReachedBuild):

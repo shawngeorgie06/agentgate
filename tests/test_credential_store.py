@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import pytest
 from broker.credential_store import CredentialStore, CredentialDecryptionError
@@ -172,6 +173,49 @@ def test_a_link_to_the_vault_stays_a_link(tmp_path):
     assert link.is_symlink() and link.resolve() == real
     assert CredentialStore(str(real), 'new').retrieve('b') == 'two'
     assert list((tmp_path / 'real').iterdir()) == [real]
+
+
+def test_an_edit_writes_the_file_it_locked_even_if_the_link_moves(tmp_path, monkeypatch):
+    from cli import commands
+    from tests.test_main import _cfg
+    first, second, link = tmp_path / 'first.json', tmp_path / 'second.json', tmp_path / 'link.json'
+    for path in (first, second):
+        CredentialStore(str(path), 'pw').store('a', path.name)
+    link.symlink_to(first)
+    before = second.read_bytes()
+
+    def password(_):
+        link.unlink()
+        link.symlink_to(second)
+        return 'pw'
+    monkeypatch.setattr(commands, '_password', password)
+    monkeypatch.setenv('AGENTGATE_CRED_VALUE', 'new')
+    config = dataclasses.replace(_cfg(tmp_path), credentials_path=str(link))
+    assert commands.run(['cred-store', 'b'], config=config) == 0
+    assert second.read_bytes() == before
+    assert CredentialStore(str(first), 'pw').retrieve('b') == 'new'
+
+
+def test_a_path_is_locked_exactly_as_it_is_opened(tmp_path, monkeypatch):
+    from broker.process_lock import CredentialProcessLock
+    from cli import commands
+    from tests.test_main import _cfg
+    (tmp_path / '~').mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('AGENTGATE_CRED_VALUE', 'new')
+    config = dataclasses.replace(_cfg(tmp_path), credentials_path='~/vault.json')
+    with CredentialProcessLock(str(tmp_path / '~' / 'vault.json') + '.broker.lock'):
+        assert commands.run(['cred-store', 'b'], config=config, master_password='pw') == 1
+    assert commands.run(['cred-store', 'b'], config=config, master_password='pw') == 0
+    assert (tmp_path / '~' / 'vault.json').exists()
+
+
+def test_an_older_name_that_is_not_text_still_opens(tmp_path):
+    from broker.main import open_vault
+    path = tmp_path / 'creds.json'
+    older_file(path, {'caf\udce9': 'one', 'a': 'two'})
+    assert open_vault(str(path), 'pw').bound
+    assert CredentialStore(str(path), 'pw').retrieve('caf\udce9') == 'one'
 
 
 def test_wrong_password_never_rewrites_an_older_file(tmp_path):

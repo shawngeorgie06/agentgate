@@ -68,8 +68,8 @@ def open_vault(path: str, master_password: str) -> CredentialStore:
     return store
 
 
-def build_broker(config: Config, master_password: str) -> Broker:
-    store = open_vault(config.credentials_path, master_password)
+def build_broker(config: Config, master_password: str, vault: str | None = None) -> Broker:
+    store = open_vault(vault or config.credentials_path, master_password)
     from broker.policy_engine import PolicyEngine
     return Broker(
         config=config,
@@ -106,7 +106,7 @@ def format_status_line(broker: Broker) -> str:
 
 
 async def _run_locked(
-    config: Config | None = None, *, http: bool = False,
+    config: Config | None = None, *, vault: str | None = None, http: bool = False,
     port: int = 8765, token_file: str | None = None,
     operator_token_file: str | None = None, open_app: bool = True,
     bootstrap_agent: str = 'agentgate-local', stdio_agent: str = 'agentgate-local',
@@ -153,7 +153,7 @@ async def _run_locked(
                 raise ConfigError('Could not unlock AgentGate with macOS Keychain. Open AgentGate to set up or unlock access.') from None
         else:
             master_password = resolve_master_password(config)
-        broker = build_broker(config, master_password)
+        broker = build_broker(config, master_password, vault)
         broker.agent_registry = registry
         if registry is not None:
             broker.bootstrap_credential = (bootstrap_agent, Path(token_file).expanduser().absolute())
@@ -249,9 +249,10 @@ async def run(
 ) -> None:
     from broker.process_lock import CredentialProcessLock
     config = config or Config.from_env()
-    lock_path = str(Path(config.credentials_path).expanduser().resolve()) + '.broker.lock'
-    with CredentialProcessLock(lock_path):
-        await _run_locked(config, http=http, port=port, token_file=token_file,
+    # Follow links once, so the file that is opened is the one that is locked even if a link changes meanwhile.
+    vault = os.path.realpath(config.credentials_path)
+    with CredentialProcessLock(vault + '.broker.lock'):
+        await _run_locked(config, vault=vault, http=http, port=port, token_file=token_file,
                           operator_token_file=operator_token_file, open_app=open_app,
                           bootstrap_agent=bootstrap_agent, stdio_agent=stdio_agent,
                           keychain_helper=keychain_helper)

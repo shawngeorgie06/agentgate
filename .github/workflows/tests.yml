@@ -35,3 +35,28 @@ jobs:
           AGENTGATE_REQUIRE_BROWSER: ${{ matrix.browser && '1' || '' }}
       - name: Check the app's JavaScript
         run: for file in broker/web/*.js; do node --check "$file"; done
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start the image as an ordinary user, with sample data
+        run: |
+          set -x
+          { cat .env.example; echo AGENTGATE_MASTER_PASSWORD=sample-only; echo ESCALATION_TIMEOUT_SECONDS=60
+            echo "AGENTGATE_UID=$(id -u)"; echo "AGENTGATE_GID=$(id -g)"; } > .env
+          docker compose build
+          test "$(docker run --rm "$(docker build -q .)" id -u)" = 1000
+          run() { docker compose run --rm -T agentgate "$@"; }
+          test "$(run id -u < /dev/null)" = "$(id -u)"
+          if run touch /app/broker/changed < /dev/null; then exit 1; fi
+          if run sh -c 'find /app/broker /app/cli -writable | grep .' < /dev/null; then exit 1; fi
+          echo sample-value | run python -m cli.commands cred-store sample
+          # An agent asks for a key, which waits for the owner. The broker stops when its client goes away.
+          { echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+            echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+            echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"credential.request","arguments":{"agent":"agentgate-local","credential":"sample"}}}'
+            sleep 5; } | run
+          grep '"decision": "escalated"' logs/audit.log
+          run python -m cli.commands log-check < /dev/null
+          test -O data/credentials.json && test -O logs/audit.log.end

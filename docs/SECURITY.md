@@ -33,7 +33,7 @@ AgentGate runs on one person's computer. It assumes an agent may be careless, or
 - **An approved policy.** An agent can propose a rule. If you approve it, it goes ahead of your existing rules, except a deny it overlaps in both scope and hours: a proposed rule can never override a deny. It can still replace a rule that asks. Read the agent, credential and effect before approving.
 - **Approving by text.** If the owner turns it on, anyone who can send from their Apple ID into the paired self-chat can approve. The texts also sync to their other Apple devices. A request the text cannot show in full must be decided in the [dashboard](imessage.md#when-a-text-has-a-code).
 
-Known gaps are in the [roadmap](roadmap.md#security-hardening). The main one: by default, an API key not [linked to its API](api-keys.md) is handed to an agent that a rule or the owner allows. Linking a key, or turning on [Never give keys to agents](api-keys.md#never-give-keys-to-agents), stops that from then on, but a key an agent has already seen must also be replaced at its provider.
+The main known gap: by default, an API key not [linked to its API](api-keys.md) is handed to an agent that a rule or the owner allows. Linking a key, or turning on [Never give keys to agents](api-keys.md#never-give-keys-to-agents), stops that from then on, but a key an agent has already seen must also be replaced at its provider.
 
 ## Rules
 

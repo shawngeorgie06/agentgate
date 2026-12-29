@@ -241,6 +241,16 @@ docker compose build
 docker compose up
 ```
 
+The container does not run as root. It uses user and group 1000, which must own the four mounted folders. If `id -u` or `id -g` prints something else on your computer, set `AGENTGATE_UID` and `AGENTGATE_GID` in `.env`.
+
+Older versions ran as root and left files that belong to root. Startup then stops with "Could not safely open the broker process lock". Stop the old container and give the files to yourself once:
+
+```bash
+sudo chown -R "$(id -u):$(id -g)" policies state logs data
+```
+
+Docker Desktop on Linux can show your own files as root's inside the container. If startup still stops with that error there, set both variables to `0`; root in that container is then your own user.
+
 The container runs the STDIO broker with `policies`, `state`, `logs` and `data` mounted from the host. Writes are atomic, but there's no locking between instances, so run only one container per store. The operator app, iMessage and background service are local macOS features and aren't part of the image.
 
 ## Project layout

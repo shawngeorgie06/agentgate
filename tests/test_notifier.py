@@ -302,6 +302,22 @@ async def test_a_failure_is_reported_and_never_touches_the_request(folder):
     request.cancel()
 
 
+async def test_an_app_installed_again_after_the_start_is_used(folder):
+    queue = ApprovalQueue()
+    first = make(folder, queue)
+    await first.enable()
+    await first.stop()
+    (folder / 'helper').rename(folder / 'moved')
+    notifier = make(folder, queue, retry_seconds=0.1)
+    await notifier.start()
+    request = ask(queue)
+    await until(lambda: notifier._problem == FAILED)
+    (folder / 'moved').rename(folder / 'helper')
+    await until(lambda: calls(folder, 'post') and notifier.status()['problem'] is None)
+    await notifier.stop()
+    request.cancel()
+
+
 def test_an_app_others_could_change_is_not_run(folder):
     (folder / 'helper').chmod(0o722)
     assert make(folder).status() is None

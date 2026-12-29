@@ -1,7 +1,6 @@
 // Shows AgentGate's approval notifications. A separate app from AgentGate.app, so building it never changes the
 // signature that macOS Keychain trusts. The broker runs it with a command; macOS runs it without one on a click.
 import Cocoa
-import CryptoKit
 import UserNotifications
 
 let slot = "agentgate-approval"  // one notification, replaced as requests come and go
@@ -11,39 +10,14 @@ let failed: Int32 = 1, invalid: Int32 = 2, blocked: Int32 = 3
 struct Message: Decodable { let title: String; let body: String; let quiet: Bool }
 struct Settings: Decodable { let config_dir: String; let port: Int }
 
-struct Identity: Decodable { let code: String; let proof: String }
-
-/// Opens the page after the broker on this port has proved that it knows the key. The link holds a proof that works
-/// once and only with that running broker, never the key, so a page served by any other program gains nothing.
 func openApprovals(done: @escaping (Bool) -> Void) {
     guard let resource = Bundle.main.url(forResource: "settings", withExtension: "json"),
           let data = try? Data(contentsOf: resource), let settings = try? JSONDecoder().decode(Settings.self, from: data),
-          (1...65535).contains(settings.port) else { return done(false) }
-    let path = URL(fileURLWithPath: settings.config_dir).appendingPathComponent("operator-token").path
-    guard let info = try? FileManager.default.attributesOfItem(atPath: path),
-          info[.type] as? FileAttributeType == .typeRegular,
-          (info[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
-          (info[.posixPermissions] as? NSNumber)?.intValue == 0o600,
-          let token = try? String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-          token.range(of: "^[A-Za-z0-9_-]{32,512}$", options: .regularExpression) != nil else { return done(false) }
-    let nonce = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
-    func proof(_ purpose: String, _ value: String) -> String {
-        return HMAC<SHA256>.authenticationCode(for: Data("agentgate-\(purpose):\(settings.port):\(value)".utf8),
-                                               using: SymmetricKey(data: Data(token.utf8)))
-            .map { String(format: "%02x", $0) }.joined()
+          (1...65535).contains(settings.port), let key = operatorKey(settings.config_dir) else { return done(false) }
+    DispatchQueue.global().async {
+        let page = pageLink(port: settings.port, key: key, view: "approvals")
+        DispatchQueue.main.async { done(page.map { NSWorkspace.shared.open($0) } ?? false) }
     }
-    var request = URLRequest(url: URL(string: "http://127.0.0.1:\(settings.port)/api/identity?nonce=\(nonce)")!)
-    request.timeoutInterval = 5
-    URLSession(configuration: .ephemeral).dataTask(with: request) { data, _, _ in
-        let identity = data.flatMap { try? JSONDecoder().decode(Identity.self, from: $0) }
-        DispatchQueue.main.async {
-            guard let identity = identity, identity.code.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil,
-                  identity.proof == proof("identity", "\(nonce):\(identity.code)"),
-                  let page = URL(string: "http://127.0.0.1:\(settings.port)/app#open=\(identity.code).\(proof("open", identity.code))&view=approvals")
-            else { return done(false) }
-            done(NSWorkspace.shared.open(page))
-        }
-    }.resume()
 }
 
 func post(_ message: Message, to center: UNUserNotificationCenter) {

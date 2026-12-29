@@ -40,7 +40,7 @@ button:disabled { opacity: .5; cursor: default; }
 button.primary { background: var(--act); border-color: var(--act); color: var(--on); }
 button.primary:hover:enabled { background: color-mix(in srgb, var(--act) 86%, var(--on)); }
 button.danger { color: var(--no); border-color: currentColor; }
-:is(button, a, input, select, textarea, summary):focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+:is(button, a, input, select, textarea, summary, [tabindex]):focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
 input, select, textarea { display: block; width: 100%; min-height: 44px; padding: 9px 12px; border: 1.5px solid var(--field); border-radius: 8px; background: var(--sheet); }
 input::placeholder { color: var(--soft); opacity: 1; }
 textarea { resize: vertical; }
@@ -90,7 +90,7 @@ footer { padding: 0 32px 18px; font-size: 14px; }
 .map-caption { top: 6px; transform: translateX(-50%); font-weight: 700; white-space: nowrap; }
 .map-agent, .map-agent:hover { left: 32px; min-height: 24px; padding: 0; border: 0; background: none; font-size: 16px; line-height: 24px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 button.map-agent:hover { text-decoration: underline; text-underline-offset: 3px; }
-.map-agent.faded { opacity: .55; }
+.map-agent.faded { opacity: .8; }
 .map-request, .map-request:hover { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 14px 0 8px; border: 0; background: none; color: var(--line-ink); font-weight: 600; white-space: nowrap; transform: translateY(-50%); }
 .map-request:active { transform: translateY(-50%); }
 .map-request span { overflow: hidden; text-overflow: ellipsis; }
@@ -99,7 +99,7 @@ button.map-agent:hover { text-decoration: underline; text-underline-offset: 3px;
 .map-request:focus-visible { outline-color: var(--line-ink); outline-offset: -5px; }
 .map-request.faded { visibility: hidden; }
 .map-service { display: flex; align-items: center; gap: 9px; font-weight: 600; line-height: 18px; transform: translateY(-50%); }
-.map-service.faded { opacity: .6; }
+.map-service.faded svg { opacity: .55; }
 .map-service svg { width: 24px; height: 24px; margin: 0; }
 .map-service small { display: block; font-size: 13px; font-weight: 400; }
 .small .map-agent { font-size: 15px; }

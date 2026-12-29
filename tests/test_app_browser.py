@@ -156,6 +156,24 @@ async def test_a_click_cannot_land_on_a_request_that_just_replaced_another(tmp_p
         assert await app.page.evaluate('window.answerableAfter') >= 950
 
 
+async def test_the_focus_moves_on_when_its_button_goes_away(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, card = app.page, app.page.locator('#approval-card')
+        asks = [asyncio.create_task(app.broker.approvals.submit('local-agent', name)) for name in ('first-key', 'second-key')]
+        for ask in asks:
+            reject = card.get_by_role('button', name='Reject')
+            await expect(reject).to_be_enabled()
+            await reject.press('Enter')
+            assert await ask is False
+            # The next request, or the words that nothing is left. Never one of its buttons.
+            await expect(card.locator('h2, .empty')).to_be_focused()
+        await expect(card.locator('.empty')).to_be_focused()
+        await page.click('[data-view=agents]')
+        await page.locator('.agent-card').get_by_role('button', name='Remove access').press('Enter')
+        await page.locator('#confirm-revoke').press('Enter')
+        await expect(page.locator('#agents-view h2').first).to_be_focused()
+
+
 async def test_an_expired_request_leaves_the_screen(tmp_path):
     async with opened_app(tmp_path) as app:
         await app.page.click('[data-view=approvals]')

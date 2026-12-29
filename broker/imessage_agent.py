@@ -12,6 +12,8 @@ import unicodedata
 from html.parser import HTMLParser
 from email.utils import getaddresses, parsedate_to_datetime
 
+from broker.imessage_approval_text import invisible
+
 PROMPT_LIMIT = 2000
 HISTORY_LIMIT = 2000
 STYLE_LIMIT = 500
@@ -605,12 +607,20 @@ class _PendingDraft:
         self.expires = None
 
 
+_JOINERS = frozenset('\u200c\u200d\ufe0e\ufe0f')
+
+
 def _line(value, limit: int) -> str:
     """Untrusted text as one sendable line: control characters and line breaks become single spaces, invisible
     formatting such as text-direction overrides is removed, and a cut falls between words with an ellipsis."""
     text = re.sub(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]', ' ', _text(value, limit * 4))
-    # The zero-width joiner stays: it holds emoji and some scripts together.
-    text = ' '.join(''.join(c for c in text if c == '\u200d' or unicodedata.category(c) != 'Cf').split())
+    kept = []
+    for character in text:
+        # Joiners and variation selectors shape emoji and some scripts. After a plain ASCII character they only hide.
+        shapes = character in _JOINERS and kept and not kept[-1].isascii()
+        if shapes or not invisible(character):
+            kept.append(character)
+    text = ' '.join(''.join(kept).split())
     if len(text) <= limit:
         return text
     cut = text[:limit - 1]
@@ -1040,7 +1050,7 @@ class MessageAgent:
                 lines.append(_day_name(day))
                 shown = day
             lines.append(line)
-        count = f' (first {len(found)} only, there are more)' if more else ''
+        count = f' (more than {EVENT_LIMIT} events, not all shown)' if more else ''
         return _listing(f'Your main Google calendar for {period}{count}:', lines)
 
     async def _call(self, tools, agent_name, resource, operation, guard, **arguments):

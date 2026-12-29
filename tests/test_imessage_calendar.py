@@ -106,9 +106,9 @@ async def test_the_hour_that_happens_twice_names_its_zone():
 
 
 async def test_titles_carry_no_links_or_hidden_formatting():
-    title = 'Pay \u202enow\u202c\u200b https://evil.example/x?y=1 or WWW.evil.example \U0001f469\u200d\U0001f4bb'
+    title = 'Pay \u202enow\u202c\u200b https://evil.example/x?y=1 or WWW.evil.example \U0001f469\u200d\U0001f4bb \u2764\ufe0f'
     reply, _ = await ask(CalendarStub([all_day(title, '2026-12-30', '2026-12-31')]), 'my calendar')
-    assert reply.splitlines()[1] == '- All day: Pay now (link) or (link) \U0001f469\u200d\U0001f4bb'
+    assert reply.splitlines()[1] == '- All day: Pay now (link) or (link) \U0001f469\u200d\U0001f4bb \u2764\ufe0f'
 
 
 async def test_events_are_listed_in_local_time_without_the_model():
@@ -136,7 +136,7 @@ async def test_a_week_is_grouped_by_day_and_says_when_there_is_more():
     reply, _ = await ask(CalendarStub([*later, timed('A', '2027-01-04T09:00:00-05:00', '2027-01-04T10:00:00-05:00')]),
                          'show my schedule next week')
     assert reply.splitlines() == [
-        'Your main Google calendar for Mon, Jan 4 to Sun, Jan 10 (first 20 only, there are more):',
+        'Your main Google calendar for Mon, Jan 4 to Sun, Jan 10 (more than 20 events, not all shown):',
         'Mon, Jan 4', '- 9:00 AM to 10:00 AM: A', 'Tue, Jan 5', *['- 9:00 AM to 10:00 AM: B'] * 19]
 
 
@@ -173,7 +173,8 @@ async def test_a_failed_or_unreadable_lookup_never_looks_like_a_free_day(calenda
 
 
 @pytest.mark.parametrize('title', ['https\u200b://evil.example', 'w\u2060ww.evil.example', 'x1https://evil.example',
-                                   'ht\u202etps:/\u200b/evil.example/a'])
+                                   'https\u200d://evil.example', 'http\ufe0fs://evil.example', 'w\u034fw\u3164w.evil.example',
+                                   'https:\U000e0001//evil.example', 'ht\u202etps:/\u200b/evil.example/a'])
 async def test_a_link_split_by_hidden_characters_is_not_put_back_together(title):
     reply, _ = await ask(CalendarStub([all_day(title, '2026-12-30', '2026-12-31')]), 'my calendar')
     assert 'evil' not in reply and '(link)' in reply

@@ -1,0 +1,232 @@
+"""Click through the operator app in a real browser, against the real broker and sample data.
+
+Skipped when Playwright's Chromium is not installed. CI sets AGENTGATE_REQUIRE_BROWSER so they cannot be skipped there.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+
+import pytest
+import uvicorn
+
+from broker import state
+from broker.agent_registry import AgentRegistry
+from broker.dashboard import create_dashboard
+from broker.grants import TemporaryGrants
+from broker.http_auth import create_token_file, token_verifier
+from broker.mcp_server import build_mcp
+from tests.test_gmail import make_tools, pending
+
+REQUIRED = bool(os.environ.get('AGENTGATE_REQUIRE_BROWSER'))
+try:
+    from playwright.async_api import Error as BrowserError, async_playwright, expect
+except ImportError:
+    if REQUIRED:
+        raise
+    pytest.skip('Playwright is not installed', allow_module_level=True)
+
+KEY = 'operator-secret-credential'
+
+
+@asynccontextmanager
+async def opened_app(tmp_path, *, key=KEY, width=1280):
+    broker, gmail, _, tools = make_tools(tmp_path)
+    broker.agent_registry = AgentRegistry(tmp_path / 'agents.sqlite3')
+    broker.agent_registry.register('local-agent')
+    broker.temporary_grants = TemporaryGrants(broker.agent_registry)
+    create_token_file(str(tmp_path / 'agent-token'))
+    mcp = build_mcp(broker, auth=token_verifier(str(tmp_path / 'agent-token')), gmail_tools=tools,
+                    trusted_agent='local-agent')
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        url = f'http://127.0.0.1:{listener.getsockname()[1]}/app'
+        server = uvicorn.Server(uvicorn.Config(create_dashboard(mcp.http_app(path='/mcp'), broker, tools, KEY),
+                                               lifespan='on', log_level='error', timeout_graceful_shutdown=1))
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with async_playwright() as playwright:
+                try:
+                    browser = await playwright.chromium.launch()
+                except BrowserError as error:
+                    # Any other failure to start is a real problem, not a missing browser.
+                    if REQUIRED or "Executable doesn't exist" not in str(error):
+                        raise
+                    pytest.skip('Chromium is not installed: run "playwright install chromium"')
+                page = await browser.new_page(viewport={'width': width, 'height': 900})
+                page.set_default_timeout(8000)
+                errors = []
+                page.on('pageerror', lambda error: errors.append(str(error)))
+                await page.goto(url + (f'#key={key}' if key else ''))
+                yield SimpleNamespace(page=page, broker=broker, gmail=gmail, tools=tools)
+                assert errors == []
+                await browser.close()
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(serving, 10)
+
+
+def sends(gmail):
+    return [call for call in gmail.calls if call[1] == 'send']
+
+
+@pytest.mark.parametrize('button, sent', [('Approve send', 1), ('Reject', 0)])
+async def test_email_is_sent_only_after_clicking_approve(tmp_path, button, sent):
+    async with opened_app(tmp_path) as app:
+        request = asyncio.create_task(app.tools.send_draft('local-agent', 'draft-1'))
+        await pending(app.broker)
+        await app.page.click('[data-view=approvals]')
+        card = app.page.locator('#approval-card')
+        for text in ('Test subject', 'recipient@example.test', 'Hello!', 'local-agent'):
+            await expect(card).to_contain_text(text)
+        await expect(app.page.locator('#approval-badge')).to_have_text('1')
+        assert sends(app.gmail) == []
+        await card.get_by_role('button', name=button).click()
+        result = await asyncio.wait_for(request, 8)
+        assert result['ok'] is bool(sent) and len(sends(app.gmail)) == sent
+        await expect(card).to_contain_text('All clear')
+
+
+@pytest.mark.parametrize('width', [1280, 420])
+async def test_comment_approval_shows_the_whole_text_and_names_hidden_characters(tmp_path, width):
+    body = 'Looks good\u202e <b>not bold</b>\n\n' + 'word ' * 400 + 'the end'
+    review = {'comment': {'account': 'octocat', 'owner': 'octo', 'repo': 'demo', 'number': 7,
+                          'url': 'https://github.com/octo/demo/issues/7', 'body': body}}
+    async with opened_app(tmp_path, width=width) as app:
+        request = asyncio.create_task(app.broker.approvals.submit('local-agent', 'github:write', 30, json.dumps(review)))
+        await app.page.click('[data-view=approvals]')
+        card = app.page.locator('#approval-card')
+        await expect(card.get_by_role('heading')).to_have_text('Comment on octo/demo #7')
+        await expect(card).to_contain_text('octocat')
+        assert await card.locator('.request-details').text_content() == body.replace('\u202e', '[U+202E]')
+        await card.get_by_role('button', name='Approve comment').click()
+        assert await asyncio.wait_for(request, 8) is True
+
+
+@pytest.mark.parametrize('answered_in', ['another place', 'this page', 'this page during a status check'])
+async def test_a_click_cannot_land_on_a_request_that_just_replaced_another(tmp_path, answered_in):
+    async with opened_app(tmp_path) as app:
+        first = asyncio.create_task(app.broker.approvals.submit('local-agent', 'first-key', 30))
+        second = asyncio.create_task(app.broker.approvals.submit('local-agent', 'second-key', 30))
+        await app.page.click('[data-view=approvals]')
+        card = app.page.locator('#approval-card')
+        await expect(card).to_contain_text('first-key')
+        # Record the button's state the moment the second request appears.
+        await app.page.evaluate('''() => {
+          new MutationObserver((_, observer) => {
+            const card = document.getElementById('approval-card');
+            if (!card.textContent.includes('second-key')) return;
+            window.disabledAtFirst = [...card.querySelectorAll('.actions button')].map(b => b.disabled);
+            const shownAt = performance.now();
+            card.addEventListener('click', () => { window.answerableAfter = performance.now() - shownAt; }, true);
+            observer.disconnect();
+          }).observe(document.getElementById('approval-card'), {childList: true});
+        }''')
+        if answered_in == 'another place':
+            app.broker.approvals.resolve(app.broker.approvals.get_pending(), False)
+        elif answered_in == 'this page':
+            await card.get_by_role('button', name='Reject').click()
+        else:
+            # Hold one status check open while the first request is answered, then let it report the second.
+            held, release = asyncio.Event(), asyncio.Event()
+
+            async def hold(route):
+                held.set()
+                await release.wait()
+                await route.continue_()
+            await app.page.route('**/api/status*', hold)
+            await asyncio.wait_for(held.wait(), 8)
+            await card.get_by_role('button', name='Reject').click()
+            await expect(app.page.locator('#notice')).to_contain_text('Request rejected')
+            release.set()
+        await expect(card).to_contain_text('second-key')
+        assert await app.page.evaluate('window.disabledAtFirst') == [True, True]
+        await card.get_by_role('button', name='Approve access').click()  # waits until it is enabled
+        assert await asyncio.wait_for(asyncio.gather(first, second), 8) == [False, True]
+        assert await app.page.evaluate('window.answerableAfter') >= 950
+
+
+async def test_an_expired_request_leaves_the_screen(tmp_path):
+    async with opened_app(tmp_path) as app:
+        await app.page.click('[data-view=approvals]')
+        card = app.page.locator('#approval-card')
+        await expect(card).to_contain_text('All clear')
+        request = asyncio.create_task(app.broker.approvals.submit('local-agent', 'short-lived', 6))
+        await expect(card).to_contain_text('Expires if unanswered')
+        with pytest.raises(asyncio.TimeoutError):
+            await request
+        await expect(card).to_contain_text('All clear')
+        await expect(card.get_by_role('button')).to_have_count(0)
+
+
+async def test_mode_button_switches_and_cancels_waiting_requests(tmp_path):
+    async with opened_app(tmp_path) as app:
+        label = app.page.locator('#mode-label')
+        await expect(label).to_have_text('Trusted policies')
+        waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'some-key', 30))
+        await expect(app.page.locator('#approval-badge')).to_have_text('1')
+        await app.page.click('#mode-button')
+        await expect(label).to_have_text('Ask every time')
+        assert await asyncio.wait_for(waiting, 8) is False
+        assert state.read_mode(app.broker.config.state_path) == 'manual'
+
+
+async def test_permissions_change_only_after_the_review_is_confirmed(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, policies = app.page, app.broker.config.policies_path
+        before = open(policies, 'rb').read()
+        await page.click('[data-view=permissions]')
+        await page.select_option('#permission-service', 'github')
+        await expect(page.locator('#permission-read-label')).to_contain_text('pull requests')
+        await expect(page.locator('#permissions-save')).to_be_enabled()
+        await page.select_option('#permission-read', 'allow')
+        await page.select_option('#permission-send', 'deny')
+        await page.click('#permissions-save')
+        review = page.locator('#permissions-review')
+        await expect(review).to_contain_text('Read repositories, issues and pull requests: Allow without asking')
+        await expect(review).to_contain_text('Create issues and comments: Deny')
+        await page.click('#permissions-cancel')
+        assert open(policies, 'rb').read() == before
+        await page.click('#permissions-save')
+        await page.click('#permissions-confirm')
+        await expect(page.locator('#notice')).to_contain_text('Permissions saved')
+        assert app.broker.engine.evaluate('local-agent', 'github:read').auto_approve is True
+        write = app.broker.engine.evaluate('local-agent', 'github:write')
+        assert not write.auto_approve and not write.escalate
+
+
+async def test_temporary_access_is_granted_and_revoked(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, view = app.page, app.page.locator('#grants-view')
+        agent_id = app.broker.agent_registry.list_agents()[0]['id']
+        await page.click('[data-view=grants]')
+        await view.locator('[name=resource]').select_option('github:write')
+        # Writes can never be granted without asking.
+        assert await view.locator('[name=permission] option').all_text_contents() == ['Ask me each time']
+        await view.locator('[name=resource]').select_option('github:read')
+        await view.locator('[name=permission]').select_option('allow')
+        await view.get_by_role('button', name='Review grant').click()
+        assert app.broker.temporary_grants.active_grant(agent_id, 'github:read') is None
+        await view.locator('dialog .primary').click()
+        revoke = view.get_by_role('button', name='Revoke', exact=True)
+        await expect(revoke).to_be_visible()
+        assert app.broker.temporary_grants.active_grant(agent_id, 'github:read') is not None
+        await revoke.click()
+        await view.get_by_role('button', name='Revoke grant').click()
+        await expect(revoke).to_have_count(0)
+        assert app.broker.temporary_grants.active_grant(agent_id, 'github:read') is None
+
+
+@pytest.mark.parametrize('key', [None, 'wrong-key'])
+async def test_without_the_right_key_nothing_is_shown(tmp_path, key):
+    async with opened_app(tmp_path, key=key) as app:
+        waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'private-name', 30))
+        await expect(app.page.locator('#notice')).to_be_visible()
+        await app.page.wait_for_timeout(1500)
+        assert 'private-name' not in await app.page.content()
+        assert app.page.url.endswith('/app')  # the key never stays in the address
+        waiting.cancel()

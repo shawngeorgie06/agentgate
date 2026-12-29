@@ -8,7 +8,7 @@ const supplied = new URLSearchParams(location.hash.slice(1)).get('key');
 if (supplied) { sessionStorage.setItem('agentgate-operator', supplied); history.replaceState(null, '', '/app'); }
 const token = sessionStorage.getItem('agentgate-operator');
 let nextDraftPage = null, draftsGeneration = 0;
-let nextPage = null, pendingId = null, activeView = 'agents', inboxGeneration = 0;
+let nextPage = null, pendingId = null, answered = false, activeView = 'agents', inboxGeneration = 0;
 let viewController = null, viewGeneration = 0;
 let reissueAgentId = null, revokeAgentId = null, revokeAgentName = null;
 function notice(message, error = false) { $('notice').textContent = message; $('notice').classList.toggle('error', error); $('notice').hidden = !message; }
@@ -139,7 +139,8 @@ function renderApproval(pending, waiting = []) {
   // A request can be answered or expire while it is on screen.
   if (selectedApproval && !waiting.some(item => item.id === selectedApproval)) selectedApproval = null;
   renderWaiting(waiting, pending?.id || null);
-  if ((pending?.id || null) === pendingId && $('approval-card').childNodes.length) return;
+  if ((pending?.id || null) === pendingId && !answered && $('approval-card').childNodes.length) return;
+  answered = false;
   const replaced = pendingId && pending && waiting.length && pending.id !== selectedApproval;
   pendingId = pending?.id || null;
   const target = $('approval-card'); target.replaceChildren();
@@ -173,7 +174,8 @@ function renderApproval(pending, waiting = []) {
       actions.querySelectorAll('button').forEach(b => b.disabled = true);
       try { await post('approval', {id, approved}); notice(approved ? 'Approved. Check activity for the result.' : 'Request rejected.'); }
       catch (e) { notice(e.message, true); }
-      pendingId = selectedApproval = null; await pollStatus();
+      // Draw the card again even if this request is still waiting. Keep pendingId, so the next request counts as a replacement.
+      answered = true; selectedApproval = null; await pollStatus();
     }); actions.append(button);
   }
   if (replaced) {

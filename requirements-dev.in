@@ -3,3 +3,4 @@
 -r requirements.in
 pytest>=8.0
 pytest-asyncio>=0.23
+playwright>=1.50  # browser tests of the operator app

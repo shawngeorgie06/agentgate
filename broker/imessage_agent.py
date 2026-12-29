@@ -205,7 +205,7 @@ def _github_plan(prompt, plan):
 
 # Calendar reads are recognised only from the user's own words, never planned by the model. Like the GitHub forms, the
 # whole text must match, so a text that also asks to change something is left to the model, which refuses it.
-_LINK = re.compile(r'(?:\b[a-z][a-z0-9+.-]*://|\bwww\.)\S+', re.IGNORECASE)
+_LINK = re.compile(r'(?:[a-z][a-z0-9+.-]*://|\bwww\.)\S+', re.IGNORECASE)
 _CAL_WHEN = rf'(?:today|tomorrow|this\s+week|next\s+week|{"|".join(_WEEKDAYS)})'
 _CAL_DAY = rf'(?:\s+(?:(?:on|for)\s+)?(?P<when>{_CAL_WHEN}))'
 _CAL_MINE = r'my\s+(?:google\s+)?(?:calendar|schedule|agenda)'
@@ -260,7 +260,8 @@ def _event_line(event, first, after_last, zone):
     """(sort key, day, line) for one event in the user's own time zone, or None when it is not on these days."""
     start, end = event.get('start'), event.get('end')
     # Anyone can put an invitation on the calendar, so its title may not carry a link into this chat.
-    title = _line(_LINK.sub('(link)', _text(event.get('summary'), 480)), 120) or '(no title)'
+    # Links are looked for after hidden characters are gone, or removing those could put one back together.
+    title = _line(_LINK.sub('(link)', _line(event.get('summary'), 480)), 120) or '(no title)'
     try:
         if isinstance(start, dict) and isinstance(start.get('date'), str):
             begins, ends = dt.date.fromisoformat(start['date']), dt.date.fromisoformat(end['date'])
@@ -678,6 +679,8 @@ class MessageAgent:
         return text
 
     async def _run(self, agent_name, identity_guard, prompt, history, style):
+        # Only a text seen in full can be recognised as exactly one plain request.
+        whole = isinstance(prompt, str) and len(prompt) <= PROMPT_LIMIT
         prompt = _bounded(prompt, PROMPT_LIMIT)
         history = _bounded(history, HISTORY_LIMIT)
         style = _bounded(style, STYLE_LIMIT)
@@ -694,7 +697,7 @@ class MessageAgent:
         if draft is not None and DRAFT_CANCEL.fullmatch(prompt):
             self._draft = None
             return DRAFT_CANCELLED, 'completed', 'gmail_reply_draft'
-        calendar = _calendar_plan(prompt)
+        calendar = _calendar_plan(prompt) if whole else None
         try:
             plan = calendar or await self._model.plan(prompt, history)
         except Exception:
@@ -704,7 +707,7 @@ class MessageAgent:
             return INACTIVE_MESSAGE, 'denied', None
         if not isinstance(plan, dict) or not isinstance(plan.get('action'), str):
             return MALFORMED_MESSAGE, 'denied', None
-        plan = calendar or _github_plan(prompt, plan)
+        plan = calendar or (_github_plan(prompt, plan) if whole else plan)
         action = plan['action']
         # While a draft is being gathered, the next text continues it unless it is clearly another request.
         if draft is not None:

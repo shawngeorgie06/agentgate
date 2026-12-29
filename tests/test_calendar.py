@@ -352,7 +352,7 @@ STORED = {'id': 'event12345', 'etag': '"3181161784712000"', 'status': 'confirmed
           'start': {'dateTime': '2026-11-20T09:00:00-05:00'}, 'end': {'dateTime': '2026-11-20T10:00:00-05:00'},
           'hangoutLink': 'https://meet.example.test/private'}
 CHANGE = {'event_id': 'event12345', 'request_id': 'request-1234567890'}
-NOW = {key: STORED[key] for key in ('summary', 'start', 'end', 'location', 'description')}
+NOW = {**{key: STORED[key] for key in ('summary', 'start', 'end', 'location', 'description')}, 'video_call': True}
 
 
 @pytest.mark.asyncio
@@ -389,11 +389,13 @@ async def test_a_change_shows_the_whole_event_and_sends_exactly_what_was_approve
 
 @pytest.mark.asyncio
 async def test_a_cancellation_shows_the_event_and_is_sent_once(tmp_path):
-    stored = {**STORED, 'recurringEventId': 'series12345'}
+    stored = {**STORED, 'recurringEventId': 'series12345', 'endTimeUnspecified': True,
+              'attachments': [{'title': 'notes.pdf'}, {}], 'reminders': {'overrides': [{'method': 'popup', 'minutes': 10}]}}
     broker, calendar, _, tools = broker_tools(tmp_path, [Response(204)], FakeService(events_get=stored))
     task = asyncio.create_task(tools.cancel_event('agent-a', **CHANGE))
     request = await pending(broker)
-    assert json.loads(request.details)['cancel_event'] == {**NOW, 'one_of_a_series': True}
+    assert json.loads(request.details)['cancel_event'] == {
+        **NOW, 'one_of_a_series': True, 'end_time_unspecified': True, 'own_reminders': True, 'attachments': ['notes.pdf', 'Untitled']}
     broker.approvals.resolve(request, True)
     assert await task == {'ok': True, 'data': {'id': 'event12345', 'cancelled': True}}
     (_, options), = calendar._session.calls
@@ -456,6 +458,18 @@ async def test_an_event_edited_while_the_owner_decides_is_left_alone(tmp_path, l
         result = await task
         assert result['ok'] is False and words in result['reason'] and 'uncertain' not in result['reason']
     assert calendar._session.calls == []
+
+
+@pytest.mark.asyncio
+async def test_access_that_ends_after_approval_stops_the_second_look_too(tmp_path):
+    broker, calendar, service, tools = broker_tools(tmp_path, [Response(204)], FakeService(events_get=STORED))
+    active = {'value': True}
+    calendar._credentials.refresh = lambda request: active.update(value=False)  # access ends while the sign-in is renewed
+    task = asyncio.create_task(tools.cancel_event('agent-a', **CHANGE, identity_guard=lambda: active['value']))
+    broker.approvals.resolve(await pending(broker), True)
+    result = await task
+    assert result['ok'] is False and 'no longer active' in result['reason']
+    assert len(service.calls) == 1 and calendar._session.calls == []
 
 
 @pytest.mark.asyncio

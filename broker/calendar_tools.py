@@ -116,7 +116,7 @@ class CalendarTools(ConnectorTools):
             review['cancel_event'] = found['event']
         return await self.write_once(
             agent, 'calendar:write', operation, noun='event', attempt_key=attempt_key, review=review,
-            arguments=arguments, guard=guard, denied=denied,
+            arguments=arguments, guard=guard, denied=denied, looks_first=True,
             failed='Google Calendar could not ' + ('change' if changes else 'cancel') + ' the event.')
 
 

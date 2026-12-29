@@ -278,8 +278,20 @@ def _changeable(item: object) -> dict:
     now = {key: event[key] for key in ('summary', 'start', 'end', 'location') if event.get(key)}
     if isinstance(item.get('description'), str) and item['description']:
         now['description'] = item['description']  # in full: it is shown to the owner, never to the agent
+    if event.get('end_time_unspecified'):
+        now['end_time_unspecified'] = True
     if item.get('recurringEventId'):
         now['one_of_a_series'] = True
+    # What else goes with the event, or tells it apart from one that looks the same.
+    if item.get('hangoutLink') or item.get('conferenceData'):
+        now['video_call'] = True
+    files = item.get('attachments')
+    if files:
+        now['attachments'] = [str(file.get('title') or 'Untitled') if isinstance(file, dict) else 'Untitled'
+                              for file in (files if isinstance(files, list) else [files])]
+    reminders = item.get('reminders')
+    if isinstance(reminders, dict) and reminders.get('overrides'):
+        now['own_reminders'] = True
     return {'etag': item['etag'], 'event': now}
 
 
@@ -502,6 +514,7 @@ class Calendar(SignInState):
                       before_dispatch: Callable[[], None] | None = None):
         if not isinstance(event_id, str) or not re.fullmatch(r'[0-9a-v]{5,1024}', event_id):
             raise CalendarError('The event ID is invalid.')
+        self._renew()
         response = self._write('post', calendar_id, '', before_dispatch, json={**body, 'id': event_id})
         if response.status_code == 409:
             raise CalendarError('An event for this request already exists in Google Calendar.')
@@ -515,24 +528,26 @@ class Calendar(SignInState):
         return lambda: _changeable(service.events().get(**arguments).execute())
 
     def _change_event(self, service, *, calendar_id: str, event_id: str, etag: str, changes: dict,
-                      before_dispatch: Callable[[], None] | None = None):
-        self._check_unchanged(service, calendar_id, event_id, etag)
+                      check_access: Callable[[], None], before_dispatch: Callable[[], None] | None = None):
+        self._check_unchanged(service, calendar_id, event_id, etag, check_access)
         response = self._write('patch', calendar_id, event_id, before_dispatch, etag=etag, json=changes)
         self._refuse_if_gone_or_changed(response)
         # Only the ID: the agent may not have permission to read the calendar.
         return {'id': self._written(response)['id'], 'changed': sorted(changes)}
 
     def _cancel_event(self, service, *, calendar_id: str, event_id: str, etag: str,
-                      before_dispatch: Callable[[], None] | None = None):
-        self._check_unchanged(service, calendar_id, event_id, etag)
+                      check_access: Callable[[], None], before_dispatch: Callable[[], None] | None = None):
+        self._check_unchanged(service, calendar_id, event_id, etag, check_access)
         response = self._write('delete', calendar_id, event_id, before_dispatch, etag=etag)
         self._refuse_if_gone_or_changed(response)
         if response.status_code not in (200, 204):
             self._written(response)
         return {'id': event_id, 'cancelled': True}
 
-    def _check_unchanged(self, service, calendar_id: str, event_id: str, etag: str):
+    def _check_unchanged(self, service, calendar_id: str, event_id: str, etag: str, check_access: Callable[[], None]):
         """Look again just before sending. Google documents If-Match for deleting, but not for a partial change."""
+        self._renew()  # first, so that nothing slow comes between looking and sending
+        check_access()
         current = service.events().get(calendarId=validate_calendar_id(calendar_id), eventId=validate_event_id(event_id)).execute()
         if not isinstance(current, dict) or current.get('etag') != etag:
             raise CalendarError(_EDITED, nothing_happened=True)
@@ -544,16 +559,18 @@ class Calendar(SignInState):
         if response.status_code in (404, 410):
             raise CalendarError('That event no longer exists, so nothing was changed.', nothing_happened=True)
 
-    def _write(self, method: str, calendar_id: str, event_id: str, before_dispatch, *, etag: str | None = None, json=None):
-        """Send one request that changes the calendar, exactly once and without telling anyone else."""
-        path = f'{API_BASE}/calendars/{quote(validate_calendar_id(calendar_id), safe="")}/events'
-        if event_id:
-            path += '/' + quote(validate_event_id(event_id), safe='')
+    def _renew(self):
         if self._credentials is None:
             raise CalendarError(NOT_CONNECTED)
         # Renew immediately before dispatch so an approval wait or near-expiry
         # token does not require retrying a write.
         self._refresh()
+
+    def _write(self, method: str, calendar_id: str, event_id: str, before_dispatch, *, etag: str | None = None, json=None):
+        """Send one request that changes the calendar, exactly once and without telling anyone else."""
+        path = f'{API_BASE}/calendars/{quote(validate_calendar_id(calendar_id), safe="")}/events'
+        if event_id:
+            path += '/' + quote(validate_event_id(event_id), safe='')
         if before_dispatch is not None:
             before_dispatch()
         if self._suspended:

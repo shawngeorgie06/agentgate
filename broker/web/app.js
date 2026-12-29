@@ -257,6 +257,7 @@ async function toggleNotifications() {
 function eventTime(value, ending) {
   if (value.date) return (ending ? 'Before ' : '') + value.date + ' (all day)';
   const at = new Date(value.dateTime), zone = value.timeZone ? ` · ${value.timeZone}` : '';
+  if (/\.\d*[1-9]/.test(value.dateTime)) return value.dateTime + zone;  // parts of a second would be lost below
   const parts = {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
     ...(at.getSeconds() ? {second: '2-digit'} : {}), ...(zone ? {timeZone: value.timeZone} : {})};
   try { return at.toLocaleString(undefined, parts) + zone; } catch (_) { return String(value.dateTime) + zone; }  // a zone this browser does not know
@@ -264,15 +265,21 @@ function eventTime(value, ending) {
 // Everything about the event that is there now and, beside it, everything that would be sent.
 function eventReview(card, preview) {
   const now = preview.cancel_event || preview.change_event.now, change = preview.change_event?.change || {};
-  detail(card, 'Account', preview.account); detail(card, 'Calendar', preview.calendar_id);
+  detail(card, 'Account', preview.account); detail(card, 'Calendar', preview.calendar_id); detail(card, 'Event ID', preview.event_id);
   if (now.one_of_a_series) detail(card, 'Applies to', 'This date only. The rest of the series stays.');
   const read = (key, value) => key === 'start' || key === 'end' ? eventTime(value, key === 'end') : shown(value);
   for (const [key, label] of [['summary', 'Title'], ['start', 'Starts'], ['end', 'Ends'], ['location', 'Location'], ['description', 'Description']]) {
     const has = now[key] !== undefined;
-    if (!(key in change)) { if (has) detail(card, label, read(key, now[key])); continue; }
-    detail(card, `${label} now`, has ? read(key, now[key]) : 'None'); detail(card, `${label} after`, change[key] === '' ? 'Removed' : read(key, change[key]));
+    if (!(key in change)) { if (has) detail(card, label, key === 'end' && now.end_time_unspecified ? 'Not set' : read(key, now[key])); continue; }
+    // Nothing there and removing get labels of their own, so that no text an agent writes can look the same.
+    if (has && !(key === 'end' && now.end_time_unspecified)) detail(card, `${label} now`, read(key, now[key])); else detail(card, `${label} is now`, 'not set');
+    if (change[key] === '') detail(card, `${label} will be`, 'removed'); else detail(card, `${label} after`, read(key, change[key]));
     card.lastElementChild.classList.add('changed');
   }
+  if (now.attachments) detail(card, 'Attached', shown(now.attachments.join('\n')));
+  const also = [now.video_call && 'a video call', now.own_reminders && 'reminders of its own'].filter(Boolean);
+  if (also.length) detail(card, 'Also has', also.join(' and '));
+  card.append(node('p', 'Anyone who can see this calendar will see the change. Nobody is sent an email about it.', 'hint'));
 }
 function renderApproval(pending, waiting = []) {
   // A request can be answered or expire while it is on screen.

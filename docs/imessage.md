@@ -1,6 +1,6 @@
 # iMessage assistant
 
-AgentGate can answer questions over iMessage and ask you to approve agent requests by text. You talk to it in a Messages conversation with yourself. The assistant can check and read Gmail and GitHub, list Google Calendar events, and create reply drafts in Gmail when explicitly requested. It cannot send email from an assistant command, create issues, comments or calendar events, read pull requests, edit existing drafts, or delete data. Sending email and creating GitHub issues or comments still require approval in AgentGate. Eligible requests can be approved by text; sending a threaded reply draft requires dashboard approval.
+AgentGate can answer questions over iMessage and ask you to approve agent requests by text. You talk to it in a Messages conversation with yourself. The assistant can check and read Gmail and GitHub, list Google Calendar events, and create reply drafts in Gmail when explicitly requested. It cannot send email from an assistant command, create issues or comments, add, change or cancel calendar events, read pull requests, edit existing drafts, or delete data. Sending email, creating GitHub issues or comments, and adding, changing or cancelling calendar events still require approval in AgentGate. Eligible requests can be approved by text; sending a threaded reply draft requires dashboard approval.
 
 ## Requirements
 

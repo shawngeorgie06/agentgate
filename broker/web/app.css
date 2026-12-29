@@ -151,7 +151,7 @@ button.map-agent:hover { text-decoration: underline; text-underline-offset: 3px;
 .notify:has(> :not([hidden])) { margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--rule); }
 #queue { margin: 0; color: var(--soft); font-size: 14px; }
 #queue:has(button:not([hidden])) { margin-top: 20px; }
-#map:focus { outline: none; }
+#map:focus-visible { outline: 3px solid var(--ink); outline-offset: -6px; }
 #notify-button, #queue-next { min-height: 32px; padding: 0; border: 0; background: none; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
 
 /* Agents */

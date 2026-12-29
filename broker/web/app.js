@@ -21,8 +21,10 @@ let viewController = null, viewGeneration = 0;
 let reissueAgentId = null, revokeAgentId = null, revokeAgentName = null;
 function notice(message, error = false) { $('notice').textContent = message; $('notice').classList.toggle('error', error); $('notice').hidden = !message; }
 async function api(action, options = {}) {
+  const changing = options.method === 'POST';
   const response = await fetch('/api/' + action, { ...options, headers: { Authorization: 'Bearer ' + token, ...(options.body ? {'Content-Type': 'application/json'} : {}) } });
   const result = await response.json();
+  if (changing) loadAccess();  // it may have changed what agents may do
   if (!response.ok || !result.ok) throw new Error(result.reason || 'Request failed.');
   return result.data;
 }
@@ -105,7 +107,7 @@ async function loadDrafts(pageToken = null) {
     }); card.append(button); list.append(card);
   }
 }
-let selectedApproval = null, chosenAgent = null, access = null, waitingNow = [], lastUse = null;
+let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessGeneration = 0, waitingNow = [], lastUse = null;
 function selectApproval(id) { selectedApproval = id; if (activeView !== 'approvals') showView('approvals'); pollStatus().catch(e => notice(e.message, true)); }
 const map = createMap($('map'), {
   onRequest: selectApproval, onMore: () => showView('agents'),
@@ -122,18 +124,24 @@ function updateMap() {
     onlyWaiting: narrow.matches && activeView === 'approvals' && waitingNow.length > 0, height: narrow.matches ? 0 : 520});
   const left = $('time-left'), item = waitingNow.find(row => row.id === pendingId);
   if (left && item) left.textContent = timeLeft(item.expires_at);
-  const asker = document.querySelector('.asker b'); if (asker) asker.className = 'agent-' + colorOf(access?.agents || [], asker.textContent);
+  const asker = document.querySelector('.asker b'); if (asker) asker.className = 'agent-' + colorOf(access.agents, asker.textContent);
 }
 narrow.addEventListener('change', updateMap);
 async function loadAccess() {
   if (!token || document.hidden || !$('map').clientWidth) return;
+  const generation = ++accessGeneration;
   try {
     const {used, ...rest} = await api('access');
-    access = rest; updateMap();
+    if (generation !== accessGeneration) return;
+    access = {...rest, known: true}; updateMap();
     const fresh = lastUse === null ? [] : used.filter(item => item.at > lastUse);
     lastUse = used[0]?.at || lastUse || '';
     if (fresh.length) map.used(fresh[0].agent, fresh[0].resource);
-  } catch (_) { /* the status check says when the broker is gone */ }
+  } catch (_) {
+    if (generation !== accessGeneration) return;
+    // Show no access rather than access that may be gone. Waiting requests stay on the map.
+    access = {agents: [], services: [], known: false}; updateMap();
+  }
 }
 const macOn = 'Mac notifications are on, even when this page is closed.';
 const notifications = {
@@ -350,7 +358,7 @@ async function pollStatus() {
     currentMode = status.mode; $('mode-button').disabled = false;
     $('mode-label').textContent = status.mode === 'auto' ? 'Agents follow your saved permissions' : 'Agents ask you every time'; $('mode-button').textContent = status.mode === 'auto' ? 'Ask me every time' : 'Use my permissions';
     waitingNow = status.waiting; notifications.update(status.waiting, status.mac_notifications, changes); renderApproval(status.pending, status.waiting); updateMap();
-    if (++polls % 4 === 0 || waitingNow.some(item => item.agent !== 'operator' && !access?.agents.some(agent => agent.id === item.agent))) loadAccess();
+    if (++polls % 4 === 0 || waitingNow.some(item => item.agent !== 'operator' && !access.agents.some(agent => agent.id === item.agent))) loadAccess();
   } catch (e) {
     $('layout').classList.add('offline'); $('connection-label').textContent = 'Not connected to AgentGate.';
     disconnected = true; currentMode = null; $('mode-button').disabled = true;
@@ -451,7 +459,7 @@ $('reissue-form').addEventListener('submit', async e => {
 $('mode-button').addEventListener('click', async () => {
   if (!currentMode) return;
   const mode = currentMode === 'auto' ? 'manual' : 'auto'; $('mode-button').disabled = true;
-  try { await post('mode', {mode}); notice((mode === 'auto' ? 'Your saved permissions are in effect.' : 'Every agent request now asks you.') + ' Waiting agent requests were cancelled.'); await pollStatus(); await loadAccess(); }
+  try { await post('mode', {mode}); notice((mode === 'auto' ? 'Your saved permissions are in effect.' : 'Every agent request now asks you.') + ' Waiting agent requests were cancelled.'); await pollStatus(); }
   catch (e) { notice(e.message, true); }
   finally { $('mode-button').disabled = !currentMode; }
 });
@@ -464,5 +472,11 @@ $('compose-form').addEventListener('submit', async e => {
   catch(e) { notice(e.message + ' Check Gmail before saving again; the draft may have been created.', true); $('compose-dialog').close(); }
 });
 if (!token) { notice('Open AgentGate using the operator launcher to unlock this window.', true); showLocked(); }
-else { showView('approvals'); pollStatus(); notifications.label(); new Worker('/app/timer.js').onmessage = pollStatus; }
+else {
+  showView('approvals'); pollStatus();
+  // Asks the services once whether the saved sign-ins still work. The map leads only to those that do.
+  api('connections').then(loadAccess).catch(() => {});
+  document.addEventListener('visibilitychange', loadAccess);
+  notifications.label(); new Worker('/app/timer.js').onmessage = pollStatus;
+}
 function showLocked() { empty($('approval-card'), 'Locked.'); document.querySelectorAll('.nav-item').forEach(item => item.disabled = true); }

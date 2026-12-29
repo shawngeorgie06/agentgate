@@ -87,6 +87,7 @@ async def _settled_to_thread(function, *args):
 def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *, github=None, calendar=None):
     permissions = Permissions(broker)
     open_requests = {}  # code -> when it expires
+    checked = {}  # service -> its connection status when it was last asked
     gmail_mutation_lock = asyncio.Lock()
     github_mutation_lock = asyncio.Lock()
     calendar_mutation_lock = asyncio.Lock()
@@ -179,15 +180,18 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                                     'credential': pending.credential, 'expires_at': pending.expires_at,
                                     'preview': details} if pending else None}
             elif request.method == 'GET' and action == 'access':
+                # A saved sign-in counts until the service refuses it. This asks no service itself.
                 stored = broker.store.list_names()
                 if tools.gmail._factory is not None:
                     stored = [*stored, TOKEN_NAME]  # sample mail
                 # Only that access was used, and when: the map shows it as movement.
                 used = [{'agent': row.get('agent'), 'resource': row.get('credential_requested'), 'at': row.get('timestamp')}
                         for row in await asyncio.to_thread(broker.audit.recent, 20) if row.get('decision') == 'completed']
-                data = {'agents': await asyncio.to_thread(overview, broker), 'used': used,
+                # Not in a thread: the first read of the mode creates its file, and status reads it too.
+                data = {'agents': overview(broker), 'used': used,
                         'services': [{'id': service.id, 'label': service.label,
-                                      'connected': SERVICE_TOKENS[service.id] in stored} for service in SERVICES.values()]}
+                                      'connected': SERVICE_TOKENS[service.id] in stored
+                                      and checked.get(service.id) != 'needs_reconnect'} for service in SERVICES.values()]}
             elif request.method == 'GET' and action == 'agents':
                 registry = getattr(broker, 'agent_registry', None)
                 data = {'agents': registry.list_agents() if registry is not None else [],
@@ -202,6 +206,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                 active_agents = [agent for agent in registry.list_agents()
                                  if agent.get('status') == 'active'] if registry is not None else []
                 grants_store = getattr(broker, 'temporary_grants', None)
+                checked.update({info['service']: info['status'] for info in (gmail_info, github_info, calendar_info)})
                 live_grants = grants_store.list_grants() if grants_store is not None else []
                 for service_info in (gmail_info, github_info, calendar_info):
                     service = service_info['service']

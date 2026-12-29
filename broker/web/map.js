@@ -12,6 +12,7 @@ const WAITING = {
   'gmail:read': 'Read mail', 'gmail:draft': 'Work on a draft', 'gmail:send': 'Send an email',
   'github:read': 'Read GitHub', 'github:write': 'Post on GitHub', 'calendar:read': 'Read your calendar', 'calendar:write': 'Add an event',
 };
+const NAMES = {gmail: 'Gmail', github: 'GitHub', calendar: 'Google Calendar'};
 const COLORS = 6, MOST_AGENTS = 6, FULL = 40, THIN = 6, SWELL = 110;
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -68,8 +69,7 @@ export function createMap(target, {onRequest, onAgent, onMore}) {
     const ends = services.map(service => ({...service}));
     const end = item => {
       const id = item.credential.split(':')[0];
-      if (LOGOS[id] && ends.some(service => service.id === id)) return id;
-      const [other, label] = isRule(item.credential) ? ['rules', 'Your rules'] : ['keys', 'API keys'];
+      const [other, label] = NAMES[id] ? [id, NAMES[id]] : isRule(item.credential) ? ['rules', 'Your rules'] : ['keys', 'API keys'];
       if (!ends.some(service => service.id === other)) ends.push({id: other, label, connected: true});
       return other;
     };
@@ -156,7 +156,7 @@ export function createMap(target, {onRequest, onAgent, onMore}) {
       item.style.top = endY[service.id] + 'px'; item.style.left = right + (small ? 6 : 0) + 'px'; target.append(item);
     }
     if (hidden) { const more = node('button', `${hidden} more ${hidden === 1 ? 'agent' : 'agents'}`, 'map-more'); more.addEventListener('click', onMore); target.append(more); }
-    if (!rows.length) target.append(node('p', 'No agents yet. Add one under Agents.', 'map-empty'));
+    if (!rows.length) target.append(node('p', data.known ? 'No agents yet. Add one under Agents.' : data.known === false ? 'What your agents may do could not be loaded.' : '', 'map-empty'));
     drawGate();
     if (focused) target.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
   }
@@ -209,7 +209,7 @@ export function createMap(target, {onRequest, onAgent, onMore}) {
     update(next) {
       data = {...data, ...next};
       if (!data.agents || !data.waiting) return;
-      const key = JSON.stringify([data.agents, data.services, data.mode, data.waiting, data.current, data.selected, data.height, data.onlyWaiting]);
+      const key = JSON.stringify([data.agents, data.services, data.known, data.mode, data.waiting, data.current, data.selected, data.height, data.onlyWaiting]);
       if (key !== drawn) { drawn = key; draw(); }
       target.querySelectorAll('.map-request').forEach(label => { const item = data.waiting.find(row => row.id === label.dataset.id), text = timeLeft(item?.expires_at); if (label.lastChild.textContent !== text) label.lastChild.textContent = text; });
     },

@@ -409,8 +409,7 @@ async def test_the_map_shows_what_agents_may_do_and_opens_waiting_requests(tmp_p
         # one gap in the gate, and one line through it.
         await expect(page.locator('.map-agent')).to_have_text('local-agent')
         await expect(page.locator('.map-line')).to_have_count(3)
-        name = await page.locator('.map-agent').get_attribute('aria-label')
-        assert name == 'local-agent. May use without asking: Gmail. Asks first: Gmail.'
+        await expect(page.locator('.map-agent')).to_have_attribute('aria-label', 'local-agent. May use without asking: Gmail. Asks first: Gmail.')
         assert await page.evaluate(GAPS) == 1
         first = asyncio.create_task(app.broker.approvals.submit('local-agent', 'gmail:send', 30))
         second = asyncio.create_task(app.broker.approvals.submit('local-agent', 'a-key', 30))
@@ -470,3 +469,30 @@ async def test_every_waiting_request_can_be_chosen_on_the_map(tmp_path):
         await expect(app.page.locator('#approval-card')).to_contain_text('key-6')
         for task in waiting:
             task.cancel()
+
+
+async def test_without_the_access_the_map_shows_requests_but_no_access(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, agent = app.page, app.page.locator('.map-agent')
+        await expect(page.locator('.map-gate')).to_have_count(2)
+        await page.route('**/api/access', lambda route: route.abort())
+        waiting = [asyncio.create_task(app.broker.approvals.submit('local-agent', name, 30)) for name in ('first-key', 'gmail:send')]
+        await expect(page.locator('.map-gate')).to_have_count(1, timeout=12000)
+        await expect(agent).to_have_text('local-agent')
+        assert await agent.get_attribute('aria-label') is None
+        await page.reload()
+        await expect(page.locator('.map-request')).to_have_count(2)
+        await page.locator('.map-request', has_text='Send an email').click()
+        await expect(page.locator('#approval-card')).to_contain_text('gmail:send')
+        for task in waiting:
+            task.cancel()
+
+
+async def test_a_revoked_agent_leaves_the_map(tmp_path):
+    async with opened_app(tmp_path) as app:
+        await expect(app.page.locator('.map-agent')).to_have_count(1)
+        await app.page.click('[data-view=agents]')
+        await app.page.get_by_role('button', name='Revoke access').click()
+        await app.page.click('#confirm-revoke')
+        await expect(app.page.locator('.map-agent')).to_have_count(0, timeout=3000)
+        await expect(app.page.locator('.map-empty')).to_contain_text('No agents yet')

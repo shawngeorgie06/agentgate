@@ -132,7 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
     api_request.add_argument('--query', action='append', default=[], metavar='NAME=VALUE', help='repeat for several values')
     api_request.add_argument('--body-file', help='UTF-8 JSON file, or - to read stdin')
     api_request.add_argument('--request-id', default='', help='stable URL-safe ID; required for changes that need approval')
-    calendar = commands.add_parser('calendar', help='read Google Calendar, or request event creation')
+    calendar = commands.add_parser('calendar', help='read Google Calendar, or ask to add, change or cancel an event')
     calendar_commands = calendar.add_subparsers(dest='calendar_command', required=True)
     calendars = calendar_commands.add_parser('calendars', help='list calendars visible to the connected account')
     calendars.add_argument('--limit', type=int, default=50)
@@ -157,6 +157,19 @@ def build_parser() -> argparse.ArgumentParser:
     create_event.add_argument('--description-file', help='UTF-8 file with the event description')
     create_event.add_argument('--calendar-id', default='primary')
     create_event.add_argument('--request-id', required=True, help='stable URL-safe ID reused for retries of this logical event')
+    change_event = calendar_commands.add_parser('change-event', help='request operator approval to change one event without other people')
+    change_event.add_argument('event_id')
+    change_event.add_argument('--summary')
+    change_event.add_argument('--start', help='RFC 3339 time with offset, or YYYY-MM-DD for an all-day event; needs --end')
+    change_event.add_argument('--end', help='RFC 3339 time with offset, or YYYY-MM-DD (exclusive); needs --start')
+    change_event.add_argument('--time-zone', default='')
+    change_event.add_argument('--location', help='use an empty text to remove it')
+    change_event.add_argument('--description-file', help='UTF-8 file with the new event description')
+    cancel_event = calendar_commands.add_parser('cancel-event', help='request operator approval to cancel one event without other people')
+    cancel_event.add_argument('event_id')
+    for command in (change_event, cancel_event):
+        command.add_argument('--calendar-id', default='primary')
+        command.add_argument('--request-id', required=True, help='URL-safe ID for this one change; use a new one for the next')
     return parser
 
 
@@ -239,9 +252,13 @@ async def execute(args: argparse.Namespace) -> dict:
         elif args.calendar_command == 'freebusy':
             tool = 'calendar.freebusy'
             values.update(time_min=args.time_min, time_max=args.time_max, calendar_ids=args.calendar_ids)
+        elif args.calendar_command == 'cancel-event':
+            tool = 'calendar.cancel_event'
+            values.update(event_id=args.event_id, calendar_id=args.calendar_id, request_id=args.request_id)
         else:
-            tool = 'calendar.create_event'
-            description = ''
+            changing = args.calendar_command == 'change-event'
+            tool = 'calendar.change_event' if changing else 'calendar.create_event'
+            description = None if changing else ''
             if args.description_file:
                 try:
                     description = Path(args.description_file).expanduser().read_text(encoding='utf-8')
@@ -249,7 +266,7 @@ async def execute(args: argparse.Namespace) -> dict:
                     raise AgentClientError('Cannot read the event description. Supply an existing UTF-8 file with --description-file.') from None
             values.update(summary=args.summary, start=args.start, end=args.end, time_zone=args.time_zone,
                           location=args.location, description=description, calendar_id=args.calendar_id,
-                          request_id=args.request_id)
+                          request_id=args.request_id, **({'event_id': args.event_id} if changing else {}))
     else:
         tool = 'gmail.send_draft'
         values.update(draft_id=args.draft_id)
@@ -313,6 +330,8 @@ def run(argv: list[str]) -> int:
         result['notice'] = 'Check the service and the broker before retrying; the request may have been carried out. If you gave a request ID, reusing it never sends a duplicate.'
     if uncertain and args.command == 'calendar' and args.calendar_command == 'create-event':
         result['notice'] = 'Check Google Calendar and the broker terminal before retrying. Reuse the same request ID, which never creates a duplicate; the event may have been created. Use a new ID only once you have confirmed that it was not.'
+    if uncertain and args.command == 'calendar' and args.calendar_command in ('change-event', 'cancel-event'):
+        result['notice'] = 'Check Google Calendar and the broker before retrying; the event may have been changed. Reusing the same request ID never sends it twice.'
     print(json.dumps(result, ensure_ascii=True))
     return 0 if result.get('ok') else 1
 

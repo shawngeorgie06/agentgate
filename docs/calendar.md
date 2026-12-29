@@ -21,6 +21,8 @@ The app looks for the client file at `GMAIL_CLIENT_PATH`, or `oauth-client.json`
 | `calendar.events` | `calendar:read` | Events between two times, recurring events expanded and sorted by start. `my_response` is your own answer to an invitation, and `event_type` tells ordinary events from focus time, birthdays and similar. Up to 100 per page, over a range of at most 366 days |
 | `calendar.freebusy` | `calendar:read` | Busy intervals for up to 20 calendars over at most 62 days |
 | `calendar.create_event` | `calendar:write` | Create one event. Always needs approval |
+| `calendar.change_event` | `calendar:write` | Change the title, time, location or description of one event. Always needs approval |
+| `calendar.cancel_event` | `calendar:write` | Cancel one event. Always needs approval |
 
 Times are RFC 3339 with an offset, such as `2026-11-20T09:00:00-05:00` or `2026-11-20T14:00:00Z`. For an all-day event, give `start` and `end` as `YYYY-MM-DD`. The end date is exclusive, so a one-day event on 20 November ends on `2026-11-21`. `time_zone` is optional and takes an IANA name such as `America/New_York`. An event can last at most 31 days.
 
@@ -30,9 +32,22 @@ Results contain only the fields an agent needs: ID, status, title, location, lin
 
 Every event needs your approval, in AUTO and MANUAL mode alike. The approval card shows the connected Google account, the exact calendar, and the event body that will be sent. Changing the request after it is submitted has no effect. If Google Calendar is reconnected or disconnected after you approve, the event is not created.
 
-Version 1 cannot add attendees, so no invitations are ever sent; AgentGate also passes `sendUpdates=none`. New events turn off the calendar's default reminders (`reminders.useDefault: false`), because those can include email notifications. It cannot edit or delete events either.
+Version 1 cannot add attendees, so no invitations are ever sent; AgentGate also passes `sendUpdates=none`. New events turn off the calendar's default reminders (`reminders.useDefault: false`), because those can include email notifications.
 
 Each request needs a stable `request_id` of 16–128 letters, numbers, underscores or hyphens. AgentGate derives the Google event ID from the agent and request ID, and records a hashed attempt in the encrypted ledger just before the single request goes to Google. If the result is uncertain, for example because the connection dropped, check Google Calendar first. The ledger refuses that request ID from then on, even after a restart, and Google rejects a duplicate event ID. If the event is there, you are done. If you have confirmed it is not, submit it again with a new request ID. Do not use a new ID while the outcome is still unknown, because that could create a duplicate. Failures before the request goes out, such as an expired Google sign-in, are not recorded, so the same ID still works. One exception is access changing in the instant the attempt is being recorded. Nothing is sent, but the ID is used up, so confirm the event is missing and submit a new ID. AgentGate never retries event creation on its own.
+
+## Changing and cancelling
+
+AgentGate looks the event up first, and the approval card shows its title, times, location, description, attachment names, and whether it has a video call or reminders of its own. For a change, each new value stands beside the one it replaces. Only the fields the agent named are sent. An empty location or description removes it, and the reminders stay as they are, so an email reminder on a moved event comes at its new time.
+
+- **If the event is edited while you decide**, nothing is changed. AgentGate looks at the event again just before sending and stops if it is different. It also tells Google which version you approved, so that Google can refuse any other. Google documents that check for cancelling but not for changing, so an edit in the moment between AgentGate's look and a change might not be noticed. When AgentGate or Google does notice, the agent has to ask again.
+- **Events with other people are refused:** any event with a guest, or that someone else organizes. The change would reach their calendars. People you share a whole calendar with will see every change in it, and Google may notify them if they turned that on. The card says so.
+- **For a repeating event**, only a single date can be changed or cancelled, and the card says so. The whole series cannot.
+- The time of an event that has no end time set cannot be changed.
+- Birthdays, focus time, out of office and similar entries are refused.
+- Google keeps a cancelled event in the calendar's bin for about 30 days.
+
+These tools take a `request_id` like event creation does, and use the same record: one ID is sent at most once. When Google says that nothing was changed, the reply says that too; ask again with a new ID. The reply never contains the event itself, because the agent may not be allowed to read your calendar. An agent that may write but not read can still learn from a refusal that an event exists and why it was refused, but only if it already has the event's ID.
 
 ## Agent commands
 
@@ -42,9 +57,12 @@ Each request needs a stable `request_id` of 16–128 letters, numbers, underscor
 .venv/bin/python -m cli.agent --token-file /private/path/agent.token calendar freebusy 2026-11-20T09:00:00-05:00 2026-11-20T18:00:00-05:00
 .venv/bin/python -m cli.agent --token-file /private/path/agent.token calendar create-event 'Dentist' \
   2026-11-20T09:00:00-05:00 2026-11-20T10:00:00-05:00 --request-id dentist-2026-11-20-0900
+.venv/bin/python -m cli.agent --token-file /private/path/agent.token calendar change-event EVENT_ID \
+  --start 2026-11-21T09:00:00-05:00 --end 2026-11-21T10:00:00-05:00 --request-id dentist-move-to-the-21st
+.venv/bin/python -m cli.agent --token-file /private/path/agent.token calendar cancel-event EVENT_ID --request-id dentist-cancel-0001
 ```
 
-`create-event` also takes `--time-zone`, `--location`, `--description-file` and `--calendar-id`. `events` and `freebusy` take `--calendar-id`; `freebusy` accepts it more than once.
+`change-event` takes `--summary`, `--start` and `--end`, `--time-zone`, `--location`, `--description-file` and `--calendar-id`. `create-event` also takes `--time-zone`, `--location`, `--description-file` and `--calendar-id`. `events` and `freebusy` take `--calendar-id`; `freebusy` accepts it more than once.
 
 ## Permissions
 

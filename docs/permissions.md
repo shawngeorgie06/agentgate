@@ -13,7 +13,7 @@ The initial selections reflect policy evaluation at the current time. Saving cre
 
 If matching time-window rules exist, the app lists them and leaves all new choices unselected. Choose each one, and tick **Replace these with rules that apply at all times**. The save API also requires that acknowledgement. The review dialog describes the all-time effect. This editor does not create schedules; keep scheduled access in YAML if needed instead of saving all-time replacements.
 
-AUTO mode follows the saved choices. MANUAL mode still asks for allowed reading and drafting; **Never** stays denied. Every send, GitHub issue or comment creation and calendar event creation requires approval in both modes.
+AUTO mode follows the saved choices. MANUAL mode still asks for allowed reading and drafting; **Never** stays denied. Every send, GitHub issue or comment creation and calendar change requires approval in both modes.
 
 ## Changes take effect immediately
 
@@ -29,6 +29,6 @@ Only the independent operator credential can inspect or modify permissions. Agen
 
 ## GitHub, Google Calendar and temporary grants
 
-GitHub Read permits repository metadata, files, issues, pull requests, comments and Actions runs; Write permits creating issues and comments only after approval or denies both. Google Calendar Read permits listing calendars, events and free/busy times; Write permits event creation only after approval or denies it. Saving one service's rules preserves the other services' rules.
+GitHub Read permits repository metadata, files, issues, pull requests, comments and Actions runs; Write permits creating issues and comments only after approval or denies both. Google Calendar Read permits listing calendars, events and free/busy times; Write permits adding, changing and cancelling events only after approval or denies it. Saving one service's rules preserves the other services' rules.
 
 An explicit operator grant in Temporary access overrides one baseline permission, including **Never**, until its expiry or revocation. Sends, GitHub writes and calendar writes offer **Ask me each time** only. The private identity database stores grant history and UTC expiry; grants never rewrite policy YAML. Dispatch checks identity, policy revision, access mode, current time-window eligibility, and captured grant expiry again. Requests whose access changed must be submitted anew.

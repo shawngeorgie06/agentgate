@@ -9,11 +9,11 @@ It runs on your own machine. On macOS it can run in the background as a login se
 - **Encrypted credential store:** Argon2id key derivation and AES-256-GCM encryption, with a per-credential salt and nonce. Gmail, GitHub and Google Calendar tokens never leave the broker.
 - **Agent identities:** each agent gets its own bearer credential, which can expire, be replaced or be revoked without a restart. A caller can't claim a different identity by passing another agent name.
 - **Policies and permissions:** YAML policies with time windows and auto-approval rules for API keys. Per-agent allow, ask or deny rules for Gmail, GitHub and Google Calendar, plus temporary grants of 1–1440 minutes.
-- **Approvals:** sending email, creating GitHub issues and comments, creating calendar events and adding policies always need your approval. Everything else follows the current mode (AUTO or MANUAL) and the matching policy.
+- **Approvals:** sending email, creating GitHub issues and comments, adding, changing or cancelling calendar events and adding policies always need your approval. Everything else follows the current mode (AUTO or MANUAL) and the matching policy.
 - **API keys without exposure:** link a key to one API address and AgentGate makes the calls. Agents never see the key.
 - **Gmail:** search, read and create drafts. Sending a draft needs approval.
 - **GitHub:** list repositories and issues, read files, and read pull requests with their diffs, reviews, comments and Actions runs. Creating an issue or a comment needs approval.
-- **Google Calendar:** list calendars and events and check free/busy times. Creating an event needs approval, and no invitations are sent.
+- **Google Calendar:** list calendars and events and check free/busy times. Adding, changing or cancelling an event needs approval, and no invitations are sent.
 - **Operator app:** a local browser UI at `http://127.0.0.1:8765/app` for agents, connections, permissions, temporary access, inbox and drafts, approvals and recent activity.
 - **iMessage assistant:** ask about your email, GitHub and calendar, draft email replies, and approve requests by texting yourself. It uses Apple's on-device model.
 - **macOS background service:** a per-user LaunchAgent with the vault unlock saved in your Keychain, plus a small native `AgentGate.app` opener and optional [notifications](docs/background.md#notifications) when a request is waiting.
@@ -124,6 +124,7 @@ Disconnecting only removes the local credential. To revoke access at Google or G
 | `github.create_comment` | Comment on one issue or pull request; always needs approval of the exact place and text |
 | `calendar.calendars`, `calendar.events`, `calendar.freebusy` | Calendars, events in a time range, busy intervals |
 | `calendar.create_event` | Create one event with no attendees; always needs approval of the exact event |
+| `calendar.change_event`, `calendar.cancel_event` | Change or cancel one event that involves nobody else; always needs approval |
 
 Identity comes from the bearer credential (HTTP) or the launcher's configured identity (STDIO). An optional agent-name argument is only an assertion, and it must match.
 
@@ -138,7 +139,7 @@ Agents that don't speak MCP can use `cli.agent` against the running broker:
 .venv/bin/python -m cli.agent --token-file /private/path/agent.token github read-file OWNER REPO README.md
 ```
 
-The commands are `status`, `search`, `read`, `draft`, `send-draft`, `github {account,repos,repo,read-file,issues,create-issue,pulls,pull,pull-files,pull-reviews,pull-review-comments,comments,workflow-runs,comment}`, `api {list,request}` and `calendar {calendars,events,freebusy,create-event}`. Creating an issue, comment or event needs a stable `--request-id`. Reuse that same ID when you check on an uncertain request: an encrypted ledger blocks a second dispatch, even across restarts. AgentGate never retries a send or the creation of an issue, comment or event automatically.
+The commands are `status`, `search`, `read`, `draft`, `send-draft`, `github {account,repos,repo,read-file,issues,create-issue,pulls,pull,pull-files,pull-reviews,pull-review-comments,comments,workflow-runs,comment}`, `api {list,request}` and `calendar {calendars,events,freebusy,create-event,change-event,cancel-event}`. Creating an issue or comment, and any change to a calendar, needs a stable `--request-id`. Reuse that same ID when you check on an uncertain request: an encrypted ledger blocks a second dispatch, even across restarts. AgentGate never retries a send, a new issue or comment, or a calendar change automatically.
 
 ## iMessage assistant
 
@@ -185,7 +186,7 @@ Gmail, GitHub and Google Calendar access for each agent is set in the app's **Pe
 - **AUTO:** policies with `auto_approve: true` are granted immediately. Everything else escalates.
 - **MANUAL:** every API-key request escalates, and so do Gmail, GitHub and Google Calendar reads and drafts.
 
-Sends, new issues, comments and events, and policy changes always ask, whatever the mode. A policy an agent proposes can never override a rule that denies. Switch modes in the app, or by entering `s` in terminal mode. The mode is saved to `state/mode.json` and read fresh on every request. If that file is damaged, AgentGate behaves as MANUAL. Changing the mode cancels waiting agent requests.
+Sends, new issues and comments, calendar changes, and policy changes always ask, whatever the mode. A policy an agent proposes can never override a rule that denies. Switch modes in the app, or by entering `s` in terminal mode. The mode is saved to `state/mode.json` and read fresh on every request. If that file is damaged, AgentGate behaves as MANUAL. Changing the mode cancels waiting agent requests.
 
 `ESCALATION_TIMEOUT_SECONDS` limits how long a request waits for you. When it runs out, the request is denied and audited as `expired`. The default of `0` waits forever, which suits interactive use. Headless setups should set a positive value so pending requests don't pile up in memory. An agent can have at most 20 requests waiting at once; more are denied.
 

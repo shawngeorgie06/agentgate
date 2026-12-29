@@ -39,9 +39,17 @@ async def test_calendar_commands_map_to_bounded_mcp_calls(tmp_path, monkeypatch)
         "end": "2026-11-20T10:00:00-05:00", "time_zone": "America/New_York", "location": "",
         "description": "Bring forms\n", "calendar_id": "primary", "request_id": "request-1234567890",
     }
+    await invoke(["change-event", "event12345", "--location", "", "--request-id", "request-1234567890"])
+    await invoke(["cancel-event", "event12345", "--calendar-id", "team@example.test", "--request-id", "request-1234567891"])
+    assert client.calls[4] == ("calendar.change_event", {
+        "agent": "agent-a", "event_id": "event12345", "summary": None, "start": None, "end": None, "time_zone": "",
+        "location": "", "description": None, "calendar_id": "primary", "request_id": "request-1234567890"})
+    assert client.calls[5] == ("calendar.cancel_event", {
+        "agent": "agent-a", "event_id": "event12345", "calendar_id": "team@example.test", "request_id": "request-1234567891"})
 
 
 @pytest.mark.parametrize("command", [
+    ["calendar", "cancel-event", "event12345"],
     ["calendar", "create-event", "Title", "2026-11-20", "2026-11-21"],
     ["calendar", "calendars", "--limit", "251"],
     ["calendar", "events", "2026-11-20T00:00:00Z", "2026-11-21T00:00:00Z", "--limit", "0"],

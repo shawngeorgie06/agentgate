@@ -83,10 +83,12 @@ class ConnectorTools:
 
     async def write_once(self, agent: str, resource: str, operation: str, *, noun: str, attempt_key: str | None,
                          review: Any, arguments: dict, guard: Callable[[], bool],
-                         denied: str, failed: str, require_approval: bool = True) -> dict:
+                         denied: str, failed: str, require_approval: bool = True, looks_first: bool = False) -> dict:
         """Get approval for exactly ``review``, then send ``arguments`` at most once.
 
         ``attempt_key`` may be None only for a write its operator allows to repeat.
+        ``looks_first`` is for a write that reads the item again before it is sent: the provider gets
+        ``check_access`` to call before that read.
         """
         if attempt_key is not None and attempt_key in self._attempts:
             return {'ok': False, 'reason': self.already_attempted(noun)}
@@ -113,18 +115,23 @@ class ConnectorTools:
                     raise AccessError(ACCESS_CHANGED)
             dispatch_started = True
 
-        def failure(reason: str) -> dict:
+        def check_access():
+            if not guard():
+                raise AccessError(ACCESS_CHANGED)
+
+        def failure(reason: str, known: bool = False) -> dict:
             self._audit(agent, resource, operation, 'failed')
-            uncertain = f' The result may be uncertain; check {self.label} before retrying.' if dispatch_started else ''
+            uncertain = f' The result may be uncertain; check {self.label} before retrying.' if dispatch_started and not known else ''
             return {'ok': False, 'reason': reason + uncertain}
 
         try:
-            data = await asyncio.to_thread(self.provider.call, operation, before_dispatch=before_dispatch, **arguments)
+            data = await asyncio.to_thread(self.provider.call, operation, before_dispatch=before_dispatch,
+                                           **({'check_access': check_access} if looks_first else {}), **arguments)
         except AccessError:
             self._audit(agent, resource, operation, 'denied')
             return {'ok': False, 'reason': ACCESS_CHANGED}
         except self.error as exc:
-            return failure(str(exc))
+            return failure(str(exc), getattr(exc, 'nothing_happened', False))
         except Exception:
             # Unexpected exception text may contain credentials or private data.
             return failure(failed)

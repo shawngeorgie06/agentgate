@@ -29,7 +29,7 @@ Gmail send has its own version of the write steps, because it is tied to a draft
 1. Add the service to `SERVICES` in `broker/services.py`. List anything that changes data under `writes`.
 2. Write the provider in `broker/integrations/`, with fixed hosts and no redirects.
 3. Subclass `ConnectorTools`, register the tools, and build them in `broker/main.py` and `build_mcp`.
-4. Add connect and disconnect actions in `broker/dashboard.py`.
-5. Add the service to the app: its words in `words.js`, its logo and words in `map.js`, `SERVICE_TOKENS` in `dashboard.py`, plus `connections.js`.
+4. Add connect and disconnect actions in `broker/operator_api.py`.
+5. Add the service to the app: its words in `words.js`, its logo and words in `map.js`, `SERVICE_TOKENS` in `operator_api.py`, plus `connections.js`.
 6. Add commands to `cli/agent.py`, and a page in `docs/`.
 7. Test access changing at each step, a storage failure before sending, and an unknown outcome after sending. `tests/test_connector.py` covers the shared part.

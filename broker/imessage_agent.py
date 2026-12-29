@@ -274,11 +274,12 @@ def _moment(value):
 _EVENT_KINDS = {'workingLocation': 'working location', 'focusTime': 'focus time', 'outOfOffice': 'out of office',
                 'birthday': 'birthday', 'fromGmail': 'from Gmail'}
 _NOT_MEETINGS = frozenset(_EVENT_KINDS)
-_EVENT_ANSWERS = {'declined': 'you declined', 'tentative': 'maybe', 'needsAction': 'not answered'}
+_EVENT_ANSWERS = {'declined': 'you declined', 'tentative': 'maybe', 'needsAction': 'not answered',
+                  'unconfirmed': 'tentative event'}
 
 
 def _event_line(event, first, after_last, zone):
-    """(sort key, day, line, event type) for one event in the user's own time zone, or None when it is not on these days."""
+    """(sort key, day, line, event type, declined) for one event in the user's own time zone, or None when it is not on these days."""
     start, end = event.get('start'), event.get('end')
     # Anyone can put an invitation on the calendar, so its title may not carry a link into this chat.
     # Links are looked for after hidden characters are gone, or removing those could put one back together.
@@ -286,8 +287,8 @@ def _event_line(event, first, after_last, zone):
     # What the entry is, or how the user answered it, stands before the title so that no title can imitate it.
     kind = event.get('event_type')
     answer = event.get('my_response')
-    if answer not in ('declined', 'needsAction') and event.get('status') == 'tentative':
-        answer = 'tentative'
+    if answer not in ('declined', 'needsAction', 'tentative') and event.get('status') == 'tentative':
+        answer = 'unconfirmed'  # the event itself, whatever the user answered
     note = ''.join(f' ({label})' for label in (_EVENT_KINDS.get(kind), _EVENT_ANSWERS.get(answer)) if label)
     try:
         if isinstance(start, dict) and isinstance(start.get('date'), str):
@@ -296,7 +297,7 @@ def _event_line(event, first, after_last, zone):
             if begins >= after_last or max(ends, begins + dt.timedelta(days=1)) <= first:
                 return None
             through = f' (through {_day_name(ends - dt.timedelta(days=1))})' if (ends - begins).days > 1 else ''
-            return (max(begins, first), 0, 0), max(begins, first), f'- All day{through}{note}: {title}', kind
+            return (max(begins, first), 0, 0), max(begins, first), f'- All day{through}{note}: {title}', kind, answer == 'declined'
         open_ended = event.get('end_time_unspecified') is True  # Google then sends a placeholder end
         begins, ends = (_moment(value).astimezone(zone) for value in (start, start if open_ended else end))
         opens = _day_start(first, zone)
@@ -309,7 +310,7 @@ def _event_line(event, first, after_last, zone):
     until = until if ends.date() == begins.date() else f'{_day_name(ends.date())} {until}'
     since = since if begins.date() == day else f'{_day_name(begins.date())} {since}'
     times = f'{since} (no end time)' if open_ended else f'{since} to {until}'
-    return (day, 1, begins.timestamp()), day, f'- {times}{note}: {title}', kind
+    return (day, 1, begins.timestamp()), day, f'- {times}{note}: {title}', kind, answer == 'declined'
 
 
 class _Malformed(Exception):
@@ -1074,10 +1075,15 @@ class MessageAgent:
         period = _day_name(first) if first == last else f'{_day_name(first)} to {_day_name(last)}'
         if not listed:
             return f'{"No meetings" if meetings else "Nothing"} on your main Google calendar for {period}.{also}'
-        text, count, shown = f'Your main Google calendar for {period}:', 0, None
+        header = f'Your main Google calendar for {period}:'
+        if meetings:
+            declined = sum(item[4] for item in listed)
+            header = (f'{len(listed)} {"meeting" if len(listed) == 1 else "meetings"}'
+                      f'{f", {declined} declined," if declined else ""} on your main Google calendar for {period}:')
+        text, count, shown = header, 0, None
         # Room is kept for the last lines, and for the notice that a draft is still open.
         room = REPLY_LIMIT - len(DRAFT_WAITING) - len(also) - 40
-        for _, day, line, _ in listed[:EVENT_LIMIT]:
+        for _, day, line, *_ in listed[:EVENT_LIMIT]:
             line = f'\n{line}' if one_day or day == shown else f'\n{_day_name(day)}\n{line}'
             if len(text) + len(line) > room:
                 break

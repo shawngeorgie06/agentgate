@@ -258,6 +258,34 @@ def test_a_crash_while_moving_a_full_file_aside_is_not_a_problem(tmp_path, monke
     assert crashed
 
 
+@pytest.mark.parametrize('broken', ['.3', '.2', '.1'])
+@pytest.mark.parametrize('stop', [OSError, KeyboardInterrupt])
+def test_the_oldest_record_stays_known_when_moving_files_goes_wrong(tmp_path, monkeypatch, broken, stop):
+    monkeypatch.setattr(audit, 'MAX_BYTES', 700)
+    monkeypatch.setattr(audit, 'KEEP', 3)
+    logger, real = filled(tmp_path, 30), os.replace
+
+    def replace(source, target):
+        if target.endswith(broken):
+            raise stop
+        real(source, target)
+
+    def oldest():
+        files = [tmp_path / f'audit.log.{n}' for n in (3, 2, 1)] + [tmp_path / 'audit.log']
+        return json.loads(next(f for f in files if f.exists()).read_text().splitlines()[0])['number']
+    for _ in range(12):
+        monkeypatch.setattr(audit.os, 'replace', replace)
+        for _ in range(4):
+            try:
+                write(logger)
+            except KeyboardInterrupt:
+                logger = fresh(tmp_path)
+            assert problems(fresh(tmp_path)) == []
+        monkeypatch.setattr(audit.os, 'replace', real)
+        write(logger)
+        assert problems(fresh(tmp_path)) == [] and logger._saved_end()['starts'][0] == oldest()
+
+
 def test_a_log_that_cannot_be_read_still_takes_records(tmp_path):
     logger = filled(tmp_path, 1)
     (tmp_path / 'audit.log').chmod(0o200)

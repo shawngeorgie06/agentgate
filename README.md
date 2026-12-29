@@ -214,6 +214,7 @@ Each record has a number and a seal, made with a key kept in the vault. `logs/au
 
 - **What it cannot see:** edits and removals among records from before AgentGate added seals, though it notices if there are more of them than there were. Nor can it see that an older copy of the log and its `.end` file were put back together while AgentGate was stopped. Records in files that AgentGate itself has deleted, beyond the ten it keeps, are not missed.
 - **What else it reports:** moving or deleting the log or its `.end` file, using an older AgentGate for a while, putting back a vault copy from before there were seals, and sometimes a power cut.
+- AgentGate must be able to read the log and write in its folder. If it cannot save the `.end` file, it cannot record a request, so it refuses it. A log it may write but not read still takes records, but cannot be checked, and a crash can leave a number in it twice.
 - Give each vault its own log. Two vaults cannot check each other's seals.
 
 ## Configuration
@@ -245,8 +246,10 @@ The container does not run as root. It uses user and group 1000, which must own 
 Older versions ran as root and left files that belong to root. Startup then stops with "Could not safely open the broker process lock". Stop the old container and give the files to yourself once:
 
 ```bash
-sudo chown -R "$(id -u):$(id -g)" state logs data
+sudo chown -R "$(id -u):$(id -g)" policies state logs data
 ```
+
+Docker Desktop on Linux can show your own files as root's inside the container. If startup still stops with that error there, set both variables to `0`; root in that container is then your own user.
 
 The container runs the STDIO broker with `policies`, `state`, `logs` and `data` mounted from the host. Writes are atomic, but there's no locking between instances, so run only one container per store. The operator app, iMessage and background service are local macOS features and aren't part of the image.
 

@@ -272,7 +272,7 @@ def _moment(value):
 
 
 _EVENT_KINDS = {'workingLocation': 'working location', 'focusTime': 'focus time', 'outOfOffice': 'out of office',
-                'birthday': 'birthday'}
+                'birthday': 'birthday', 'fromGmail': 'from Gmail'}
 _NOT_MEETINGS = frozenset(_EVENT_KINDS)
 _EVENT_ANSWERS = {'declined': 'you declined', 'tentative': 'maybe', 'needsAction': 'not answered'}
 
@@ -286,7 +286,7 @@ def _event_line(event, first, after_last, zone):
     # What the entry is, or how the user answered it, stands before the title so that no title can imitate it.
     kind = event.get('event_type')
     answer = event.get('my_response')
-    if answer != 'declined' and event.get('status') == 'tentative':
+    if answer not in ('declined', 'needsAction') and event.get('status') == 'tentative':
         answer = 'tentative'
     note = ''.join(f' ({label})' for label in (_EVENT_KINDS.get(kind), _EVENT_ANSWERS.get(answer)) if label)
     try:
@@ -1067,7 +1067,7 @@ class MessageAgent:
         # A question about meetings leaves out entries that never are one, and says that they exist.
         listed = [item for item in found if not (meetings and item[3] in _NOT_MEETINGS)]
         others = len(found) - len(listed)
-        also = f'\nNot counted: {others} other calendar {"entry" if others == 1 else "entries"}, such as focus time or a birthday.'
+        also = f'\nNot counted: {others} other calendar {"entry" if others == 1 else "entries"}, such as focus time, birthdays or bookings from Gmail.'
         also = also if others else ''
         one_day = (after_last - first).days == 1
         last = after_last - dt.timedelta(days=1)

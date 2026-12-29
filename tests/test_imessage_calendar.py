@@ -197,7 +197,8 @@ async def test_a_week_that_is_cut_never_ends_with_an_empty_day():
     ({'my_response': 'declined'}, ' (you declined)'), ({'my_response': 'declined', 'status': 'tentative'}, ' (you declined)'),
     ({'my_response': 'tentative'}, ' (maybe)'), ({'my_response': 'accepted', 'status': 'tentative'}, ' (maybe)'),
     ({'my_response': 'needsAction'}, ' (not answered)'), ({'my_response': 'accepted', 'status': 'confirmed'}, ''),
-    ({'event_type': 'focusTime'}, ' (focus time)'), ({'event_type': 'default'}, ''), ({'event_type': 'fromGmail'}, ''),
+    ({'event_type': 'focusTime'}, ' (focus time)'), ({'event_type': 'default'}, ''), ({'event_type': 'fromGmail'}, ' (from Gmail)'),
+    ({'my_response': 'needsAction', 'status': 'tentative'}, ' (not answered)'),
 ])
 async def test_entries_that_are_not_plain_plans_are_marked(details, note):
     event = {**timed('Review', '2026-12-30T09:00:00-05:00', '2026-12-30T10:00:00-05:00'), **details}
@@ -210,12 +211,12 @@ async def test_a_question_about_meetings_leaves_out_other_entries_and_says_so():
     focus = {**timed('Focus', '2026-12-30T09:00:00-05:00', '2026-12-30T10:00:00-05:00'), 'event_type': 'focusTime'}
     review = timed('Review', '2026-12-30T11:00:00-05:00', '2026-12-30T12:00:00-05:00')
     question = 'do I have any meetings today?'
-    assert (await ask(CalendarStub([home, focus]), question))[0] == (
+    assert (await ask(CalendarStub([home, {**focus, 'event_type': 'fromGmail'}]), question))[0] == (
         'No meetings on your main Google calendar for Wed, Dec 30.\n'
-        'Not counted: 2 other calendar entries, such as focus time or a birthday.')
+        'Not counted: 2 other calendar entries, such as focus time, birthdays or bookings from Gmail.')
     assert (await ask(CalendarStub([home, review]), question))[0].splitlines() == [
         'Your main Google calendar for Wed, Dec 30:', '- 11:00 AM to 12:00 PM: Review',
-        'Not counted: 1 other calendar entry, such as focus time or a birthday.']
+        'Not counted: 1 other calendar entry, such as focus time, birthdays or bookings from Gmail.']
     assert 'Home' in (await ask(CalendarStub([home]), "what's on my calendar today"))[0]
 
 

@@ -60,8 +60,8 @@ def _plain(text: str) -> str:
     return line if len(line) <= NAME_LIMIT else line[:NAME_LIMIT - 1] + '…'
 
 
-def _until(request) -> str:
-    until = dt.datetime.fromisoformat(request.expires_at).astimezone()
+def _until(request, zone=None) -> str:
+    until = dt.datetime.fromisoformat(request.expires_at).astimezone(zone)
     return f'{until.hour % 12 or 12}:{until:%M} {"AM" if until.hour < 12 else "PM"}'
 
 
@@ -184,7 +184,7 @@ class MacNotifier:
                 if await self._show(text, quiet=not alert):
                     shown = text
                     if alert:
-                        told, alerted = ids, now
+                        told, alerted = ids, time.monotonic()  # a slow helper must not use up the gap
                 else:
                     # Not every second: a broken helper or a blocked app may stay that way for days.
                     shown, self._retry_at = None, time.monotonic() + self._retry

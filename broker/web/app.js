@@ -124,7 +124,9 @@ const notifications = {
   mac: null,  // {enabled, asking, problem} when the background service can show its own, even with this page closed
   supported: 'Notification' in window, seen: new Set(), shown: new Map(),
   get enabled() { return this.supported && Notification.permission === 'granted' && localStorage.getItem('agentgate-notify') === 'on'; },
-  update(waiting, mac) {
+  changes: 0,  // clicks on the button, sent and answered
+  update(waiting, mac, changes) {
+    if (changes !== this.changes) mac = this.mac;  // this answer may be older than the click
     this.mac = mac; this.label();
     if (this.asking && !mac?.asking) {  // the owner has answered macOS
       this.asking = false; notice(mac?.enabled ? macOn : mac?.problem || '', !mac?.enabled);
@@ -156,13 +158,13 @@ const notifications = {
 };
 async function toggleMacNotifications() {
   const button = $('notify-button'), enabled = !notifications.mac.enabled && !notifications.mac.asking;
-  button.disabled = true; notifications.asking = false;
+  button.disabled = true; notifications.asking = false; notifications.changes++;
   try {
     const mac = notifications.mac = await post('mac-notifications', {enabled});
     notifications.asking = mac.asking;
     if (mac.enabled) localStorage.setItem('agentgate-notify', 'off');  // never both kinds
     notice(mac.problem || (mac.enabled ? macOn : 'Mac notifications are off.'));
-  } finally { button.disabled = false; notifications.label(); }
+  } finally { notifications.changes++; button.disabled = false; notifications.label(); }
 }
 async function toggleNotifications() {
   if (notifications.mac && (notifications.mac.enabled || notifications.mac.asking || !notifications.enabled)) return toggleMacNotifications();
@@ -305,6 +307,7 @@ async function registerAgent(event) {
 let polling = false, currentMode = null, disconnected = false;
 async function pollStatus() {
   if (polling) return; polling = true;
+  const changes = notifications.changes;
   try {
     const status = await api('status' + (selectedApproval ? '?' + new URLSearchParams({approval: selectedApproval}) : ''));
     $('connection-dot').classList.add('connected'); $('connection-label').textContent = 'Broker connected';
@@ -325,7 +328,7 @@ async function pollStatus() {
     problem.hidden = !problemText;
     currentMode = status.mode; $('mode-button').disabled = false;
     $('mode-label').textContent = status.mode === 'auto' ? 'Trusted policies' : 'Ask every time';
-    $('mode-caption').textContent = 'Click to change access mode'; notifications.update(status.waiting, status.mac_notifications); renderApproval(status.pending, status.waiting);
+    $('mode-caption').textContent = 'Click to change access mode'; notifications.update(status.waiting, status.mac_notifications, changes); renderApproval(status.pending, status.waiting);
   } catch (e) {
     $('connection-dot').classList.remove('connected'); $('connection-label').textContent = 'Disconnected';
     $('gmail-status').textContent = 'Unavailable'; disconnected = true; currentMode = null; $('mode-button').disabled = true;

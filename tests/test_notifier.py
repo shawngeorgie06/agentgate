@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -60,16 +61,17 @@ def ask(queue, agent='reader', credential='gmail:send'):
     return asyncio.create_task(queue.submit(agent, credential, 60, connected=True))
 
 
-def test_the_text_names_who_and_what_but_never_the_content():
+def test_the_text_names_who_and_what_but_never_the_content(monkeypatch):
+    zone = ZoneInfo('Asia/Kolkata')  # any fixed zone, so that the machine's own does not matter
+    monkeypatch.setattr(module, '_until', lambda request, real=module._until: real(request, zone))
     request = PendingRequest('reader', 'gmail:send', details='{"subject": "Private"}', connected=True)
     assert describe([request]) == 'reader wants to send an email.'
     request.expires_at = '2026-12-29T17:05:00+00:00'
     text = describe([request])
-    assert text.startswith('reader wants to send an email. Answer by ') and text.endswith(('05 AM.', '05 PM.'))
+    assert text == 'reader wants to send an email. Answer by 10:35 PM.'
     two = [request, PendingRequest('b', 'github:write', expires_at='2026-12-29T18:00:00+00:00', connected=True)]
     text = describe(two)
-    assert text.startswith('2 requests are waiting. Newest: b wants to post on GitHub. The first expires at ')
-    assert ':05 ' in text
+    assert text == '2 requests are waiting. Newest: b wants to post on GitHub. The first expires at 10:35 PM.'
     assert set(module._WANTS) == RESOURCES
     assert describe([]) == ''
 
@@ -136,6 +138,23 @@ async def test_a_burst_makes_few_alerts(folder):
     await until(lambda: calls(folder, 'post')[-1][1]['quiet'] is False)
     await asyncio.sleep(0.3)
     assert [row[1]['quiet'] for row in calls(folder, 'post')].count(False) == 2
+    await notifier.stop()
+    for request in requests:
+        request.cancel()
+
+
+async def test_a_slow_helper_does_not_shorten_the_time_between_alerts(folder):
+    queue = ApprovalQueue()
+    notifier = make(folder, queue, alert_gap=1)
+    await notifier.enable()
+    (folder / 'hang-post').touch()
+    requests = [ask(queue, 'one')]
+    await until(lambda: calls(folder, 'post'))
+    await asyncio.sleep(1.1)
+    requests.append(ask(queue, 'two'))
+    (folder / 'hang-post').unlink()
+    await until(lambda: len(calls(folder, 'post')) == 2)
+    assert calls(folder, 'post')[1][1]['quiet'] is True
     await notifier.stop()
     for request in requests:
         request.cancel()

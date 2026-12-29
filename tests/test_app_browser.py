@@ -354,3 +354,41 @@ async def test_a_notification_opens_the_page_once_without_the_key(tmp_path):
             await expect(other.locator('#notice')).to_contain_text('operator launcher')
             assert await other.evaluate("sessionStorage.getItem('agentgate-operator')") is None
             assert (await client.post(f'{base}/api/open', headers={'X-AgentGate-Open': f'{nonce}.{proof}'})).status_code == 401
+
+
+async def test_an_old_status_does_not_undo_a_click_on_mac_notifications(tmp_path):
+    class Notifier:
+        value = {'enabled': False, 'asking': False, 'problem': None}
+
+        def status(self):
+            return self.value
+
+        async def enable(self):
+            self.value = {**self.value, 'enabled': True}
+            return self.value
+
+    async with opened_app(tmp_path, notifier=Notifier(), fragment='&view=approvals') as app:
+        button = app.page.locator('#notify-button')
+        await expect(button).to_have_text('Turn on Mac notifications')
+        held, release, answered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def hold(route):
+            if held.is_set():
+                return await route.continue_()
+            old = await route.fetch()
+            held.set()
+            await release.wait()
+            await route.fulfill(response=old)
+            answered.set()
+        await app.page.route('**/api/status*', hold)
+        await asyncio.wait_for(held.wait(), 8)
+        await button.click()
+        await expect(button).to_have_text('Turn off Mac notifications')
+        await app.page.evaluate("""() => { window.labels = [];
+          new MutationObserver(() => labels.push(document.querySelector('#notify-button').textContent))
+            .observe(document.querySelector('#notify-button'), {childList: true}); }""")
+        release.set()
+        await asyncio.wait_for(answered.wait(), 8)
+        await asyncio.sleep(0.5)
+        assert await app.page.evaluate('labels') == []
+        await app.page.unroute_all(behavior='wait')

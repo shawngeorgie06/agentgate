@@ -30,6 +30,10 @@ class CredentialDecryptionError(Exception):
     """Raised when a credential cannot be decrypted (wrong key or tampering)."""
 
 
+class CredentialVersionError(ValueError):
+    """Raised for a file that a newer AgentGate saved."""
+
+
 def _b64e(raw: bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
 
@@ -67,7 +71,7 @@ class CredentialStore:
             if not isinstance(data, dict):
                 raise ValueError("the saved credentials file does not hold credentials")
             if "version" in data and data["version"] != _VERSION:
-                raise ValueError("the saved credentials file is from another version of AgentGate")
+                raise CredentialVersionError("A newer AgentGate saved these credentials. Update AgentGate to open them.")
             return data
         finally:
             os.close(fd)

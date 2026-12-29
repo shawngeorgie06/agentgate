@@ -18,7 +18,7 @@ from broker.approval import ApprovalQueue
 from broker.audit import AuditLogger
 from broker.config import Config, ConfigError
 from broker.console import console_loop, open_terminal
-from broker.credential_store import CredentialStore, CredentialDecryptionError
+from broker.credential_store import CredentialStore, CredentialDecryptionError, CredentialVersionError
 from broker.mcp_server import Broker, build_mcp
 from broker.http_auth import RegistryTokenVerifier, read_token_file
 from broker.agent_registry import AgentRegistry, AgentRegistryError
@@ -53,6 +53,8 @@ def open_vault(path: str, master_password: str) -> CredentialStore:
         store.verify()
     except ConfigError:
         raise
+    except CredentialVersionError as exc:
+        raise ConfigError(str(exc)) from None
     except OSError:
         raise ConfigError(f'Could not open the saved credentials at {path}. Check who owns it.') from None
     except (CredentialDecryptionError, Argon2Error, KeyError, ValueError, TypeError, AttributeError):

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from broker import state
 from broker.config import Config, ConfigError
-from broker.credential_store import CredentialDecryptionError, CredentialStore
+from broker.credential_store import CredentialDecryptionError, CredentialStore, CredentialVersionError
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.policy_engine import PolicyEngine, PolicyError
 from broker.process_lock import CredentialProcessLock
@@ -48,6 +48,8 @@ def _open_store(config: Config, master_password: str | None) -> CredentialStore:
     try:
         store = CredentialStore(config.credentials_path, _password(master_password))
         store.verify()
+    except CredentialVersionError as exc:
+        raise ConfigError(str(exc)) from None
     except (CredentialDecryptionError, KeyError, ValueError, TypeError, AttributeError):
         raise ConfigError("could not unlock saved credentials. Enter the original master password; "
                           "if it is correct, the credential file may be damaged.") from None

@@ -21,7 +21,7 @@ def write(logger, name='key'):
 
 def filled(tmp_path, count=5):
     logger = AuditLogger(str(tmp_path / 'audit.log'), KEY)
-    logger._save_end(0)
+    logger._begin()
     for number in range(1, count + 1):
         write(logger, f'key-{number}')
     return logger
@@ -86,9 +86,11 @@ def test_removed_moved_and_added_records_are_found(tmp_path):
         for one in (logger, fresh(tmp_path)):
             found = problems(one)
             assert len(found) == 1 and words in found[0]
+    put(tmp_path, ['{"agent": "a"}\n', *rows])
+    assert ['1 of the older records without a seal was added' in text for text in problems(logger)] == [True]
     stripped = [json.dumps({k: v for k, v in json.loads(row).items() if k not in ('number', 'seal')}) + '\n' for row in rows]
     put(tmp_path, [*stripped[:2], *rows[2:]])  # posing as records from before there were seals
-    assert ['ones before it are missing' in text for text in problems(logger)] == [True]
+    assert ['ones before it are missing' in text for text in problems(logger)] == [True, False]
 
 
 def test_writing_on_does_not_cover_up_a_removal(tmp_path):
@@ -105,7 +107,7 @@ def test_an_older_copy_put_back_while_running_is_found(tmp_path):
     write(logger)
     for name, data in old.items():
         (tmp_path / name).write_bytes(data)
-    assert 'should end with record 3' in problems(logger)[0]
+    assert 'should end with record 3' in problems(logger)[-1]
     write(logger)
     assert 'record 3 is missing' in problems(fresh(tmp_path))[0]
 
@@ -115,11 +117,18 @@ def test_a_lost_end_is_reported_from_then_on(tmp_path, end):
     logger = filled(tmp_path)
     path = tmp_path / 'audit.log.end'
     path.unlink() if end is None else path.write_text(end)
-    assert problems(logger) == []  # it still remembers
+    assert ['AgentGate still knew' in text for text in problems(logger)] == [True]
     assert 'missing or was changed' in problems(fresh(tmp_path))[0]
     write(fresh(tmp_path))
     write(fresh(tmp_path))
     assert ['numbers start again' in text for text in problems(fresh(tmp_path))] == [True]
+
+
+def test_a_lost_end_is_put_right_while_running(tmp_path):
+    logger = filled(tmp_path)
+    (tmp_path / 'audit.log.end').unlink()
+    write(logger)
+    assert problems(logger) == problems(fresh(tmp_path)) == []
 
 
 def test_an_end_put_back_alone_is_found(tmp_path):
@@ -127,7 +136,7 @@ def test_an_end_put_back_alone_is_found(tmp_path):
     old = (tmp_path / 'audit.log.end').read_bytes()
     write(logger), write(logger)
     (tmp_path / 'audit.log.end').write_bytes(old)
-    assert 'older copy' in problems(fresh(tmp_path))[0]
+    assert 'older copy' in problems(fresh(tmp_path))[0] and 'older copy' in problems(logger)[0]
 
 
 def test_a_crash_before_the_end_was_saved_is_not_a_problem(tmp_path):
@@ -191,8 +200,79 @@ def test_seals_survive_moving_files_aside(tmp_path, monkeypatch):
     for number in range(30):
         write(logger)
     assert logger.recent(1)[0]['number'] == 35 and logger.check()['checked'] < 35 and problems(logger) == []
+    oldest = tmp_path / 'audit.log.3'
+    kept = oldest.read_text()
+    oldest.write_text(''.join(kept.splitlines(keepends=True)[1:]))
+    for one in (logger, fresh(tmp_path)):
+        assert ['the ones before it are missing' in text for text in problems(one)] == [True]
+    oldest.write_text('{"agent": "a"}\n' + kept)
+    assert ['without a seal was added' in text for text in problems(logger)] == [True]
+    oldest.write_text(kept)
+    assert problems(logger) == []
     (tmp_path / 'audit.log.2').unlink()
     assert 'are missing' in problems(logger)[0]
+
+
+def test_records_from_before_seals_may_leave_with_the_oldest_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(audit, 'MAX_BYTES', 700)
+    monkeypatch.setattr(audit, 'KEEP', 3)
+    plain = AuditLogger(str(tmp_path / 'audit.log'))
+    for _ in range(12):
+        write(plain)
+    logger = AuditLogger(str(tmp_path / 'audit.log'), KEY)
+    logger._begin()
+    counts = []
+    for _ in range(30):
+        write(logger if len(counts) % 2 else fresh(tmp_path))
+        found = fresh(tmp_path).check()
+        assert found['problems'] == []
+        counts.append(found['unsealed'])
+    assert counts[0] == 12 and counts[-1] == 0
+
+
+@pytest.mark.parametrize('step', ['.end', '.1'])
+def test_a_crash_while_moving_a_full_file_aside_is_not_a_problem(tmp_path, monkeypatch, step):
+    monkeypatch.setattr(audit, 'MAX_BYTES', 700)
+    monkeypatch.setattr(audit, 'KEEP', 2)
+    logger, real, crashed = filled(tmp_path, 1), os.replace, []
+
+    class Crash(BaseException):
+        pass
+
+    def replace(source, target):
+        real(source, target)
+        if target.endswith(step) and (step == '.1' or (tmp_path / 'audit.log').stat().st_size >= 700):
+            crashed.append(target)
+            raise Crash
+    for _ in range(25):
+        monkeypatch.setattr(audit.os, 'replace', replace)
+        try:
+            write(logger)
+        except Crash:
+            monkeypatch.setattr(audit.os, 'replace', real)
+            logger = fresh(tmp_path)
+            assert problems(logger) == []
+            write(logger)
+        monkeypatch.setattr(audit.os, 'replace', real)
+        assert problems(fresh(tmp_path)) == []
+    assert crashed
+
+
+def test_a_log_that_cannot_be_read_still_takes_records(tmp_path):
+    logger = filled(tmp_path, 1)
+    (tmp_path / 'audit.log').chmod(0o200)
+    write(logger), write(fresh(tmp_path))
+    (tmp_path / 'audit.log').chmod(0o600)
+    assert problems(logger) == [] and logger.check()['checked'] == 3
+
+
+def test_a_crash_after_a_very_long_record_is_not_a_problem(tmp_path):
+    logger = filled(tmp_path, 1)
+    old = (tmp_path / 'audit.log.end').read_bytes()
+    write(logger, 'x' * 300000)
+    (tmp_path / 'audit.log.end').write_bytes(old)
+    write(fresh(tmp_path))
+    assert problems(fresh(tmp_path)) == [] and fresh(tmp_path).check()['checked'] == 3
 
 
 def test_two_brokers_with_one_key_keep_one_count(tmp_path):

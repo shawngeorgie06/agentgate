@@ -206,13 +206,13 @@ When the log reaches 10 MB it is renamed `audit.log.1` and a new one starts. The
 
 ### Checking for changes
 
-Each record has a number and a seal, made with a key kept in the vault. `logs/audit.log.end` holds the last number. A program that can edit the log but cannot open the vault can therefore not change, add or remove a record unnoticed. To check every kept record, choose **Check the whole log for changes** under Activity, or run this, which exits with 1 if it finds a problem:
+Each record has a number and a seal, made with a key kept in the vault. `logs/audit.log.end`, sealed too, holds the last number and where each file starts. A program that can edit the log but cannot open the vault can therefore not change, add or remove a record unnoticed. To check every kept record, choose **Check the whole log for changes** under Activity, or run this, which exits with 1 if it finds a problem:
 
 ```bash
 .venv/bin/python -m cli.commands log-check
 ```
 
-- **What it cannot see:** records from before AgentGate added seals, except how many there are. The same goes for an older copy of the log and its `.end` file put back together while AgentGate is stopped, and for the oldest records once ten older files are kept.
+- **What it cannot see:** edits and removals among records from before AgentGate added seals, though it notices if there are more of them than there were. Nor can it see that an older copy of the log and its `.end` file were put back together while AgentGate was stopped. Records in files that AgentGate itself has deleted, beyond the ten it keeps, are not missed.
 - **What else it reports:** moving or deleting the log or its `.end` file, using an older AgentGate for a while, putting back a vault copy from before there were seals, and sometimes a power cut.
 - Give each vault its own log. Two vaults cannot check each other's seals.
 

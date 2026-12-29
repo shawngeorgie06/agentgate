@@ -1,6 +1,6 @@
 # iMessage assistant
 
-AgentGate can answer questions over iMessage and ask you to approve agent requests by text. You talk to it in a Messages conversation with yourself. The assistant can check and read Gmail and GitHub, and create reply drafts in Gmail when explicitly requested. It cannot send email from an assistant command, create issues or comments, read pull requests, edit existing drafts, or delete data. Sending email and creating GitHub issues or comments still require approval in AgentGate. Eligible requests can be approved by text; sending a threaded reply draft requires dashboard approval.
+AgentGate can answer questions over iMessage and ask you to approve agent requests by text. You talk to it in a Messages conversation with yourself. The assistant can check and read Gmail and GitHub, list Google Calendar events, and create reply drafts in Gmail when explicitly requested. It cannot send email from an assistant command, create issues, comments or calendar events, read pull requests, edit existing drafts, or delete data. Sending email and creating GitHub issues or comments still require approval in AgentGate. Eligible requests can be approved by text; sending a threaded reply draft requires dashboard approval.
 
 ## Requirements
 
@@ -34,6 +34,7 @@ Send a message to yourself that starts with `/agent `:
 /agent search my email for invoices from March
 /agent what are the open issues in OWNER/REPO?
 /agent show README.md from OWNER/REPO
+/agent what's on my calendar tomorrow?
 ```
 
 The assistant plans one action for each request:
@@ -47,8 +48,11 @@ The assistant plans one action for each request:
 | GitHub repos | Up to 20 repositories, with names and descriptions |
 | GitHub issues | Up to 10 open issues in one repository |
 | GitHub file | One file from a repository, optionally at a ref |
+| Calendar | Up to 20 events from your main Google calendar for a day or a week |
 
 For GitHub issues and files, name the repository as `owner/name`, for example “list open issues in octocat/hello-world” or “read the README in octocat/hello-world”. A text that is exactly a plain request like these, or “list my GitHub repos”, is recognised from your words and does not depend on the model choosing the right action; the repository, the file path (a README, or a name with a dot or a slash), and an optional “on <branch>” are taken as you typed them. Anything longer, such as a text that also asks to change, send, or do something else, is left to the model and refused as before. Recognised requests go through the same permission checks as any other read. Repository and issue lists are sent as GitHub returned them (names, descriptions, issue numbers and titles) without the model rewording them; a file is still summarised by the model.
+
+For your calendar, ask a plain question about one period: today, tomorrow, a weekday, this week or next week. Examples are “what's on my calendar today”, “do I have any meetings on Friday” and “show my schedule next week”. “What's on my calendar” lists everything; asking about meetings or appointments leaves out focus time, working location, out of office, birthday entries and bookings Google added from Gmail, and says how many it left out. A weekday means the next one, today included. “This week” runs from today through Sunday. These questions are recognised only from your words, and the whole text must match, so anything longer gets the usual explanation of what the assistant can do. The answer lists times in the Mac's time zone and event titles. It marks those special entries, invitations you declined, have not answered or answered “maybe”, tentative events, and events without an end time. Links and invisible formatting are removed from titles, because anyone can send you an invitation. The model is not used: it never sees your events, in this answer or in later ones. It covers only your main calendar, names the days it checked, and says how many more events there are than it shows. If the lookup fails or any event cannot be read, a fixed message says so instead of showing a partial list or a free day. The paired agent needs Google Calendar read permission.
 
 Other questions get a plain chat reply. Requests for unsupported actions get a short explanation of the available capabilities. Replies are capped at 1,200 characters. The last 6 exchanges are kept in memory and cleared 30 minutes after the last one, so follow-up questions work. At most 2,000 characters of them are sent as context.
 
@@ -80,7 +84,7 @@ You do not have to say everything at once. After a draft command, the assistant 
 /agent tell them I already submitted the form
 ```
 
-Only a text of yours that starts with “draft a reply” (also “write” or “compose”, “response”, and a leading “please” or “can you”) opens a draft; the model can never open one. While a draft is open, your next texts continue it, with two exceptions that are answered as usual: a request the assistant recognises as another email or GitHub lookup, and a text that opens by asking about your own accounts or the assistant itself, such as “check my unread email”, “list my GitHub repos”, “how many unread emails do I have”, or “what can you do”. The draft steps aside for that text and stays open, and the answer ends by saying so. If reply wording of yours is taken as a request this way, send it again starting with “say”. Text `cancel` to stop. The open request is kept in memory only, is forgotten after 15 minutes without a text, and is dropped when the assistant is disabled, unpaired, or restarted, or when the agent is revoked.
+Only a text of yours that starts with “draft a reply” (also “write” or “compose”, “response”, and a leading “please” or “can you”) opens a draft; the model can never open one. While a draft is open, your next texts continue it, with two exceptions that are answered as usual: a request the assistant recognises as another email, GitHub or calendar lookup, and a text that opens by asking about your own accounts or the assistant itself, such as “check my unread email”, “list my GitHub repos”, “how many unread emails do I have”, or “what can you do”. The draft steps aside for that text and stays open, and the answer ends by saying so. If reply wording of yours is taken as a request this way, send it again starting with “say”. Text `cancel` to stop. The open request is kept in memory only, is forgotten after 15 minutes without a text, and is dropped when the assistant is disabled, unpaired, or restarted, or when the agent is revoked.
 
 The email is found by searching Gmail, outside Sent and Drafts, for the identifying words you typed, such as a sender, an address, or subject words. The search never uses operators written by the model. Dates you mention — `today`, `yesterday`, `nov 10`, `11/10`, `on monday`, `this week`, `last week` — become a date filter in your Mac's time zone instead of search words. A date without a year means the most recent such day.
 

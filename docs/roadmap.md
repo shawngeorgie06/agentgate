@@ -23,7 +23,6 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 |---|---|---|
 | Edit and cancel calendar events | Creation is the only write today. Each change needs its own approval text and a check that the event has not changed since | M |
 | Event attendees | Useful, but it sends email to other people, so it needs an approval as strict as Gmail send | M |
-| Calendar questions in iMessage | The assistant can read Gmail and GitHub but not Calendar | M |
 | More than one account per service | Personal and work accounts cannot be connected together. Touches permissions, storage and every connector | L |
 | Slack | The [shared connector layer](connectors.md) is ready for it. Posting a message needs approval, like Gmail send | M |
 

@@ -153,7 +153,8 @@ def event(clock, rowid, text, *, chat_id=SELF_CHAT, from_me=True, is_group=False
             'is_group': is_group, 'sender': ''}
 
 
-def make_service(tmp_path, world, clock, *, registry=None, helpers=True, model=None, approvals=None, gmail=None):
+def make_service(tmp_path, world, clock, *, registry=None, helpers=True, model=None, approvals=None, gmail=None,
+                 calendar=None):
     registry = registry or AgentRegistry(tmp_path / 'agents.sqlite3')
     bin_dir = tmp_path / 'bin'
     bin_dir.mkdir(exist_ok=True)
@@ -166,7 +167,7 @@ def make_service(tmp_path, world, clock, *, registry=None, helpers=True, model=N
     return IMessageService(tmp_path / 'config', registry, gmail or FakeTools(), FakeTools(),
                            imsg_path=imsg, model_helper_path=model_helper,
                            bridge_factory=world.bridge, model=model or FakeModel(), clock=clock,
-                           approvals=approvals)
+                           approvals=approvals, calendar_tools=calendar)
 
 
 def settings_path(tmp_path):
@@ -918,6 +919,25 @@ async def test_replies_see_recent_conversation_in_memory_only(tmp_path, registry
     await service.enable()
     await command(world, clock, 902, '/agent fresh start')
     assert model.histories[2] == ''
+    await service.stop()
+
+
+async def test_calendar_events_are_left_out_of_what_later_turns_see(tmp_path, registry):
+    class Calendar:
+        async def execute(self, *args, **kwargs):
+            day = clock().date()
+            return {'ok': True, 'data': {'next_page_token': None, 'events': [
+                {'summary': 'Oncology consult', 'start': {'date': str(day - dt.timedelta(days=1))},
+                 'end': {'date': str(day + dt.timedelta(days=2))}}]}}
+
+    world, clock, model = FakeWorld(), Clock(), HistoryModel()
+    service = make_service(tmp_path, world, clock, registry=registry, model=model, calendar=Calendar())
+    await pair(service, world)
+    await service.enable()
+    await command(world, clock, 900, '/agent my calendar today')
+    assert 'Oncology consult' in str(world.sent[-1])
+    await command(world, clock, 901, '/agent hi there')
+    assert model.histories == ['User: my calendar today\nAgentGate: I listed your calendar events.']
     await service.stop()
 
 

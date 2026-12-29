@@ -18,7 +18,7 @@ The app looks for the client file at `GMAIL_CLIENT_PATH`, or `oauth-client.json`
 | Tool | Resource | Purpose |
 | --- | --- | --- |
 | `calendar.calendars` | `calendar:read` | Calendars the account can see, up to 250 per page |
-| `calendar.events` | `calendar:read` | Events between two times, recurring events expanded and sorted by start. Up to 100 per page, over a range of at most 366 days |
+| `calendar.events` | `calendar:read` | Events between two times, recurring events expanded and sorted by start. `my_response` is your own answer to an invitation, and `event_type` tells ordinary events from focus time, birthdays and similar. Up to 100 per page, over a range of at most 366 days |
 | `calendar.freebusy` | `calendar:read` | Busy intervals for up to 20 calendars over at most 62 days |
 | `calendar.create_event` | `calendar:write` | Create one event. Always needs approval |
 

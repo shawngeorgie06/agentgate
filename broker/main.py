@@ -72,7 +72,7 @@ def build_broker(config: Config, master_password: str) -> Broker:
 
 
 def build_imessage_service(config: Config, registry: AgentRegistry, broker: Broker, gmail_tools, github_tools,
-                           environ=None) -> IMessageService:
+                           environ=None, *, calendar_tools=None) -> IMessageService:
     """Construct the iMessage agent service beside the credentials file, honoring helper path overrides."""
     environ = os.environ if environ is None else environ
     config_dir = os.path.dirname(os.path.expanduser(config.credentials_path))
@@ -81,7 +81,7 @@ def build_imessage_service(config: Config, registry: AgentRegistry, broker: Brok
     try:
         return IMessageService(config_dir, registry, gmail_tools, github_tools, imsg_path=imsg_path,
                                model_helper_path=model_helper_path, audit=broker.audit,
-                               approvals=getattr(broker, 'approvals', None))
+                               approvals=getattr(broker, 'approvals', None), calendar_tools=calendar_tools)
     except MessageLedgerError:
         # An unreadable ledger disables only the iMessage agent; the rest of the broker still starts.
         return UnavailableIMessageService(ERR_LEDGER)
@@ -174,7 +174,8 @@ async def _run_locked(
             )
             if operator_token:
                 from broker.dashboard import create_dashboard
-                imessage_service = build_imessage_service(config, registry, broker, gmail_tools, github_tools)
+                imessage_service = build_imessage_service(config, registry, broker, gmail_tools, github_tools,
+                                                          calendar_tools=calendar_tools)
                 broker.imessage_service = imessage_service
                 await imessage_service.start()
                 app = create_dashboard(app, broker, gmail_tools, operator_token, github=github_tools.github,

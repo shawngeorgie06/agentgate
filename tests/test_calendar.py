@@ -152,7 +152,9 @@ def test_reads_send_bounded_requests_and_return_safe_fields():
         events_list={'timeZone': 'America/New_York', 'items': [
             {'id': 'e1', 'status': 'confirmed', 'summary': 'Standup', 'description': 'd' * 3000,
              'start': {'dateTime': '2026-11-20T09:00:00-05:00'}, 'end': {'dateTime': '2026-11-20T09:15:00-05:00'},
-             'attendees': [{'email': 'a@example.test', 'responseStatus': 'accepted', 'comment': 'private'}],
+             'attendees': [{'email': 'a@example.test', 'responseStatus': 'accepted', 'comment': 'private'},
+                           {'email': 'me@example.test', 'self': True, 'responseStatus': 'declined'}],
+             'eventType': 'default',
              'conferenceData': {'secret': 'meeting-pin'}},
             {'id': 'gone', 'status': 'cancelled'},
         ]},
@@ -165,7 +167,9 @@ def test_reads_send_bounded_requests_and_return_safe_fields():
     events = calendar.call('events', time_min='2026-11-20T00:00:00-05:00', time_max='2026-11-21T00:00:00-05:00', query='stand')
     assert [event['id'] for event in events['events']] == ['e1']
     assert len(events['events'][0]['description']) == 2000
-    assert events['events'][0]['attendees'] == [{'email': 'a@example.test', 'responseStatus': 'accepted'}]
+    assert events['events'][0]['attendees'] == [{'email': 'a@example.test', 'responseStatus': 'accepted'},
+                                                 {'email': 'me@example.test', 'responseStatus': 'declined'}]
+    assert (events['events'][0]['my_response'], events['events'][0]['event_type']) == ('declined', 'default')
     assert 'meeting-pin' not in json.dumps(events)
     assert service.calls[1] == ('events.list', {
         'calendarId': 'primary', 'timeMin': '2026-11-20T05:00:00Z', 'timeMax': '2026-11-21T05:00:00Z',

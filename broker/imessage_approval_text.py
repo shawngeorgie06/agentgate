@@ -33,14 +33,19 @@ _REPEATABLE_HEADERS = frozenset({'to', 'cc', 'bcc'})
 _INVISIBLE = frozenset('͏ᅟᅠ឴឵᠋᠌᠍᠏ㅤﾠ⠀' + '\U00016fe4')
 
 
+def invisible(character: str) -> bool:
+    """True for formatting, variation selectors and blanks that a reader cannot see."""
+    code = ord(character)
+    return (unicodedata.category(character) == 'Cf' or character in _INVISIBLE
+            or 0xFE00 <= code <= 0xFE0F or 0xE0000 <= code <= 0xE0FFF)
+
+
 def _shown_as_written(character: str) -> bool:
     """False for characters the phone hides, replaces, or reorders around (right-to-left letters)."""
     if character == ' ':
         return True
-    code = ord(character)
-    return not (unicodedata.category(character)[0] in 'CZ' or character in _INVISIBLE or character == '\ufffd'
-                or unicodedata.bidirectional(character) in ('R', 'AL', 'AN')
-                or 0xFE00 <= code <= 0xFE0F or 0xE0000 <= code <= 0xE0FFF)
+    return not (invisible(character) or unicodedata.category(character)[0] in 'CZ' or character == '\ufffd'
+                or unicodedata.bidirectional(character) in ('R', 'AL', 'AN'))
 
 
 def _one_line(text: str) -> bool:

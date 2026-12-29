@@ -262,6 +262,7 @@ async def test_temporary_access_is_granted_and_revoked(tmp_path):
         assert await view.locator('[name=permission] option').all_text_contents() == ['Ask me each time']
         await view.locator('[name=resource]').select_option('github:read')
         await view.locator('[name=permission]').select_option('allow')
+        await expect(view).to_contain_text('still asks while you have agents ask you every time')
         await view.get_by_role('button', name='Review').click()
         await expect(view.locator('dialog')).to_contain_text('Without asking, unless agents ask you every time')
         assert app.broker.temporary_grants.active_grant(agent_id, 'github:read') is None

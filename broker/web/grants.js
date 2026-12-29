@@ -1,6 +1,7 @@
 import {ALWAYS_ASKS, SERVICES, inFull} from './words.js';
 
 const WORDS = {allow: 'Without asking, unless agents ask you every time', ask: 'Ask me each time'};
+const OPTIONS = {allow: 'Without asking', ask: WORDS.ask};  // short enough for a phone; the line below has the rest
 const STATUS = {active: 'Active', expired: 'Ended', revoked: 'Ended early', inactive: 'Agent has no access'};
 export async function renderGrants(container, api) {
   const make = (tag, text, className) => {
@@ -39,16 +40,18 @@ export async function renderGrants(container, api) {
   const permission = document.createElement('select'); permission.required = true; permission.name = 'permission';
   const minutes = document.createElement('input'); minutes.type = 'number'; minutes.min = '1'; minutes.max = '1440'; minutes.step = '1'; minutes.value = '60'; minutes.required = true; minutes.name = 'minutes';
   const reason = document.createElement('input'); reason.type = 'text'; reason.maxLength = 500; reason.name = 'reason'; reason.placeholder = 'Optional';
+  const limit = make('p', '“Without asking” still asks while you have agents ask you every time.', 'hint');
   const permissionChoices = () => {
     permission.replaceChildren();
-    for (const [value, label] of ALWAYS_ASKS.has(resource.value) ? [['ask', WORDS.ask]] : Object.entries(WORDS)) {
+    for (const [value, label] of ALWAYS_ASKS.has(resource.value) ? [['ask', OPTIONS.ask]] : Object.entries(OPTIONS)) {
       const option = make('option', label); option.value = value; permission.append(option);
     }
+    limit.hidden = ALWAYS_ASKS.has(resource.value);
   };
   resource.addEventListener('change', permissionChoices);
   permissionChoices();
   form.append(
-    field('Agent', agent), field('What', resource), field('How', permission),
+    field('Agent', agent), field('What', resource), field('How', permission), limit,
     field('For how many minutes', minutes), field('Why', reason),
   );
   const submit = make('button', 'Review', 'primary'); submit.type = 'submit'; form.append(submit);

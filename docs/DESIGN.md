@@ -27,7 +27,7 @@ The operator app is where someone decides whether an agent may act. It should be
 - The gate is you. A line has a gap in the gate only where that agent may act without asking right now, and leads only to services that did not refuse the saved sign-in the last time they were asked. If the access cannot be loaded, or AgentGate cannot be reached, the map shows waiting requests and no access. In "ask every time" mode there are no gaps.
 - A waiting request swells its line up against the gate. Its label opens the request, and never answers it.
 - Something moves only when something happened: you answered a request, or an agent used access it already had.
-- Nothing is only on the map. The request, its details and its buttons are always on the sheet, and on a narrow screen, while anything is waiting, the map shows only the agents that are waiting.
+- Nothing is only on the map. The request, its details and its buttons are always on the sheet, and on a narrow screen, while anything is waiting, the map beside Approvals shows only the agents that are waiting.
 - It covers Gmail, GitHub and Google Calendar. API keys appear only while a request for one is waiting.
 
 ## Checking

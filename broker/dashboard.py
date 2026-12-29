@@ -184,11 +184,9 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                 stored = broker.store.list_names()
                 if tools.gmail._factory is not None:
                     stored = [*stored, TOKEN_NAME]  # sample mail
-                # Only that access was used, and when: the map shows it as movement.
-                used = [{'agent': row.get('agent'), 'resource': row.get('credential_requested'), 'at': row.get('timestamp')}
-                        for row in await asyncio.to_thread(broker.audit.recent, 20) if row.get('decision') == 'completed']
                 # Not in a thread: the first read of the mode creates its file, and status reads it too.
-                data = {'agents': overview(broker), 'used': used,
+                data = {'agents': overview(broker),
+                        'used': list(broker.passed)[::-1],  # newest first; the map shows it as movement
                         'services': [{'id': service.id, 'label': service.label,
                                       'connected': SERVICE_TOKENS[service.id] in stored
                                       and not getattr(providers[service.id], 'refused', False)
@@ -200,8 +198,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
             elif request.method == 'GET' and action == 'connections':
                 gmail_info, github_info, calendar_info = await asyncio.gather(
                     asyncio.to_thread(gmail_connection.info),
-                    # The other two always ask their service.
-                    asyncio.to_thread(github.check if request.query_params.get('check') == '1' else github.info),
+                    asyncio.to_thread(github.check),
                     asyncio.to_thread(calendar_connection.info),
                 )
                 registry = getattr(broker, 'agent_registry', None)

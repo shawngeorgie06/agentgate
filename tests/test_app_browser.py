@@ -442,7 +442,7 @@ async def test_the_map_moves_when_an_agent_uses_its_access(tmp_path):
         await expect(line).to_be_attached()
         await app.page.wait_for_function("() => performance.getEntriesByType('resource').some(e => e.name.endsWith('/api/access'))")
         before = await line.get_attribute('d')
-        app.tools.audit('local-agent', 'gmail:read', 'search', 'auto', 'completed')
+        assert (await app.tools.execute('local-agent', 'gmail:read', 'search', query='x'))['ok']
         await expect(line).not_to_have_attribute('d', before, timeout=12000)
         await expect(line).to_have_attribute('d', before)
 
@@ -581,3 +581,15 @@ async def test_access_that_goes_away_does_not_wait_for_a_movement(tmp_path):
             await new Promise(done => setTimeout(done, 300)); counts.push(gates());
             return counts;
         }""") == [2, 1, 1]
+
+
+async def test_a_service_that_could_not_be_checked_is_not_called_connected(tmp_path):
+    async with opened_app(tmp_path) as app:
+        await app.page.route('**/api/connections', lambda route: route.fulfill(json={'ok': True, 'data': {'services': [
+            {'service': 'github', 'status': 'unavailable', 'account': {'login': 'octocat'}, 'agents': [], 'reconnecting': False,
+             'error': 'GitHub account status could not be checked.'}]}}))
+        await app.page.click('[data-view=agents]')
+        await app.page.click('[data-view=connections]')
+        card = app.page.locator('.connection-card')
+        await expect(card).to_contain_text('GitHub account status could not be checked. The saved account is octocat.')
+        await expect(card).not_to_contain_text('Connected as')

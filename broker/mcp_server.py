@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import datetime
 import os
 import json
@@ -49,6 +50,7 @@ class Broker:
         self.bootstrap_credential = None  # (agent, path) enrolled from --token-file
         self.temporary_grants = None
         self.policy_revision = 0
+        self.passed = collections.deque(maxlen=20)  # latest uses that needed no approval, for the app's map
         self.total_requests = 0
         self.escalated_requests = 0
         self.start_time = datetime.datetime.now()

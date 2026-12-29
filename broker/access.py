@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 from typing import Any, Callable
 
 from broker import state
 from broker.approval import ApprovalQueueFull
+from broker.audit import utc_text
 from broker.services import RESOURCES, SERVICES, WRITE_RESOURCES
 
 
@@ -116,6 +118,8 @@ class AccessController:
         manual = (mode != "auto" or permission == "ask" or resource in WRITE_RESOURCES or require_approval)
         if not manual:
             self._audit(agent, resource, policy, mode, "approved")
+            self.broker.passed.append({"agent": agent, "resource": resource,
+                                       "at": utc_text(datetime.datetime.now(datetime.timezone.utc))})
             return True
 
         self.broker.escalated_requests += 1

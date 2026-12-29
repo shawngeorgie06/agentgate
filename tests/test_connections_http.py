@@ -31,6 +31,8 @@ class FakeGitHub:
         return {'service': 'github', 'status': 'connected',
                 'account': json.loads(self.store.retrieve(GITHUB_ACCOUNT))}
 
+    check = info
+
     def connect(self, token):
         if token == 'rejected-candidate':
             raise GitHubError('GitHub authorization needs renewal. Reconnect GitHub.')
@@ -266,8 +268,15 @@ async def test_access_shows_what_each_agent_may_do_now_without_contacting_a_serv
             {'name': 'rest', 'agent': reader, 'credential': '*', 'auto_approve': False, 'escalate': False}])
         broker.temporary_grants.create(reader, 'github:read', 'allow', 5)
         broker.store.store(GITHUB_TOKEN, 'private-token')
-        tools.audit(reader, 'gmail:read', 'search', 'auto', 'completed')
-        tools.audit(reader, 'gmail:send', 'send', 'auto', 'denied')
+        assert (await tools.execute(reader, 'gmail:read', 'search', query='x'))['ok']
+        # An approved read is not a use of standing access, whatever the permission is by the time the map asks.
+        lease = broker.temporary_grants.create(reader, 'gmail:read', 'ask', 5)
+        asked = asyncio.create_task(tools.execute(reader, 'gmail:read', 'search', query='x'))
+        while not broker.approvals.waiting():
+            await asyncio.sleep(0)
+        broker.approvals.resolve(broker.approvals.waiting()[0], True)
+        assert (await asked)['ok']
+        assert broker.temporary_grants.revoke(lease['id'])
 
         def contacted(*_, **__):
             raise AssertionError('a service was contacted')

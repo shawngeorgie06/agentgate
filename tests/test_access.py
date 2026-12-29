@@ -40,7 +40,7 @@ def broker(tmp_path, mode="auto", auto=True):
                               "auto_approve": auto, "escalate": True}]),
         approvals=Approvals(), config=SimpleNamespace(escalation_timeout_seconds=0,
                                                        state_path=str(tmp_path / "mode.json")),
-        audit=SimpleNamespace(log=lambda **kw: None), store=None,
+        audit=SimpleNamespace(log=lambda **kw: None), store=None, passed=[],
     ), clock
 
 

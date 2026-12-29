@@ -482,7 +482,7 @@ if (!token) { notice('Open AgentGate using the operator launcher to unlock this 
 else {
   showView('approvals'); pollStatus();
   // Asks the services once whether the saved sign-ins still work. The map leads only to those that do.
-  api('connections?check=1').then(loadAccess).catch(() => {});
+  api('connections').then(loadAccess).catch(() => {});
   document.addEventListener('visibilitychange', loadAccess);
   notifications.label(); new Worker('/app/timer.js').onmessage = pollStatus;
 }

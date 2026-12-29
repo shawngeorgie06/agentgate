@@ -5,12 +5,15 @@ Skipped when Playwright's Chromium is not installed. CI sets AGENTGATE_REQUIRE_B
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import os
 import socket
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
+import httpx2 as httpx
 import pytest
 import uvicorn
 
@@ -20,6 +23,7 @@ from broker.dashboard import create_dashboard
 from broker.grants import TemporaryGrants
 from broker.http_auth import create_token_file, token_verifier
 from broker.mcp_server import build_mcp
+from broker.notifier import NotifierError
 from tests.test_gmail import make_tools, pending
 
 REQUIRED = bool(os.environ.get('AGENTGATE_REQUIRE_BROWSER'))
@@ -34,11 +38,12 @@ KEY = 'operator-secret-credential'
 
 
 @asynccontextmanager
-async def opened_app(tmp_path, *, key=KEY, width=1280):
+async def opened_app(tmp_path, *, key=KEY, width=1280, notifier=None, fragment=''):
     broker, gmail, _, tools = make_tools(tmp_path)
     broker.agent_registry = AgentRegistry(tmp_path / 'agents.sqlite3')
     broker.agent_registry.register('local-agent')
     broker.temporary_grants = TemporaryGrants(broker.agent_registry)
+    broker.notifier = notifier
     create_token_file(str(tmp_path / 'agent-token'))
     mcp = build_mcp(broker, auth=token_verifier(str(tmp_path / 'agent-token')), gmail_tools=tools,
                     trusted_agent='local-agent')
@@ -61,7 +66,7 @@ async def opened_app(tmp_path, *, key=KEY, width=1280):
                 page.set_default_timeout(8000)
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
-                await page.goto(url + (f'#key={key}' if key else ''))
+                await page.goto(url + (f'#key={key}{fragment}' if key else ''))
                 yield SimpleNamespace(page=page, broker=broker, gmail=gmail, tools=tools)
                 assert errors == []
                 await browser.close()
@@ -230,3 +235,162 @@ async def test_without_the_right_key_nothing_is_shown(tmp_path, key):
         assert 'private-name' not in await app.page.content()
         assert app.page.url.endswith('/app')  # the key never stays in the address
         waiting.cancel()
+
+
+async def test_mac_notifications_are_switched_in_approvals_and_problems_are_shown(tmp_path):
+    class Notifier:
+        value, refuse, ask = {'enabled': False, 'problem': None}, True, True
+
+        def status(self):
+            return self.value
+
+        async def enable(self):
+            if self.refuse:
+                raise NotifierError('macOS is blocking them.')
+            if self.ask:
+                self.value = {'enabled': False, 'asking': True, 'problem': 'macOS is asking you.'}
+                return self.value
+            self.value = {'enabled': True, 'problem': None}
+            return self.value
+
+        async def disable(self):
+            self.value = {'enabled': False, 'problem': None}
+            return self.value
+
+    notifier = Notifier()
+    # A click on a notification opens the page straight at Approvals.
+    async with opened_app(tmp_path, notifier=notifier, fragment='&view=approvals') as app:
+        button, notice = app.page.locator('#notify-button'), app.page.locator('#notice')
+        await expect(button).to_have_text('Turn on Mac notifications')
+        await button.click()
+        await expect(notice).to_have_text('macOS is blocking them.')
+        await expect(button).to_have_text('Turn on Mac notifications')
+        notifier.refuse = False
+        await button.click()
+        await expect(notice).to_have_text('macOS is asking you.')
+        await expect(app.page.locator('#notify-problem')).to_have_text('macOS is asking you.')
+        await expect(button).to_have_text('Cancel Mac notifications')
+        await button.click()
+        await expect(notice).to_have_text('Mac notifications are off.')
+        await expect(button).to_have_text('Turn on Mac notifications')
+        await button.click()
+        await expect(button).to_have_text('Cancel Mac notifications')
+        # The owner answers macOS later: the page follows without another click.
+        notifier.value = {'enabled': True, 'problem': None}
+        await expect(button).to_have_text('Turn off Mac notifications')
+        await expect(notice).to_contain_text('even when this page is closed')
+        await button.click()
+        await expect(notice).to_have_text('Mac notifications are off.')
+        notifier.ask = False
+        await button.click()
+        await expect(button).to_have_text('Turn off Mac notifications')
+        notifier.value = {'enabled': True, 'problem': 'Allow them in System Settings.'}
+        await expect(app.page.locator('#notify-problem')).to_have_text('Allow them in System Settings.')
+        await button.click()
+        await expect(button).to_have_text('Turn on Mac notifications')
+        await expect(app.page.locator('#notify-problem')).to_be_hidden()
+
+
+async def test_mac_notifications_replace_the_ones_the_browser_shows(tmp_path):
+    notifier = SimpleNamespace(value=None)
+    notifier.status = lambda: notifier.value
+    async with opened_app(tmp_path, notifier=notifier) as app:
+        await app.page.evaluate("""() => {
+          window.open_cards = 0;
+          window.Notification = class { static permission = 'granted';
+            constructor() { window.open_cards++; } close() { window.open_cards--; } };
+          document.hasFocus = () => false;
+          localStorage.setItem('agentgate-notify', 'on');
+        }""")
+
+        async def cards(count):
+            async with asyncio.timeout(8):
+                while await app.page.evaluate('window.open_cards') != count:
+                    await asyncio.sleep(0.05)
+        request = asyncio.create_task(app.broker.approvals.submit('local-agent', 'some-key', 30))
+        await cards(1)
+        # With the Mac app installed, the browser's own can still be turned off.
+        button = app.page.locator('#notify-button')
+        notifier.value = {'enabled': False, 'problem': None}
+        await app.page.click('[data-view=approvals]')
+        await expect(button).to_have_text('Turn off desktop notifications')
+        await button.click()
+        await expect(button).to_have_text('Turn on Mac notifications')
+        assert await app.page.evaluate("localStorage.getItem('agentgate-notify')") == 'off'
+        await app.page.evaluate("localStorage.setItem('agentgate-notify', 'on')")
+        notifier.value = {'enabled': True, 'problem': None}
+        await cards(0)
+        assert await app.page.evaluate("localStorage.getItem('agentgate-notify')") == 'off'
+        app.broker.approvals.resolve(app.broker.approvals.get_pending(), False)
+        await request
+
+
+async def test_the_broker_proves_who_it_is_with_its_real_port(tmp_path):
+    async with opened_app(tmp_path) as app:
+        port, nonce = int(app.page.url.split(':')[2].split('/')[0]), 'ab' * 16
+        async with httpx.AsyncClient() as client:
+            # A program on another port that passes the question on gets an answer for this port, which is refused.
+            reply = await client.get(f'http://127.0.0.1:{port}/api/identity?nonce={nonce}', headers={'Host': '127.0.0.1:9999'})
+        code = reply.json()['code']
+        proof = hmac.new(KEY.encode(), f'agentgate-identity:{port}:{nonce}:{code}'.encode(), hashlib.sha256).hexdigest()
+        assert reply.json() == {'ok': True, 'code': code, 'proof': proof}
+
+
+async def test_a_notification_opens_the_page_once_without_the_key(tmp_path):
+    async with opened_app(tmp_path, key=None) as app:
+        port = int(app.page.url.split(':')[2].split('/')[0])
+        base = f'http://127.0.0.1:{port}'
+        async with httpx.AsyncClient() as client:
+            code = (await client.get(f'{base}/api/identity', params={'nonce': 'cd' * 16})).json()['code']
+            proof = hmac.new(KEY.encode(), f'agentgate-open:{port}:{code}'.encode(), hashlib.sha256).hexdigest()
+            link = f'{base}/app#open={code}.{proof}&view=approvals'
+            await app.page.goto('about:blank')
+            await app.page.goto(link)
+            await expect(app.page.locator('#approvals-view')).to_be_visible()
+            await expect(app.page.locator('#notice')).to_be_hidden()
+            assert app.page.url == f'{base}/app'
+            assert await app.page.evaluate("sessionStorage.getItem('agentgate-operator')") == KEY
+            # The same link again opens nothing in a window without the key.
+            other = await (await app.page.context.browser.new_context()).new_page()
+            await other.goto(link)
+            await expect(other.locator('#notice')).to_contain_text('operator launcher')
+            assert await other.evaluate("sessionStorage.getItem('agentgate-operator')") is None
+            assert (await client.post(f'{base}/api/open', headers={'X-AgentGate-Open': f'{code}.{proof}'})).status_code == 401
+
+
+async def test_an_old_status_does_not_undo_a_click_on_mac_notifications(tmp_path):
+    class Notifier:
+        value = {'enabled': False, 'asking': False, 'problem': None}
+
+        def status(self):
+            return self.value
+
+        async def enable(self):
+            self.value = {**self.value, 'enabled': True}
+            return self.value
+
+    async with opened_app(tmp_path, notifier=Notifier(), fragment='&view=approvals') as app:
+        button = app.page.locator('#notify-button')
+        await expect(button).to_have_text('Turn on Mac notifications')
+        held, release, answered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def hold(route):
+            if held.is_set():
+                return await route.continue_()
+            old = await route.fetch()
+            held.set()
+            await release.wait()
+            await route.fulfill(response=old)
+            answered.set()
+        await app.page.route('**/api/status*', hold)
+        await asyncio.wait_for(held.wait(), 8)
+        await button.click()
+        await expect(button).to_have_text('Turn off Mac notifications')
+        await app.page.evaluate("""() => { window.labels = [];
+          new MutationObserver(() => labels.push(document.querySelector('#notify-button').textContent))
+            .observe(document.querySelector('#notify-button'), {childList: true}); }""")
+        release.set()
+        await asyncio.wait_for(answered.wait(), 8)
+        await asyncio.sleep(0.5)
+        assert await app.page.evaluate('labels') == []
+        await app.page.unroute_all(behavior='wait')

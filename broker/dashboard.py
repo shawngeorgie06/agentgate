@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import os
 import re
 import secrets
+import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -27,6 +30,7 @@ from broker.integrations.gmail import INTERNAL_PREFIX, GmailError, TOKEN_NAME
 from broker.integrations.calendar import Calendar, CalendarError
 from broker.integrations.github import GitHub, GitHubError
 from broker.imessage_style import MIN_MESSAGES
+from broker.notifier import NotifierError
 from broker.grants_dashboard import create_grant, get_grants, revoke_grant
 from broker.grants import GrantError
 from broker.permissions import Permissions, PermissionConflict
@@ -78,6 +82,7 @@ async def _settled_to_thread(function, *args):
 
 def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *, github=None, calendar=None):
     permissions = Permissions(broker)
+    open_requests = {}  # code -> when it expires
     gmail_mutation_lock = asyncio.Lock()
     github_mutation_lock = asyncio.Lock()
     calendar_mutation_lock = asyncio.Lock()
@@ -111,8 +116,41 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
             'X-Content-Type-Options': 'nosniff',
         })
 
+    async def open_with_proof(request, headers):
+        """Let the Mac notification app open the page without putting the key in a link.
+
+        The app asks for `identity` with a random number. The answer proves that this is AgentGate and holds a new code.
+        The app then opens the page with its own proof for that code, and the page trades it for the key: once, within
+        a minute, and only with this running broker. The broker chooses the code, so an old link can never work again.
+        The real port is part of both proofs, so no other program can pass one on.
+        """
+        port = (request.scope.get('server') or (None, None))[1]
+
+        def proof(purpose, *parts):
+            text = ':'.join((f'agentgate-{purpose}', str(port), *parts))
+            return hmac.new(operator_token.encode(), text.encode(), hashlib.sha256).hexdigest()
+        now = time.monotonic()
+        for code in [code for code, expires in open_requests.items() if expires <= now]:
+            del open_requests[code]
+        if request.method == 'GET':
+            nonce = request.query_params.get('nonce', '')
+            if not re.fullmatch(r'[0-9a-f]{32}', nonce):
+                return JSONResponse({'ok': False}, status_code=400, headers=headers)
+            if len(open_requests) >= 64:
+                del open_requests[next(iter(open_requests))]
+            code = secrets.token_hex(16)
+            open_requests[code] = now + 60
+            return JSONResponse({'ok': True, 'code': code, 'proof': proof('identity', nonce, code)}, headers=headers)
+        code, _, supplied = request.headers.get('x-agentgate-open', '').partition('.')
+        if code not in open_requests or not secrets.compare_digest(supplied.encode(), proof('open', code).encode()):
+            return JSONResponse({'ok': False}, status_code=401, headers=headers)
+        del open_requests[code]
+        return JSONResponse({'ok': True, 'key': operator_token}, headers=headers)
+
     async def api(request):
         headers = {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
+        if (request.method, request.path_params['action']) in (('GET', 'identity'), ('POST', 'open')):
+            return await open_with_proof(request, headers)
         supplied = request.headers.get('authorization', '').removeprefix('Bearer ')
         if not secrets.compare_digest(supplied.encode(), operator_token.encode()):
             return JSONResponse({'ok': False, 'reason': 'Open the app from the operator launcher.'}, status_code=401, headers=headers)
@@ -121,6 +159,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
             if request.method == 'GET' and action == 'status':
                 waiting = broker.approvals.waiting()
                 imessage = getattr(broker, 'imessage_service', None)
+                notifier = getattr(broker, 'notifier', None)
                 # The app may be reviewing a later request; otherwise show the oldest.
                 pending = broker.approvals.find(request.query_params.get('approval')) or next(iter(waiting), None)
                 details = json.loads(pending.details) if pending and pending.details else None
@@ -128,6 +167,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                         'demo': tools.gmail._factory is not None,
                         'policy_warnings': broker.engine.warnings(),
                         'imessage_problem': imessage.problem() if imessage is not None else None,
+                        'mac_notifications': notifier.status() if notifier is not None else None,
                         'pending_count': len(waiting),
                         'waiting': [{'id': item.request_id, 'agent': item.agent, 'credential': item.credential,
                                      'expires_at': item.expires_at} for item in waiting],
@@ -440,6 +480,16 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                             return JSONResponse({'ok': False, 'reason': 'Choose an active enrolled agent to pair with iMessage.'}, status_code=400, headers=headers)
                     else:
                         data = await getattr(service, IMESSAGE_MUTATIONS[action])()
+                elif action == 'mac-notifications':
+                    notifier = getattr(broker, 'notifier', None)
+                    if type(payload.get('enabled')) is not bool:
+                        raise ValueError()
+                    if notifier is None or notifier.status() is None:
+                        return JSONResponse({'ok': False, 'reason': 'The Mac notification app is not installed.'}, status_code=503, headers=headers)
+                    try:
+                        data = await (notifier.enable() if payload['enabled'] else notifier.disable())
+                    except NotifierError as exc:
+                        return JSONResponse({'ok': False, 'reason': str(exc)}, status_code=409, headers=headers)
                 elif action == 'mode':
                     # The app names the mode it wants, so a repeated click cannot flip it back.
                     wanted = payload.get('mode')

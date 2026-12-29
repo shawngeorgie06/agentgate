@@ -24,6 +24,7 @@ from broker.http_auth import RegistryTokenVerifier, read_token_file
 from broker.agent_registry import AgentRegistry, AgentRegistryError
 from broker.imessage_service import ERR_LEDGER, IMessageService, UnavailableIMessageService
 from broker.imessage_state import MessageLedgerError
+from broker.notifier import MacNotifier, default_helper
 
 
 def resolve_master_password(config: Config) -> str:
@@ -129,6 +130,7 @@ async def _run_locked(
     server_task = None
     launch_task = None
     imessage_service = None
+    notifier = None
     try:
         if terminal is None:
             if not config.master_password and not keychain_helper:
@@ -178,6 +180,11 @@ async def _run_locked(
                                                           calendar_tools=calendar_tools)
                 broker.imessage_service = imessage_service
                 await imessage_service.start()
+                if keychain_helper:  # only the macOS background service shows its own notifications
+                    notifier = MacNotifier(broker.approvals, default_helper(os.environ),
+                                           Path(config.credentials_path).expanduser().absolute().parent)
+                    broker.notifier = notifier
+                    await notifier.start()
                 app = create_dashboard(app, broker, gmail_tools, operator_token, github=github_tools.github,
                                        calendar=calendar_tools.calendar)
             http_server = uvicorn.Server(uvicorn.Config(
@@ -206,6 +213,8 @@ async def _run_locked(
         # Stop the iMessage loop first so no reply is sent while the app shuts down.
         if imessage_service is not None:
             await imessage_service.stop()
+        if notifier is not None:
+            await notifier.stop()
         # Let Uvicorn close its ASGI lifespan before cancelling tasks. Direct
         # cancellation can leave the HTTP session manager hanging on shutdown.
         if http_server is not None and server_task is not None:

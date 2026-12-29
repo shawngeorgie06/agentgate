@@ -14,7 +14,6 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 
 | Item | Why | Size |
 |---|---|---|
-| Notifications when the app is closed | Desktop notifications need the app open in a tab. The macOS background service could show its own | M |
 | Prune old request IDs | Each write adds an ID that is kept forever and rewritten on every write. Needs an age limit that still prevents duplicates | S |
 
 ## Later: more capability

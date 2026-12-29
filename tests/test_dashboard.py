@@ -1,8 +1,11 @@
 import asyncio
 import dataclasses
+import hashlib
+import hmac
 import json
 import os
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import httpx2 as httpx
 import pytest
@@ -220,3 +223,59 @@ async def test_agent_routes_report_unavailable_registry_safely(tmp_path):
         register = await client.post('/api/agent-register', json={'name':'sample-helper','ttl_hours':720})
         assert register.status_code == 503
         assert 'Traceback' not in register.text
+
+
+@pytest.mark.asyncio
+async def test_identity_needs_no_key_and_never_reveals_it(tmp_path):
+    async with dashboard(tmp_path) as (client, *_):
+        answers = [await client.get('/api/identity', params={'nonce': nonce}, headers={'Authorization': ''})
+                   for nonce in ('0' * 32, '1' * 32)]
+        assert all(answer.status_code == 200 and 'operator-secret' not in answer.text for answer in answers)
+        assert answers[0].json()['proof'] != answers[1].json()['proof']
+        for nonce in ('', 'x' * 32, '0' * 31, '0' * 33, '0' * 32 + '\n'):
+            assert (await client.get('/api/identity', params={'nonce': nonce})).status_code == 400
+        assert (await client.post('/api/identity', json={}, headers={'Authorization': ''})).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_a_page_gets_the_key_only_for_a_fresh_proof_made_with_it(tmp_path, monkeypatch):
+    from broker import dashboard as module
+    clock = SimpleNamespace(monotonic=lambda: clock.now, now=1000.0)
+    monkeypatch.setattr(module, 'time', clock)
+
+    def signed(code, port, key='operator-secret-credential'):
+        return code + '.' + hmac.new(key.encode(), f'agentgate-open:{port}:{code}'.encode(), hashlib.sha256).hexdigest()
+
+    async with dashboard(tmp_path) as (client, *_):
+        port = client.base_url.port
+
+        async def ask(nonce='a' * 32):
+            return (await client.get('/api/identity', params={'nonce': nonce}, headers={'Authorization': ''})).json()
+
+        async def trade(value, **headers):
+            return await client.post('/api/open', headers={'Authorization': '', 'X-AgentGate-Open': value, **headers})
+        assert (await trade(signed('a' * 32, port))).status_code == 401  # the broker chooses the code
+        answer = await ask()
+        code = answer['code']
+        for wrong in ('', code, code + '.', f"{code}.{answer['proof']}", signed(code, port + 1), signed(code, port, key='other')):
+            refused = await trade(wrong)
+            assert refused.status_code == 401 and 'operator-secret' not in refused.text
+        assert (await trade(signed(code, port), Origin='https://foreign.example')).status_code == 403
+        assert (await trade(signed(code, port))).json() == {'ok': True, 'key': 'operator-secret-credential'}
+        # A used code never works again, even when someone asks for it by name.
+        assert (await ask(code))['code'] != code
+        assert (await trade(signed(code, port))).status_code == 401
+        old = (await ask())['code']
+        clock.now += 61
+        assert (await trade(signed(old, port))).status_code == 401
+        old = (await ask())['code']
+        for _ in range(64):  # only the newest are kept
+            await ask()
+        assert (await trade(signed(old, port))).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_identity_is_refused_to_other_sites(tmp_path):
+    async with dashboard(tmp_path) as (client, *_):
+        assert (await client.get('/api/identity', params={'nonce': '0' * 32},
+                                 headers={'Origin': 'https://foreign.example'})).status_code == 403

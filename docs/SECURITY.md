@@ -17,6 +17,7 @@ AgentGate runs on one person's computer. It assumes an agent may be careless, or
 | An agent approves its own request | Agent tokens cannot use the operator API |
 | Text in an email or page carries instructions | It is data. It cannot change a rule or approve anything |
 | A website reaches the local broker through the browser | Host and Origin checks, and no third-party scripts. Email is shown as text |
+| Another program takes AgentGate's port | A Mac notification opens the page with a one-time proof, never the operator key, and only after the broker has proved itself |
 | Someone copies the vault file | Argon2id and AES-256-GCM under the master password |
 | Another account on this computer | Files holding secrets or private content are created `0600`, and the vault never takes on its folder's macOS access list. An audit log, vault or folder that already exists keeps its permissions. The broker refuses to start with a vault others can read, through its permissions or a macOS access list, and the terminal prints the command that fixes it. [Correct an old one by hand](background.md#build-and-install). The file recording AUTO or MANUAL is not secret and uses the system default |
 | Two brokers write at once | One broker per store, enforced with a lock |

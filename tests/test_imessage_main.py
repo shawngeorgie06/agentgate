@@ -1,5 +1,6 @@
 import os
 import textwrap
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ import uvicorn
 from broker import main as main_mod
 from broker.config import Config, ConfigError
 from broker.agent_registry import AgentRegistry
+from broker.http_auth import create_token_file
 from broker.imessage_service import IMessageService
 
 
@@ -170,3 +172,30 @@ def test_build_passes_broker_approval_queue_to_service(tmp_path, monkeypatch):
     service = main_mod.build_imessage_service(config, registry, SimpleNamespace(audit=None, approvals=queue),
                                               None, None, environ={})
     assert service._approvals is queue
+
+
+@pytest.mark.parametrize('background', [True, False])
+async def test_only_the_mac_background_service_shows_its_own_notifications(tmp_path, monkeypatch, background):
+    captured = []
+
+    class Served(Exception):
+        pass
+
+    def dashboard(app, broker, *args, **kwargs):
+        captured.append(getattr(broker, 'notifier', None))
+        raise Served()
+
+    agent, operator = tmp_path / 'agent-token', tmp_path / 'operator-token'
+    for path in (agent, operator):
+        create_token_file(str(path))
+    monkeypatch.setenv('AGENTGATE_NOTIFIER', str(tmp_path / 'missing'))
+    monkeypatch.setattr('broker.mac_keychain.read_password', lambda *args: 'pw')
+    monkeypatch.setattr(main_mod, 'open_terminal', lambda: None)
+    monkeypatch.setattr('broker.dashboard.create_dashboard', dashboard)
+    with pytest.raises(Served):
+        await main_mod._run_locked(replace(_config(tmp_path), escalation_timeout_seconds=60), http=True,
+                                   token_file=str(agent), operator_token_file=str(operator),
+                                   open_app=False, keychain_helper='/sample/helper' if background else None)
+    assert (captured[0] is not None) is background
+    if background:
+        assert captured[0].status() is None  # not installed, so the page keeps its own button

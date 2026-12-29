@@ -4,7 +4,14 @@ import {errorText, renderIMessage} from './imessage.js';
 import {renderApiKeys} from './apikeys.js';
 import {node, detail, preview, shown} from './message.js';
 const $ = id => document.getElementById(id);
-const supplied = new URLSearchParams(location.hash.slice(1)).get('key');
+const link = new URLSearchParams(location.hash.slice(1)), suppliedView = link.get('view');
+let supplied = link.get('key');
+if (link.get('open')) {
+  // A click on a Mac notification: trade its one-time proof for the key. An old link keeps the key this tab has.
+  history.replaceState(null, '', '/app');
+  try { supplied = (await (await fetch('/api/open', {method: 'POST', headers: {'X-AgentGate-Open': link.get('open')}})).json()).key; }
+  catch { /* the page then asks for the operator launcher */ }
+}
 if (supplied) { sessionStorage.setItem('agentgate-operator', supplied); history.replaceState(null, '', '/app'); }
 const token = sessionStorage.getItem('agentgate-operator');
 let nextDraftPage = null, draftsGeneration = 0;
@@ -111,25 +118,59 @@ function renderWaiting(waiting, current) {
     if (item.id === focused) button.focus();
   }
 }
+const macOn = 'Mac notifications are on, even when this page is closed.';
 const notifications = {
+  asking: false,  // the message on the page says that macOS is asking
+  mac: null,  // {enabled, asking, problem} when the background service can show its own, even with this page closed
   supported: 'Notification' in window, seen: new Set(), shown: new Map(),
   get enabled() { return this.supported && Notification.permission === 'granted' && localStorage.getItem('agentgate-notify') === 'on'; },
-  update(waiting) {
+  changes: 0,  // clicks on the button, sent and answered
+  update(waiting, mac, changes) {
+    if (changes !== this.changes) mac = this.mac;  // this answer may be older than the click
+    this.mac = mac; this.label();
+    if (this.asking && !mac?.asking) {  // the owner has answered macOS
+      this.asking = false; notice(mac?.enabled ? macOn : mac?.problem || '', !mac?.enabled);
+    }
+    if (mac?.enabled) {
+      localStorage.setItem('agentgate-notify', 'off');  // also when they were turned on in another browser
+      this.shown.forEach(shown => shown.close()); this.shown.clear();
+    }
     const ids = new Set(waiting.map(item => item.id));
     for (const [id, shown] of this.shown) if (!ids.has(id)) { shown.close(); this.shown.delete(id); }
     for (const item of waiting) {
       if (this.seen.has(item.id)) continue;
       this.seen.add(item.id);
-      if (!this.enabled || document.hasFocus() || item.agent === 'operator') continue;
+      if (!this.enabled || this.mac?.enabled || document.hasFocus() || item.agent === 'operator') continue;
       const shown = new Notification('Approval needed', {body: `${item.agent} wants ${item.credential}`, tag: item.id});
       shown.onclick = () => { window.focus(); showView('approvals'); selectApproval(item.id); shown.close(); };
       this.shown.set(item.id, shown);
     }
     for (const id of this.seen) if (!ids.has(id)) this.seen.delete(id);
   },
-  label() { const button = $('notify-button'); button.hidden = !this.supported; button.textContent = this.enabled ? 'Turn off desktop notifications' : 'Turn on desktop notifications'; },
+  label() {
+    const button = $('notify-button'), problem = $('notify-problem');
+    button.hidden = !this.supported && !this.mac;
+    // The browser's own come first, so that they can always be turned off before the Mac's are turned on.
+    const text = this.mac?.asking ? 'Cancel Mac notifications' : this.mac?.enabled ? 'Turn off Mac notifications'
+      : this.enabled ? 'Turn off desktop notifications' : `Turn on ${this.mac ? 'Mac' : 'desktop'} notifications`;
+    if (button.textContent !== text) button.textContent = text;
+    const problemText = this.mac?.problem || '';
+    if (problem.textContent !== problemText) problem.textContent = problemText;
+    problem.hidden = !problemText;
+  },
 };
+async function toggleMacNotifications() {
+  const button = $('notify-button'), enabled = !notifications.mac.enabled && !notifications.mac.asking;
+  button.disabled = true; notifications.asking = false; notifications.changes++;
+  try {
+    const mac = notifications.mac = await post('mac-notifications', {enabled});
+    notifications.asking = mac.asking;
+    if (mac.enabled) localStorage.setItem('agentgate-notify', 'off');  // never both kinds
+    notice(mac.problem || (mac.enabled ? macOn : 'Mac notifications are off.'));
+  } finally { notifications.changes++; button.disabled = false; notifications.label(); }
+}
 async function toggleNotifications() {
+  if (notifications.mac && (notifications.mac.enabled || notifications.mac.asking || !notifications.enabled)) return toggleMacNotifications();
   if (notifications.enabled) localStorage.setItem('agentgate-notify', 'off');
   else if (await Notification.requestPermission() === 'granted') { localStorage.setItem('agentgate-notify', 'on'); notice('Notifications are on while AgentGate is open in a tab.'); }
   else notice('Your browser is blocking notifications for AgentGate. Allow them in its site settings.', true);
@@ -269,6 +310,7 @@ async function registerAgent(event) {
 let polling = false, currentMode = null, disconnected = false;
 async function pollStatus() {
   if (polling) return; polling = true;
+  const changes = notifications.changes;
   try {
     const status = await api('status' + (selectedApproval ? '?' + new URLSearchParams({approval: selectedApproval}) : ''));
     $('connection-dot').classList.add('connected'); $('connection-label').textContent = 'Broker connected';
@@ -289,7 +331,7 @@ async function pollStatus() {
     problem.hidden = !problemText;
     currentMode = status.mode; $('mode-button').disabled = false;
     $('mode-label').textContent = status.mode === 'auto' ? 'Trusted policies' : 'Ask every time';
-    $('mode-caption').textContent = 'Click to change access mode'; notifications.update(status.waiting); renderApproval(status.pending, status.waiting);
+    $('mode-caption').textContent = 'Click to change access mode'; notifications.update(status.waiting, status.mac_notifications, changes); renderApproval(status.pending, status.waiting);
   } catch (e) {
     $('connection-dot').classList.remove('connected'); $('connection-label').textContent = 'Disconnected';
     $('gmail-status').textContent = 'Unavailable'; disconnected = true; currentMode = null; $('mode-button').disabled = true;
@@ -403,4 +445,4 @@ $('compose-form').addEventListener('submit', async e => {
   catch(e) { notice(e.message + ' Check Gmail before saving again; the draft may have been created.', true); $('compose-dialog').close(); }
 });
 if (!token) { notice('Open AgentGate using the operator launcher to unlock this window.', true); empty($('message-list'), 'Waiting for operator access.'); $('compose-button').disabled = true; }
-else { pollStatus(); loadAgents().catch(e => notice(e.message, true)); $('compose-button').hidden = true; notifications.label(); new Worker('/app/timer.js').onmessage = pollStatus; }
+else { if (suppliedView === 'approvals') showView('approvals'); pollStatus(); loadAgents().catch(e => notice(e.message, true)); $('compose-button').hidden = true; notifications.label(); new Worker('/app/timer.js').onmessage = pollStatus; }

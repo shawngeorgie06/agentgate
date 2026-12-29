@@ -24,6 +24,24 @@ Apple describes the lifecycle and plist configuration in [Creating Launch Daemon
 
 The native app is built with the system Swift compiler and signed locally with the stable bundle identifier `com.agentgate.app`. Building or updating it does not itself read or write Keychain items or activate a service. The staged app is compiled, signed, and verified before replacing an existing installation. A locally signed app update can trigger another macOS Keychain access prompt because its code changes. Keep the private configuration directory outside the source repository.
 
+## Notifications
+
+A small separate app, **AgentGate Notifier.app**, lets the background service tell you that a request is waiting, even when the AgentGate page is closed. It needs macOS 12 or later. Build it once, then restart the service. If your service does not use port 8765, add `--port`:
+
+```sh
+.venv/bin/python -m broker.mac_install --notifier --project-dir "$PWD" --config-dir "$HOME/.config/agentgate" --output "$HOME/Applications/AgentGate Notifier.app"
+```
+
+In AgentGate, open **Approvals**, choose **Turn on Mac notifications**, and choose **Allow** when macOS asks. You can take your time to answer. If you chose Don't Allow, change it in **System Settings → Notifications → AgentGate**. They are off until you do this. To stop them, or to cancel while macOS is still asking, use the same button.
+
+- A notification shows the agent, what it wants to do and when the request expires, never the content. For anything other than Gmail, GitHub and Calendar it only says that access is asked for, because the agent can choose the name. It can appear on a locked screen, depending on your macOS settings.
+- It cannot approve or deny anything. Click it to open Approvals in your browser and review the request there. The link holds a code that works once and only with your running AgentGate, never the operator key.
+- There is one notification at a time. It is updated as requests come and go, and removed when none is waiting. New requests alert at most once every 10 seconds; in between, the text is updated quietly.
+- Requests you start in the app yourself, such as sending a draft, do not notify you.
+- If a notification cannot be shown, the request still waits and expires as usual, and **Approvals** says what is wrong. AgentGate tries again every 30 seconds.
+
+It is a separate app so that building it never changes AgentGate.app, whose signature your Keychain trusts. Like AgentGate.app, it reads the private operator credential, to prove that a click came from it. It cannot read the saved unlock. Set `AGENTGATE_NOTIFIER` to the program inside the app to use another place.
+
 ## Change the master password
 
 1. In **AgentGate.app**, choose **Disable automatic startup…** to stop the broker.

@@ -231,6 +231,8 @@ def _calendar_plan(prompt):
     if match is None:
         return None
     when = ' '.join((match['when'] or 'today').lower().split())
+    if re.search(r'\b(?:meetings|appointments)\b', text, re.IGNORECASE):
+        when = 'meetings ' + when
     return {**dict.fromkeys(PLAN_FIELDS, ''), 'action': 'calendar_events', 'query': when}
 
 
@@ -269,12 +271,24 @@ def _moment(value):
     return moment
 
 
+_EVENT_KINDS = {'workingLocation': 'working location', 'focusTime': 'focus time', 'outOfOffice': 'out of office',
+                'birthday': 'birthday'}
+_NOT_MEETINGS = frozenset(_EVENT_KINDS)
+_EVENT_ANSWERS = {'declined': 'you declined', 'tentative': 'maybe', 'needsAction': 'not answered'}
+
+
 def _event_line(event, first, after_last, zone):
-    """(sort key, day, line) for one event in the user's own time zone, or None when it is not on these days."""
+    """(sort key, day, line, event type) for one event in the user's own time zone, or None when it is not on these days."""
     start, end = event.get('start'), event.get('end')
     # Anyone can put an invitation on the calendar, so its title may not carry a link into this chat.
     # Links are looked for after hidden characters are gone, or removing those could put one back together.
     title = _line(_LINK.sub('(link)', _line(event.get('summary'), 480)), 120) or '(no title)'
+    # What the entry is, or how the user answered it, stands before the title so that no title can imitate it.
+    kind = event.get('event_type')
+    answer = event.get('my_response')
+    if answer != 'declined' and event.get('status') == 'tentative':
+        answer = 'tentative'
+    note = ''.join(f' ({label})' for label in (_EVENT_KINDS.get(kind), _EVENT_ANSWERS.get(answer)) if label)
     try:
         if isinstance(start, dict) and isinstance(start.get('date'), str):
             begins, ends = dt.date.fromisoformat(start['date']), dt.date.fromisoformat(end['date'])
@@ -282,7 +296,7 @@ def _event_line(event, first, after_last, zone):
             if begins >= after_last or max(ends, begins + dt.timedelta(days=1)) <= first:
                 return None
             through = f' (through {_day_name(ends - dt.timedelta(days=1))})' if (ends - begins).days > 1 else ''
-            return (max(begins, first), 0, 0), max(begins, first), f'- All day: {title}{through}'
+            return (max(begins, first), 0, 0), max(begins, first), f'- All day{through}{note}: {title}', kind
         open_ended = event.get('end_time_unspecified') is True  # Google then sends a placeholder end
         begins, ends = (_moment(value).astimezone(zone) for value in (start, start if open_ended else end))
         opens = _day_start(first, zone)
@@ -294,7 +308,8 @@ def _event_line(event, first, after_last, zone):
     until, since = _clock_time(ends, zone), _clock_time(begins, zone)
     until = until if ends.date() == begins.date() else f'{_day_name(ends.date())} {until}'
     since = since if begins.date() == day else f'{_day_name(begins.date())} {since}'
-    return (day, 1, begins.timestamp()), day, f'- {since} (no end time): {title}' if open_ended else f'- {since} to {until}: {title}'
+    times = f'{since} (no end time)' if open_ended else f'{since} to {until}'
+    return (day, 1, begins.timestamp()), day, f'- {times}{note}: {title}', kind
 
 
 class _Malformed(Exception):
@@ -414,7 +429,7 @@ def _parse_args(action: str, plan: dict) -> dict:
     if action in ('gmail_search', 'gmail_reply_draft'):
         return {'query': _field(plan, 'query', required=True, limit=QUERY_LIMIT)}
     if action == 'calendar_events':
-        return {'when': _field(plan, 'query', required=True, limit=20, pattern=re.compile(_CAL_WHEN))}
+        return {'when': _field(plan, 'query', required=True, limit=20, pattern=re.compile('(?:meetings )?' + _CAL_WHEN))}
     if action == 'gmail_read':
         return {'message_id': _field(plan, 'message_id', required=True, limit=64, pattern=_MESSAGE_ID)}
     if action == 'github_issues':
@@ -1029,6 +1044,7 @@ class MessageAgent:
                 f'Content: {_text(data.get("content"), FILE_LIMIT)}')[:CONTEXT_LIMIT]
 
     async def _events(self, when, agent_name, guard) -> str:
+        meetings, when = when.startswith('meetings '), when.removeprefix('meetings ')
         first, after_last = _calendar_days(when, self._clock().astimezone(self._zone).date())
         time_min, time_max = (dt.datetime.fromtimestamp(_day_start(day, self._zone), dt.timezone.utc).isoformat()
                               # Google places all-day events in the calendar's own zone, up to 26 hours from this one.
@@ -1048,21 +1064,26 @@ class MessageAgent:
         # Anything unreadable fails the whole answer: leaving an event out would show a busy day as free.
         found = [_event_line(event, first, after_last, self._zone) for event in events]
         found = sorted((item for item in found if item is not None), key=lambda item: item[0])
+        # A question about meetings leaves out entries that never are one, and says that they exist.
+        listed = [item for item in found if not (meetings and item[3] in _NOT_MEETINGS)]
+        others = len(found) - len(listed)
+        also = f'\nNot counted: {others} other calendar {"entry" if others == 1 else "entries"}, such as focus time or a birthday.'
+        also = also if others else ''
         one_day = (after_last - first).days == 1
         last = after_last - dt.timedelta(days=1)
         period = _day_name(first) if first == last else f'{_day_name(first)} to {_day_name(last)}'
-        more = len(found) > EVENT_LIMIT
-        found = found[:EVENT_LIMIT]
-        if not found:
-            return f'Nothing on your main Google calendar for {period}.'
-        lines, shown = [], None
-        for _, day, line in found:
-            if not one_day and day != shown:
-                lines.append(_day_name(day))
-                shown = day
-            lines.append(line)
-        count = f' (more than {EVENT_LIMIT} events, not all shown)' if more else ''
-        return _listing(f'Your main Google calendar for {period}{count}:', lines)
+        if not listed:
+            return f'{"No meetings" if meetings else "Nothing"} on your main Google calendar for {period}.{also}'
+        text, count, shown = f'Your main Google calendar for {period}:', 0, None
+        # Room is kept for the last lines, and for the notice that a draft is still open.
+        room = REPLY_LIMIT - len(DRAFT_WAITING) - len(also) - 40
+        for _, day, line, _ in listed[:EVENT_LIMIT]:
+            line = f'\n{line}' if one_day or day == shown else f'\n{_day_name(day)}\n{line}'
+            if len(text) + len(line) > room:
+                break
+            text, count, shown = text + line, count + 1, day
+        more = f'\n…and {len(listed) - count} more, not shown.' if count < len(listed) else ''
+        return text + more + also
 
     async def _call(self, tools, agent_name, resource, operation, guard, **arguments):
         if not _active(guard):

@@ -49,9 +49,10 @@ async def ask(calendar, text, **kwargs):
     ("what's on my calendar today", 'today'), ('What’s on my calendar tomorrow?', 'tomorrow'),
     ('whats on my calendar', 'today'), ('what is my schedule for Friday?', 'friday'),
     ('show me my calendar', 'today'), ('check my schedule for next  week', 'next week'),
-    ('what do I have tomorrow?', 'tomorrow'), ('do I have any meetings on Monday', 'monday'),
-    ('do i have anything on my calendar this week?', 'this week'), ('how many meetings do I have today', 'today'),
-    ('what meetings do I have scheduled for tomorrow', 'tomorrow'), ('hey can you list my events this week please', None),
+    ('what do I have tomorrow?', 'tomorrow'), ('do I have any meetings on Monday', 'meetings monday'),
+    ('do i have anything on my calendar this week?', 'this week'), ('how many Meetings do I have today', 'meetings today'),
+    ('show my appointments next week', 'meetings next week'),
+    ('what meetings do I have scheduled for tomorrow', 'meetings tomorrow'), ('hey can you list my events this week please', None),
     ('hey, can you list my events this week', 'this week'), ('my calendar tomorrow', 'tomorrow'),
     ('what does my schedule look like next week?', 'next week'), ('my google calendar today', 'today'),
 ])
@@ -143,7 +144,7 @@ async def test_events_are_listed_in_local_time_without_the_model():
     reply, model = await ask(calendar, 'What do I have tomorrow?')
     assert reply.splitlines() == [
         'Your main Google calendar for Thu, Dec 31:',
-        '- All day: Holiday (through Fri, Jan 1)',
+        '- All day (through Fri, Jan 1): Holiday',
         '- Wed, Dec 30 10:00 PM to Thu, Dec 31 6:00 AM: Night shift',
         '- 12:00 PM to 12:15 PM: (no title)',
         '- 2:00 PM to 3:30 PM: Dentist',
@@ -157,8 +158,9 @@ async def test_a_week_is_grouped_by_day_and_says_when_there_is_more():
     reply, _ = await ask(CalendarStub([*later, timed('A', '2027-01-04T09:00:00-05:00', '2027-01-04T10:00:00-05:00')]),
                          'show my schedule next week')
     assert reply.splitlines() == [
-        'Your main Google calendar for Mon, Jan 4 to Sun, Jan 10 (more than 20 events, not all shown):',
-        'Mon, Jan 4', '- 9:00 AM to 10:00 AM: A', 'Tue, Jan 5', *['- 9:00 AM to 10:00 AM: B'] * 19]
+        'Your main Google calendar for Mon, Jan 4 to Sun, Jan 10:',
+        'Mon, Jan 4', '- 9:00 AM to 10:00 AM: A', 'Tue, Jan 5', *['- 9:00 AM to 10:00 AM: B'] * 19,
+        '…and 1 more, not shown.']
 
 
 async def test_later_pages_are_read_and_an_endless_list_fails():
@@ -180,7 +182,41 @@ async def test_later_pages_are_read_and_an_endless_list_fails():
 async def test_a_long_day_fits_one_text_and_shows_it_was_cut():
     events = [timed('Meeting ' + 'x' * 100, '2026-12-30T09:00:00-05:00', '2026-12-30T10:00:00-05:00')] * 20
     reply, _ = await ask(CalendarStub(events), 'my calendar')
-    assert len(reply) <= 1200 and reply.endswith('\n…')
+    shown = reply.count('Meeting x')
+    assert len(reply) <= 1200 and 0 < shown < 20 and reply.endswith(f'\n…and {20 - shown} more, not shown.')
+
+
+async def test_a_week_that_is_cut_never_ends_with_an_empty_day():
+    events = [timed('x' * 119, f'2027-01-{4 + n // 3:02}T0{n % 3 + 1}:00:00-05:00', f'2027-01-{4 + n // 3:02}T05:00:00-05:00')
+              for n in range(20)]
+    lines = (await ask(CalendarStub(events), 'my calendar next week'))[0].splitlines()
+    assert lines[-1].startswith('…and ') and lines[-2].startswith('- ')
+
+
+@pytest.mark.parametrize('details, note', [
+    ({'my_response': 'declined'}, ' (you declined)'), ({'my_response': 'declined', 'status': 'tentative'}, ' (you declined)'),
+    ({'my_response': 'tentative'}, ' (maybe)'), ({'my_response': 'accepted', 'status': 'tentative'}, ' (maybe)'),
+    ({'my_response': 'needsAction'}, ' (not answered)'), ({'my_response': 'accepted', 'status': 'confirmed'}, ''),
+    ({'event_type': 'focusTime'}, ' (focus time)'), ({'event_type': 'default'}, ''), ({'event_type': 'fromGmail'}, ''),
+])
+async def test_entries_that_are_not_plain_plans_are_marked(details, note):
+    event = {**timed('Review', '2026-12-30T09:00:00-05:00', '2026-12-30T10:00:00-05:00'), **details}
+    reply, _ = await ask(CalendarStub([event]), 'my calendar')
+    assert reply.splitlines()[1] == f'- 9:00 AM to 10:00 AM{note}: Review'
+
+
+async def test_a_question_about_meetings_leaves_out_other_entries_and_says_so():
+    home = {**all_day('Home', '2026-12-30', '2026-12-31'), 'event_type': 'workingLocation'}
+    focus = {**timed('Focus', '2026-12-30T09:00:00-05:00', '2026-12-30T10:00:00-05:00'), 'event_type': 'focusTime'}
+    review = timed('Review', '2026-12-30T11:00:00-05:00', '2026-12-30T12:00:00-05:00')
+    question = 'do I have any meetings today?'
+    assert (await ask(CalendarStub([home, focus]), question))[0] == (
+        'No meetings on your main Google calendar for Wed, Dec 30.\n'
+        'Not counted: 2 other calendar entries, such as focus time or a birthday.')
+    assert (await ask(CalendarStub([home, review]), question))[0].splitlines() == [
+        'Your main Google calendar for Wed, Dec 30:', '- 11:00 AM to 12:00 PM: Review',
+        'Not counted: 1 other calendar entry, such as focus time or a birthday.']
+    assert 'Home' in (await ask(CalendarStub([home]), "what's on my calendar today"))[0]
 
 
 @pytest.mark.parametrize('calendar', [
@@ -260,7 +296,7 @@ async def test_a_calendar_question_steps_aside_from_an_open_draft():
     assert reply.startswith('Nothing on your main Google calendar') and 'draft is still open' in reply
     calendar.events = [timed('Meeting ' + 'x' * 90, '2026-12-30T09:00:00-05:00', '2026-12-30T10:00:00-05:00')] * 20
     reply = await agent.reply('reader', lambda: True, "what's on my calendar today?")
-    assert len(reply) <= 1200 and '\n…\n\nYour reply draft is still open.' in reply
+    assert len(reply) <= 1200 and 'more, not shown.\n\nYour reply draft is still open.' in reply
 
 
 @pytest.mark.parametrize('allowed', [True, False])

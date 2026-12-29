@@ -238,8 +238,13 @@ def _event(item: object) -> dict:
     organizer = item.get('organizer')
     if isinstance(organizer, dict) and isinstance(organizer.get('email'), str):
         event['organizer'] = organizer['email']
+    if isinstance(item.get('eventType'), str):
+        event['event_type'] = item['eventType']
     attendees = item.get('attendees')
     if isinstance(attendees, list):
+        mine = next((person for person in attendees if isinstance(person, dict) and person.get('self') is True), {})
+        if isinstance(mine.get('responseStatus'), str):
+            event['my_response'] = mine['responseStatus']
         event['attendees'] = [
             {key: person[key] for key in ('email', 'responseStatus') if isinstance(person.get(key), str)}
             for person in attendees[:50] if isinstance(person, dict)

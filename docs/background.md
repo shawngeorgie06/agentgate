@@ -1,6 +1,6 @@
 # AgentGate in the background on macOS
 
-AgentGate can run as a per-user macOS LaunchAgent. It starts when you log in and remains running when you close its web window. A separate AgentGate app opens the local browser interface when you want it. The service runs on `127.0.0.1`, using the same agent credentials and operator credential as the terminal setup.
+AgentGate can run as a per-user macOS LaunchAgent. It starts when you log in and remains running when you close its web window. A separate AgentGate app opens the local browser interface when you want it. It first checks that the program on the port is your AgentGate, and never sends it the operator credential. The service runs on `127.0.0.1`, using the same agent credentials and operator credential as the terminal setup.
 
 The installer creates a private, secret-free service definition in `~/Library/LaunchAgents/com.agentgate.broker.plist`. Paths point to your project, Python environment, configuration directory, and native Keychain helper. Private service output goes to `broker.stdout.log` and `broker.stderr.log` in the configuration directory. Installing the definition does not start the service.
 

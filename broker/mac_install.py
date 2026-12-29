@@ -53,7 +53,8 @@ def _build(project_dir, config_dir, output, port, executable, identifier, framew
     if config.resolve().is_relative_to(project.resolve()):
         raise ConfigError('Private AgentGate configuration must be outside the project directory.')
     source = project / f'native/{executable}.swift'
-    if not source.is_file():
+    shared = project / 'native/OpenPage.swift'
+    if not source.is_file() or not shared.is_file():
         raise ConfigError('Native AgentGate source is missing.')
     destination.parent.mkdir(parents=True, exist_ok=True)
     parent_info = destination.parent.lstat()
@@ -80,7 +81,9 @@ def _build(project_dir, config_dir, output, port, executable, identifier, framew
                            (contents / 'Resources/settings.json', json.dumps(settings).encode())):
             path.write_bytes(data)
             path.chmod(0o600)
-        _run(['/usr/bin/swiftc', str(source), '-o', str(binary),
+        main = staging / 'main.swift'  # with two files, Swift only runs code at the top level of one with this name
+        shutil.copyfile(source, main)
+        _run(['/usr/bin/swiftc', str(main), str(shared), '-o', str(binary),
               *(part for name in frameworks for part in ('-framework', name))], runner, 'compile')
         binary.chmod(0o700)
         _run(['/usr/bin/codesign', '--force', '--sign', '-', '--identifier', identifier, str(app)], runner, 'sign')

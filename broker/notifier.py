@@ -111,7 +111,8 @@ class MacNotifier:
     async def start(self):
         async with self._lock:
             # Turned off earlier: the watcher removes what an earlier run may have left on screen, and ends.
-            if (self._enabled or self._settings_path.exists()) and self._installed():
+            # It keeps trying when the notification app is missing, as that can be installed again at any time.
+            if self._settings_path.exists():
                 self._start_watching()
 
     async def stop(self):

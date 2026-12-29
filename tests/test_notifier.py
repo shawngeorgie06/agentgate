@@ -267,6 +267,14 @@ async def test_turning_off_keeps_trying_to_remove_the_notification(folder, monke
     await until(lambda: notifier.status()['problem'] is None)
     await until(lambda: notifier._task.done())
     assert calls(folder)[-1][0] == 'clear' and len(calls(folder, 'post')) == 1
+    # A restart before the old one is gone does not forget it.
+    (folder / 'exit-clear').write_text('1')
+    again = make(folder, queue, retry_seconds=0.1)
+    await again.start()
+    await until(lambda: again.status()['problem'] == module.LEFT_BEHIND)
+    (folder / 'exit-clear').unlink()
+    await until(lambda: again.status()['problem'] is None)
+    await until(lambda: again._task.done())
     await notifier.enable()  # and it can be turned on again
     await until(lambda: len(calls(folder, 'post')) == 2)
     await notifier.stop()

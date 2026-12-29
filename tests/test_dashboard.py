@@ -243,38 +243,35 @@ async def test_a_page_gets_the_key_only_for_a_fresh_proof_made_with_it(tmp_path,
     clock = SimpleNamespace(monotonic=lambda: clock.now, now=1000.0)
     monkeypatch.setattr(module, 'time', clock)
 
-    def signed(nonce, purpose='open', port=None, key='operator-secret-credential'):
-        return nonce + '.' + hmac.new(key.encode(), f'agentgate-{purpose}:{port}:{nonce}'.encode(), hashlib.sha256).hexdigest()
+    def signed(code, port, key='operator-secret-credential'):
+        return code + '.' + hmac.new(key.encode(), f'agentgate-open:{port}:{code}'.encode(), hashlib.sha256).hexdigest()
 
     async with dashboard(tmp_path) as (client, *_):
-        port = client.base_url.port or 80
+        port = client.base_url.port
 
-        async def register(nonce):
-            assert (await client.get('/api/identity', params={'nonce': nonce})).status_code == 200
+        async def ask(nonce='a' * 32):
+            return (await client.get('/api/identity', params={'nonce': nonce}, headers={'Authorization': ''})).json()
 
         async def trade(value, **headers):
             return await client.post('/api/open', headers={'Authorization': '', 'X-AgentGate-Open': value, **headers})
-        nonce = 'a' * 32
-        assert (await trade(signed(nonce, port=port))).status_code == 401  # never asked for
-        await register(nonce)
-        identity = (await client.get('/api/identity', params={'nonce': nonce})).json()['proof']
-        for wrong in ('', nonce, nonce + '.', f'{nonce}.{identity}', signed(nonce, port=port + 1),
-                      signed(nonce, port=port, key='other')):
-            answer = await trade(wrong)
-            assert answer.status_code == 401 and 'operator-secret' not in answer.text
-        assert (await trade(signed(nonce, port=port), Origin='https://foreign.example')).status_code == 403
-        answer = await trade(signed(nonce, port=port))
-        assert answer.json() == {'ok': True, 'key': 'operator-secret-credential'}
-        assert (await trade(signed(nonce, port=port))).status_code == 401  # once
-        await register(nonce)
-        clock.now += 30
-        await register(nonce)  # asking again does not extend it
-        clock.now += 31
-        assert (await trade(signed(nonce, port=port))).status_code == 401
-        await register(nonce)
-        for number in range(64):  # only the newest are kept
-            await register(f'{number:032x}')
-        assert (await trade(signed(nonce, port=port))).status_code == 401
+        assert (await trade(signed('a' * 32, port))).status_code == 401  # the broker chooses the code
+        answer = await ask()
+        code = answer['code']
+        for wrong in ('', code, code + '.', f"{code}.{answer['proof']}", signed(code, port + 1), signed(code, port, key='other')):
+            refused = await trade(wrong)
+            assert refused.status_code == 401 and 'operator-secret' not in refused.text
+        assert (await trade(signed(code, port), Origin='https://foreign.example')).status_code == 403
+        assert (await trade(signed(code, port))).json() == {'ok': True, 'key': 'operator-secret-credential'}
+        # A used code never works again, even when someone asks for it by name.
+        assert (await ask(code))['code'] != code
+        assert (await trade(signed(code, port))).status_code == 401
+        old = (await ask())['code']
+        clock.now += 61
+        assert (await trade(signed(old, port))).status_code == 401
+        old = (await ask())['code']
+        for _ in range(64):  # only the newest are kept
+            await ask()
+        assert (await trade(signed(old, port))).status_code == 401
 
 
 @pytest.mark.asyncio

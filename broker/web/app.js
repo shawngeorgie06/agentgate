@@ -131,7 +131,10 @@ const notifications = {
     if (this.asking && !mac?.asking) {  // the owner has answered macOS
       this.asking = false; notice(mac?.enabled ? macOn : mac?.problem || '', !mac?.enabled);
     }
-    if (mac?.enabled) { this.shown.forEach(shown => shown.close()); this.shown.clear(); }
+    if (mac?.enabled) {
+      localStorage.setItem('agentgate-notify', 'off');  // also when they were turned on in another browser
+      this.shown.forEach(shown => shown.close()); this.shown.clear();
+    }
     const ids = new Set(waiting.map(item => item.id));
     for (const [id, shown] of this.shown) if (!ids.has(id)) { shown.close(); this.shown.delete(id); }
     for (const item of waiting) {

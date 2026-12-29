@@ -320,6 +320,7 @@ async def test_mac_notifications_replace_the_ones_the_browser_shows(tmp_path):
         await app.page.evaluate("localStorage.setItem('agentgate-notify', 'on')")
         notifier.value = {'enabled': True, 'problem': None}
         await cards(0)
+        assert await app.page.evaluate("localStorage.getItem('agentgate-notify')") == 'off'
         app.broker.approvals.resolve(app.broker.approvals.get_pending(), False)
         await request
 
@@ -330,18 +331,19 @@ async def test_the_broker_proves_who_it_is_with_its_real_port(tmp_path):
         async with httpx.AsyncClient() as client:
             # A program on another port that passes the question on gets an answer for this port, which is refused.
             reply = await client.get(f'http://127.0.0.1:{port}/api/identity?nonce={nonce}', headers={'Host': '127.0.0.1:9999'})
-        proof = hmac.new(KEY.encode(), f'agentgate-identity:{port}:{nonce}'.encode(), hashlib.sha256).hexdigest()
-        assert reply.json() == {'ok': True, 'proof': proof}
+        code = reply.json()['code']
+        proof = hmac.new(KEY.encode(), f'agentgate-identity:{port}:{nonce}:{code}'.encode(), hashlib.sha256).hexdigest()
+        assert reply.json() == {'ok': True, 'code': code, 'proof': proof}
 
 
 async def test_a_notification_opens_the_page_once_without_the_key(tmp_path):
     async with opened_app(tmp_path, key=None) as app:
-        port, nonce = int(app.page.url.split(':')[2].split('/')[0]), 'cd' * 16
+        port = int(app.page.url.split(':')[2].split('/')[0])
         base = f'http://127.0.0.1:{port}'
-        proof = hmac.new(KEY.encode(), f'agentgate-open:{port}:{nonce}'.encode(), hashlib.sha256).hexdigest()
-        link = f'{base}/app#open={nonce}.{proof}&view=approvals'
         async with httpx.AsyncClient() as client:
-            await client.get(f'{base}/api/identity?nonce={nonce}')
+            code = (await client.get(f'{base}/api/identity', params={'nonce': 'cd' * 16})).json()['code']
+            proof = hmac.new(KEY.encode(), f'agentgate-open:{port}:{code}'.encode(), hashlib.sha256).hexdigest()
+            link = f'{base}/app#open={code}.{proof}&view=approvals'
             await app.page.goto('about:blank')
             await app.page.goto(link)
             await expect(app.page.locator('#approvals-view')).to_be_visible()
@@ -353,7 +355,7 @@ async def test_a_notification_opens_the_page_once_without_the_key(tmp_path):
             await other.goto(link)
             await expect(other.locator('#notice')).to_contain_text('operator launcher')
             assert await other.evaluate("sessionStorage.getItem('agentgate-operator')") is None
-            assert (await client.post(f'{base}/api/open', headers={'X-AgentGate-Open': f'{nonce}.{proof}'})).status_code == 401
+            assert (await client.post(f'{base}/api/open', headers={'X-AgentGate-Open': f'{code}.{proof}'})).status_code == 401
 
 
 async def test_an_old_status_does_not_undo_a_click_on_mac_notifications(tmp_path):

@@ -82,7 +82,7 @@ async def _settled_to_thread(function, *args):
 
 def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *, github=None, calendar=None):
     permissions = Permissions(broker)
-    open_requests = {}  # random number -> when it expires
+    open_requests = {}  # code -> when it expires
     gmail_mutation_lock = asyncio.Lock()
     github_mutation_lock = asyncio.Lock()
     calendar_mutation_lock = asyncio.Lock()
@@ -119,29 +119,32 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
     async def open_with_proof(request, headers):
         """Let the Mac notification app open the page without putting the key in a link.
 
-        The app asks for `identity` with a random number. The answer proves that this is AgentGate. The app then opens
-        the page with its own proof for the same number, and the page trades that for the key: once, within a minute,
-        and only with this running broker. The real port is part of both proofs, so no other program can pass one on.
+        The app asks for `identity` with a random number. The answer proves that this is AgentGate and holds a new code.
+        The app then opens the page with its own proof for that code, and the page trades it for the key: once, within
+        a minute, and only with this running broker. The broker chooses the code, so an old link can never work again.
+        The real port is part of both proofs, so no other program can pass one on.
         """
         port = (request.scope.get('server') or (None, None))[1]
 
-        def proof(purpose, nonce):
-            return hmac.new(operator_token.encode(), f'agentgate-{purpose}:{port}:{nonce}'.encode(), hashlib.sha256).hexdigest()
+        def proof(purpose, *parts):
+            text = ':'.join((f'agentgate-{purpose}', str(port), *parts))
+            return hmac.new(operator_token.encode(), text.encode(), hashlib.sha256).hexdigest()
         now = time.monotonic()
-        for nonce in [nonce for nonce, expires in open_requests.items() if expires <= now]:
-            del open_requests[nonce]
+        for code in [code for code, expires in open_requests.items() if expires <= now]:
+            del open_requests[code]
         if request.method == 'GET':
             nonce = request.query_params.get('nonce', '')
             if not re.fullmatch(r'[0-9a-f]{32}', nonce):
                 return JSONResponse({'ok': False}, status_code=400, headers=headers)
-            if nonce not in open_requests and len(open_requests) >= 64:
+            if len(open_requests) >= 64:
                 del open_requests[next(iter(open_requests))]
-            open_requests.setdefault(nonce, now + 60)
-            return JSONResponse({'ok': True, 'proof': proof('identity', nonce)}, headers=headers)
-        nonce, _, supplied = request.headers.get('x-agentgate-open', '').partition('.')
-        if nonce not in open_requests or not secrets.compare_digest(supplied.encode(), proof('open', nonce).encode()):
+            code = secrets.token_hex(16)
+            open_requests[code] = now + 60
+            return JSONResponse({'ok': True, 'code': code, 'proof': proof('identity', nonce, code)}, headers=headers)
+        code, _, supplied = request.headers.get('x-agentgate-open', '').partition('.')
+        if code not in open_requests or not secrets.compare_digest(supplied.encode(), proof('open', code).encode()):
             return JSONResponse({'ok': False}, status_code=401, headers=headers)
-        del open_requests[nonce]
+        del open_requests[code]
         return JSONResponse({'ok': True, 'key': operator_token}, headers=headers)
 
     async def api(request):

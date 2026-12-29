@@ -110,7 +110,8 @@ class MacNotifier:
 
     async def start(self):
         async with self._lock:
-            if self._enabled and self._installed():
+            # Turned off earlier: the watcher removes what an earlier run may have left on screen, and ends.
+            if (self._enabled or self._settings_path.exists()) and self._installed():
                 self._start_watching()
 
     async def stop(self):

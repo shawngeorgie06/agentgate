@@ -4,7 +4,7 @@ By default, an approved agent receives an API key itself, and AgentGate can't ta
 
 ## Link a key
 
-1. Store the key with `python -m cli.commands cred-store NAME` while the broker is stopped.
+1. Store the key with `python -m cli.commands cred-store NAME` while the broker is stopped. Names AgentGate uses for its own actions, such as `gmail:send`, are refused.
 2. Start the app and open **API keys**.
 3. Open **Link to an API** on the key. Pick a starting point, or enter the API address and the header that carries the key.
 4. Choose what agents may do, then click **Link to API**.

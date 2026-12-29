@@ -13,6 +13,7 @@ from broker.credential_store import CredentialDecryptionError, CredentialStore
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.policy_engine import PolicyEngine, PolicyError
 from broker.process_lock import CredentialProcessLock
+from broker.services import reserved_for_actions
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -148,6 +149,9 @@ def _run(args: argparse.Namespace, config: Config, master_password: str | None) 
         if not args.name or len(args.name) > 256 or not args.name.isprintable() or args.name.startswith(INTERNAL_PREFIX):
             print("credential name must be 1-256 printable characters and must not start with "
                   f"'{INTERNAL_PREFIX}'", file=sys.stderr)
+            return 1
+        if reserved_for_actions(args.name):
+            print("this name belongs to an AgentGate action; choose another name for the key", file=sys.stderr)
             return 1
         with _editable_store(config, master_password) as store:
             value = _credential_value()

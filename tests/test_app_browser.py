@@ -544,3 +544,14 @@ async def test_an_agent_cannot_break_the_map_with_the_name_of_a_key(tmp_path):
         await expect(app.page.locator('#approval-card')).to_contain_text('toString')
         for task in waiting:
             task.cancel()
+
+
+async def test_a_stalled_refresh_clears_old_access_while_an_unknown_agent_waits(tmp_path):
+    async with opened_app(tmp_path) as app:
+        gate = app.page.locator('.map-gate')
+        await expect(gate).to_have_count(2)
+        await app.page.route('**/api/access', lambda route: None)  # never answered
+        waiting = asyncio.create_task(app.broker.approvals.submit('new-agent', 'some-key', 60))
+        await expect(app.page.locator('.map-request')).to_have_count(1)
+        await expect(app.page.locator('.map-agent', has_text='local-agent')).to_have_count(0, timeout=18000)
+        waiting.cancel()

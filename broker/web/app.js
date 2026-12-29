@@ -107,7 +107,7 @@ async function loadDrafts(pageToken = null) {
     }); card.append(button); list.append(card);
   }
 }
-let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessGeneration = 0, waitingNow = [], lastUse = null;
+let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessGeneration = 0, accessLoading = 0, waitingNow = [], lastUse = null;
 function selectApproval(id) { selectedApproval = id; if (activeView !== 'approvals') showView('approvals'); pollStatus().catch(e => notice(e.message, true)); }
 const map = createMap($('map'), {
   onRequest: selectApproval, onMore: () => showView('agents'),
@@ -132,7 +132,7 @@ narrow.addEventListener('change', updateMap);
 async function loadAccess() {
   // Without a good status check, nothing on the map may look current.
   if (!token || !reachable || document.hidden || !$('map').clientWidth) return;
-  const generation = ++accessGeneration;
+  const generation = accessLoading = ++accessGeneration;
   try {
     const {used, ...rest} = await api('access', {signal: AbortSignal.timeout(10000)});
     if (generation !== accessGeneration) return;
@@ -144,7 +144,7 @@ async function loadAccess() {
     if (generation !== accessGeneration) return;
     // Show no access rather than access that may be gone. Waiting requests stay on the map.
     access = {agents: [], services: [], known: false}; updateMap();
-  }
+  } finally { if (accessLoading === generation) accessLoading = 0; }
 }
 const macOn = 'Mac notifications are on, even when this page is closed.';
 const notifications = {
@@ -362,11 +362,13 @@ async function pollStatus() {
     currentMode = status.mode; $('mode-button').disabled = false;
     $('mode-label').textContent = status.mode === 'auto' ? 'Agents follow your saved permissions' : 'Agents ask you every time'; $('mode-button').textContent = status.mode === 'auto' ? 'Ask me every time' : 'Use my permissions';
     waitingNow = status.waiting; notifications.update(status.waiting, status.mac_notifications, changes); renderApproval(status.pending, status.waiting); updateMap();
-    if (++polls % 4 === 0 || !access.known || waitingNow.some(item => item.agent !== 'operator' && !access.agents.some(agent => agent.id === item.agent))) loadAccess();
+    const due = ++polls % 4 === 0 || !access.known || waitingNow.some(item => item.agent !== 'operator' && !access.agents.some(agent => agent.id === item.agent));
+    // One at a time: replacing a stalled refresh would also discard its timeout, and leave old access on the map.
+    if (due && !accessLoading) loadAccess();
   } catch (e) {
     $('layout').classList.add('offline'); $('connection-label').textContent = 'Not connected to AgentGate.';
     disconnected = true; currentMode = null; $('mode-button').disabled = true;
-    reachable = false; accessGeneration++; access = {agents: [], services: [], known: false}; updateMap();  // it may change while out of reach
+    reachable = false; accessGeneration++; accessLoading = 0; access = {agents: [], services: [], known: false}; updateMap();  // it may change while out of reach
     document.title = 'AgentGate (disconnected)'; notice(e.message + ' Keep the app broker running.', true);
   } finally { polling = false; }
 }

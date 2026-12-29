@@ -448,6 +448,8 @@ class Gmail(SignInState):
             auth=own_auth,
             json=payload, timeout=30, allow_redirects=False,
         )
+        if response.status_code == 401:
+            raise GmailError('Google authorization needs renewal. Reconnect Gmail.')
         if response.status_code != 200:
             raise GmailError(http_error(response.status_code))
         try:

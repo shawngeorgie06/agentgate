@@ -311,12 +311,16 @@ class AuditLogger:
                 return end
             if end is not None:
                 # Saved first: after a crash in between, a start too many is harmless and one too few is not.
-                begun = {**end, "starts": [*end["starts"], end["number"] + 1][-(KEEP + 1):]}
+                # A crash in the last attempt may have left it saved already.
+                if end["starts"][-1] != end["number"] + 1:
+                    begun = {**end, "starts": [*end["starts"], end["number"] + 1][-(KEEP + 1):]}
                 self._save_end(begun)
             # Shift only as far as the first gap, so a rotation that failed halfway does not discard a file.
             last = next((n for n in range(1, KEEP) if not os.path.exists(self._older(n))), KEEP)
             for number in range(last, 1, -1):
                 os.replace(self._older(number - 1), self._older(number))
+                if number == KEEP and end is not None:
+                    end = {**end, "starts": end["starts"][-KEEP:]}  # the oldest file is gone, whatever happens next
             os.replace(self._path, self._older(1))
             return begun
         except OSError:

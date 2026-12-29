@@ -3,6 +3,8 @@ import {renderGrants} from './grants.js';
 import {errorText, renderIMessage} from './imessage.js';
 import {renderApiKeys} from './apikeys.js';
 import {node, detail, preview, shown} from './message.js';
+import {renderPermissions} from './permissions.js';
+import {SHORT, inFull} from './words.js';
 import {colorOf, createMap, isRule, timeLeft} from './map.js';
 const $ = id => document.getElementById(id);
 const link = new URLSearchParams(location.hash.slice(1));
@@ -18,7 +20,7 @@ const token = sessionStorage.getItem('agentgate-operator');
 let nextDraftPage = null, draftsGeneration = 0;
 let nextPage = null, pendingId = null, redraw = true, activeView = null, inboxGeneration = 0;
 let viewController = null, viewGeneration = 0;
-let reissueAgentId = null, revokeAgentId = null, revokeAgentName = null;
+let permissionsFor = null, reissueAgentId = null, revokeAgentId = null, revokeAgentName = null;
 function notice(message, error = false) { $('notice').textContent = message; $('notice').classList.toggle('error', error); $('notice').hidden = !message; }
 async function api(action, options = {}) {
   const changing = options.method === 'POST';
@@ -50,7 +52,8 @@ function showView(view) {
   if (view === 'grants') renderGrants($('grants-view'), api).catch(e => notice(e.message,true));
   if (view === 'drafts') loadDrafts().catch(e => notice(e.message, true));
   if (view === 'activity') loadActivity().catch(e => notice(e.message, true));
-  if (view === 'permissions') loadPermissionAgents().catch(e => notice(e.message, true));
+  if (view === 'permissions') renderPermissions($('permissions-view'), api, {agent: permissionsFor, notice, saved: pollStatus}).catch(e => notice(e.message, true));
+  permissionsFor = null;
   if (view === 'agents') loadAgents().catch(e => notice(e.message, true));
   if (view === 'inbox') loadInbox().catch(e => notice(e.message, true));
 }
@@ -253,7 +256,7 @@ function renderApproval(pending, waiting = []) {
   const head = node('div', undefined, 'card-head'); head.append(node('h2', shown(title)));
   if (pending.expires_at) { const left = node('p', undefined, 'left'), time = node('b', timeLeft(pending.expires_at)); time.id = 'time-left'; left.append(time, ' left'); head.append(left); }
   const own = pending.agent === 'operator', asker = node('p', undefined, 'asker'); asker.append(node('b', own ? 'You' : pending.agent, 'agent-own'), own ? ' asked for this' : ' is asking you'); card.append(head, asker);
-  detail(card, 'Access', pending.credential);
+  detail(card, 'Access', inFull(pending.credential)); if (inFull(pending.credential) !== pending.credential) detail(card, 'Name in your rules', pending.credential);
   if (pending.expires_at) detail(card, 'Expires if unanswered', formatDate(pending.expires_at));
   if (isSend && pending.preview) {
     if (pending.preview.from?.length) detail(card, 'From', shown(pending.preview.from));
@@ -292,61 +295,65 @@ async function loadActivity() {
     item.append(description, node('b', row.decision)); list.append(item);
   }
 }
-const SERVICE_TEXT = {
-  gmail: {label: 'Gmail', read: 'Search and read emails', write: 'Send email', ask: 'Ask before every send', writeResource: 'gmail:send',
-    rows: [['Read emails','gmail:read'],['Create and inspect drafts','gmail:draft'],['Send email','gmail:send']]},
-  github: {label: 'GitHub', read: 'Read repositories, files, issues, and pull requests', write: 'Create GitHub issues and comments', ask: 'Ask before every issue or comment', writeResource: 'github:write',
-    rows: [['Read repositories, issues and pull requests','github:read'],['Create issues and comments','github:write']]},
-  calendar: {label: 'Google Calendar', read: 'Read calendars, events, and free/busy', write: 'Create calendar events', ask: 'Ask before every event creation', writeResource: 'calendar:write',
-    rows: [['Read calendars and events','calendar:read'],['Create events','calendar:write']]},
-};
+const list = words => words.length ? words.join(', ').replace(/^./, first => first.toUpperCase()) : 'Nothing';
 async function loadAgents() {
-  const list = $('agent-list'); empty(list, 'Loading enrolled identities…');
-  const data = await api('agents'); list.replaceChildren();
-  if (!data.available) { empty(list, 'Agent identity management is not configured for this broker.'); $('agent-form').querySelector('button[type=submit]').disabled = true; return; }
-  $('agent-form').querySelector('button[type=submit]').disabled = false;
-  if (!data.agents.length) { empty(list, 'No agents are enrolled yet. Register an identity when you are ready to connect an agent.'); return; }
-  for (const agent of data.agents) {
-    const card = node('article', undefined, 'card agent-card');
-    const head = node('div', undefined, 'card-head'); head.append(node('h2', agent.name || agent.id));
-    const status = node('span', agent.status || 'unknown', 'pill status-' + (agent.status || 'unknown')); head.append(status); card.append(head); card.dataset.agent = agent.id; head.firstChild.className = 'agent-' + (agent.status === 'active' ? colorOf(data.agents.filter(row => row.status === 'active'), agent.id) : 'own');
-    detail(card, 'Identity', agent.id);
-    detail(card, 'Created', formatDate(agent.created_at));
-    detail(card, 'Expires', agent.expires_at ? formatDate(agent.expires_at) : 'No expiry (migrated credential)');
-    if (agent.revoked_at) detail(card, 'Revoked', formatDate(agent.revoked_at));
+  const target = $('agent-list'), submit = $('agent-form').querySelector('[type=submit]'); empty(target, 'Loading your agents…');
+  const [data, now] = await Promise.all([api('agents'), api('access').catch(() => null)]); target.replaceChildren();
+  submit.disabled = !data.available;
+  if (!data.available) { empty(target, 'This AgentGate has no list of agents, so none can be added here.'); return; }
+  if (!data.agents.length) { empty(target, 'No agents yet.'); $('agent-register').open = true; return; }
+  const active = data.agents.filter(row => row.status === 'active'), past = node('details', undefined, 'past'), gone = data.agents.length - active.length;
+  for (const agent of [...active, ...data.agents.filter(row => row.status !== 'active')]) {
+    const on = agent.status === 'active', name = agent.name || agent.id, card = node('article', undefined, 'card agent-card'); card.dataset.agent = agent.id;
+    const head = node('div', undefined, 'card-head'); head.append(node('h2', name, 'agent-' + (on ? colorOf(active, agent.id) : 'own')));
+    if (!on) head.append(node('span', agent.status === 'revoked' ? 'Removed' : agent.status, 'pill status-' + agent.status));
+    card.append(head);
+    if (agent.id !== name) detail(card, 'Identity', agent.id);
+    const may = on && now?.agents.find(row => row.id === agent.id)?.access;
+    if (may) {
+      const having = wanted => list(Object.keys(SHORT).filter(resource => may[resource] === wanted).map(resource => SHORT[resource]));
+      detail(card, 'Without asking', having('allow')); detail(card, 'Asks you first', having('ask'));
+    }
+    if (agent.revoked_at) detail(card, 'Removed', formatDate(agent.revoked_at));
+    else detail(card, on ? 'Access ends' : 'Access ended', agent.expires_at ? formatDate(agent.expires_at) : 'Never (an older sign-in file)');
     const actions = node('div', undefined, 'actions');
+    if (on) {
+      const change = node('button', 'Permissions'); change.addEventListener('click', () => { permissionsFor = agent.id; showView('permissions'); }); actions.append(change);
+    }
     if (['active', 'expired'].includes(agent.status)) {
-      const replace = node('button', 'Replace credential');
+      const replace = node('button', 'New sign-in file', on ? 'quiet' : '');
       replace.addEventListener('click', () => {
         reissueAgentId = agent.id; $('reissue-form').reset();
-        $('reissue-message').textContent = `${agent.name || agent.id} gets a new credential file and keeps its permissions. Its current credential stops working at once, and requests it has waiting are cancelled.`;
+        $('reissue-message').textContent = `${name} keeps its permissions. Its current file stops working at once, and requests it has waiting are cancelled.`;
         $('reissue-dialog').showModal();
       }); actions.append(replace);
     }
-    if (agent.status === 'active') {
-      const button = node('button', 'Revoke access', 'danger');
+    if (on) {
+      const button = node('button', 'Remove access', 'quiet danger');
       button.addEventListener('click', () => {
-        revokeAgentId = agent.id; revokeAgentName = agent.name || agent.id;
-        $('revoke-message').textContent = `Revoke ${revokeAgentName}? This agent will no longer be able to authenticate.`;
+        revokeAgentId = agent.id; revokeAgentName = name;
+        $('revoke-message').textContent = `${name} can no longer use AgentGate, and requests it has waiting are cancelled. This cannot be undone: to bring it back, add an agent with another name.`;
         $('revoke-dialog').showModal();
       }); actions.append(button);
     }
     if (actions.childNodes.length) card.append(actions);
-    list.append(card);
+    (on ? target : past).append(card);
   }
-  const go = list.dataset.go; delete list.dataset.go;
-  if (go) [...list.children].find(card => card.dataset.agent === go)?.scrollIntoView({block: 'center'});
+  if (!active.length) target.append(node('p', 'No agent has access right now.', 'empty'));
+  if (gone) { past.prepend(node('summary', `${gone} without access`)); target.append(past); }
+  const go = target.dataset.go; delete target.dataset.go;
+  if (go) [...target.querySelectorAll('.card')].find(card => card.dataset.agent === go)?.scrollIntoView({block: 'center'});
 }
 function formatDate(value) {
   const date = new Date(value || ''); return Number.isNaN(date.getTime()) ? (value || '—') : date.toLocaleString();
 }
-function showRegistrationResult(agent, credentialPath, heading = 'Identity registered') {
+function showRegistrationResult(agent, credentialPath, heading = 'Agent added') {
   const result = $('registration-result'); result.replaceChildren(); result.hidden = false;
   const title = node('h2', heading);
-  const message = node('p', 'The credential was saved locally with private file permissions. Keep this path available to the agent process.');
-  const pathLabel = node('div', 'Credential file', 'detail-label');
+  const message = node('p', 'Give the agent this file. It is how AgentGate knows who is asking, so keep it private.');
+  const pathLabel = node('div', 'Sign-in file', 'detail-label');
   const pathValue = node('div', credentialPath, 'credential-path');
-  const commandLabel = node('div', 'Example agent command', 'detail-label');
+  const commandLabel = node('div', 'Try it in a terminal', 'detail-label');
   const quotedPath = "'" + credentialPath.replaceAll("'", "'\\''") + "'";
   const command = node('pre', `.venv/bin/python -m cli.agent --token-file ${quotedPath} status`, 'command-example');
   const copy = node('button', 'Copy command');
@@ -364,7 +371,7 @@ async function registerAgent(event) {
   try {
     const data = await post('agent-register', {name: values.get('name'), ttl_hours: ttl});
     showRegistrationResult(data.agent, data.credential_path); form.reset(); form.elements.ttl_hours.value = '720';
-    notice('Identity registered. The credential is stored in the private credential folder.'); await loadAgents();
+    $('agent-register').open = false; notice(`${data.agent.name} added. What it may do now is listed below.`); await loadAgents();
   } catch (e) { notice(e.message, true); }
   finally { button.disabled = false; }
 }
@@ -401,69 +408,6 @@ async function pollStatus() {
     document.title = 'AgentGate (disconnected)'; notice(e.message + ' Keep the app broker running.', true);
   } finally { polling = false; }
 }
-let permissionRevision = null, permissionGeneration = 0, permissionProposal = null, permissionWindows = [];
-async function loadPermissionAgents() {
-  $('permissions-save').disabled = true; permissionRevision = null;
-  const data = await api('agents'); const select = $('permission-agent'); const previous = select.value;
-  select.replaceChildren();
-  for (const agent of data.agents || []) {
-    const option = node('option', agent.name + (agent.status === 'active' ? '' : ' · ' + agent.status));
-    option.value = agent.id; option.disabled = agent.status !== 'active'; select.append(option);
-  }
-  const active = (data.agents || []).filter(a => a.status === 'active');
-  if (!active.length) { notice('Register an active agent before setting permissions.', true); return; }
-  select.value = active.some(a => a.id === previous) ? previous : active[0].id;
-  await loadPermissions();
-}
-async function loadPermissions() {
-  const generation = ++permissionGeneration; permissionRevision = null; $('permissions-save').disabled = true;
-  const id = $('permission-agent').value;
-  const service = $('permission-service').value;
-  const data = await api('permissions?' + new URLSearchParams({agent_id:id,service}));
-  if (generation !== permissionGeneration || $('permission-agent').value !== id || $('permission-service').value !== service) return;
-  permissionWindows = data.time_windows || [];
-  $('permission-windows').hidden = !permissionWindows.length;
-  $('permission-windows').textContent = 'Existing time-window rules:\n' + permissionWindows.map(w => w.resource + ': ' + w.start + '–' + w.end + ' (' + w.policy + ')').join('\n') + '\nChoose each new all-time setting explicitly.';
-  $('permission-window-ack-label').hidden = !permissionWindows.length;
-  $('permission-window-ack').checked = false; $('permission-window-ack').required = !!permissionWindows.length;
-  $('permission-draft-label').hidden = service !== 'gmail';
-  $('permission-draft').required = service === 'gmail';
-  $('permission-read-label').textContent = SERVICE_TEXT[service].read;
-  $('permission-send-label').textContent = SERVICE_TEXT[service].write;
-  $('permission-send').querySelector('option[value=ask]').textContent = SERVICE_TEXT[service].ask;
-  $('permission-read').value = permissionWindows.length ? '' : data.permissions[service + ':read'];
-  $('permission-draft').value = service === 'gmail' ? (permissionWindows.length ? '' : data.permissions['gmail:draft']) : 'deny';
-  $('permission-send').value = permissionWindows.length ? '' : data.permissions[SERVICE_TEXT[service].writeResource];
-  permissionRevision = data.revision; $('permissions-save').disabled = data.agent.status !== 'active';
-}
-$('permission-service').addEventListener('change', () => loadPermissions().catch(e => notice(e.message,true)));
-$('permission-agent').addEventListener('change', () => loadPermissions().catch(e => notice(e.message, true)));
-$('permissions-refresh').addEventListener('click', () => loadPermissionAgents().catch(e => notice(e.message, true)));
-$('permissions-form').addEventListener('submit', event => {
-  event.preventDefault(); if (!permissionRevision) return;
-  const service = $('permission-service').value;
-  const permissions = {[service + ':read']:$('permission-read').value, [SERVICE_TEXT[service].writeResource]:$('permission-send').value};
-  if (service === 'gmail') permissions['gmail:draft'] = $('permission-draft').value;
-  permissionProposal = {agent_id:$('permission-agent').value, service, permissions, revision:permissionRevision, acknowledge_time_windows:$('permission-window-ack').checked};
-  const labels = {allow:'Allow without asking in AUTO mode',ask:'Ask me each time',deny:'Deny'};
-  const rows = SERVICE_TEXT[service].rows;
-  $('permissions-review').textContent = 'Agent: ' + permissionProposal.agent_id + '\nService: ' + SERVICE_TEXT[service].label + '\nRules apply at all times and override earlier rules for this service.\n\n' + rows.map(([label,key]) => label + ': ' + labels[permissions[key]]).join('\n') + (permissionWindows.length ? '\nExisting time restrictions explicitly acknowledged.' : '');
-  $('permissions-dialog').showModal();
-});
-$('permissions-cancel').addEventListener('click', () => {permissionProposal = null; $('permissions-dialog').close();});
-$('permissions-confirm').addEventListener('click', async event => {
-  if (!permissionProposal) return;
-  const button = event.currentTarget; button.disabled = true;
-  try {
-    const data = await post('permissions', permissionProposal); permissionRevision = data.revision;
-    $('permissions-dialog').close(); permissionProposal = null;
-    notice('Permissions saved. Pending agent requests were cancelled.'); await pollStatus();
-  } catch (error) {
-    $('permissions-dialog').close(); permissionProposal = null; permissionRevision = null;
-    $('permissions-save').disabled = true; notice(error.message + ' Reload rules before reviewing again.', true);
-  } finally { button.disabled = false; }
-});
-
 document.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
 $('search-form').addEventListener('submit', e => {e.preventDefault(); loadInbox().catch(e => notice(e.message, true));});
 $('refresh-button').addEventListener('click', () => loadInbox().catch(e => notice(e.message, true)));
@@ -476,7 +420,7 @@ $('agent-form').addEventListener('submit', registerAgent);
 $('confirm-revoke').addEventListener('click', async e => {
   e.preventDefault(); if (!revokeAgentId) return;
   const button = e.currentTarget; button.disabled = true;
-  try { await post('agent-revoke', {id: revokeAgentId}); $('revoke-dialog').close(); notice(`Access revoked for ${revokeAgentName}.`); revokeAgentId = revokeAgentName = null; await loadAgents(); }
+  try { await post('agent-revoke', {id: revokeAgentId}); $('revoke-dialog').close(); notice(`${revokeAgentName} no longer has access.`); revokeAgentId = revokeAgentName = null; await loadAgents(); }
   catch (error) { notice(error.message, true); }
   finally { button.disabled = false; }
 });
@@ -487,8 +431,8 @@ $('reissue-form').addEventListener('submit', async e => {
   try {
     const data = await post('agent-reissue', {id: reissueAgentId, ttl_hours: Number(new FormData(e.target).get('ttl_hours'))});
     $('reissue-dialog').close(); reissueAgentId = null;
-    showRegistrationResult(data.agent, data.credential_path, `New credential for ${data.agent.name}`); $('registration-result').scrollIntoView({block: 'center'});
-    notice('Credential replaced. Restart the agent if it does not reread its credential file.'); await loadAgents();
+    showRegistrationResult(data.agent, data.credential_path, `New sign-in file for ${data.agent.name}`); $('registration-result').scrollIntoView({block: 'center'});
+    notice('New file made. Restart the agent if it does not pick the file up by itself.'); await loadAgents();
   } catch (error) { $('reissue-dialog').close(); notice(error.message, true); }
   finally { button.disabled = false; }
 });

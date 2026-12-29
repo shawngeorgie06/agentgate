@@ -31,6 +31,7 @@ class PendingRequest:
     request_id: str = field(default_factory=lambda: secrets.token_urlsafe(16))
     approval_code: str = field(default_factory=lambda: secrets.token_hex(3))
     expires_at: str | None = None  # UTC; None waits indefinitely
+    connected: bool = False  # an action on a connected account, not a stored key that an agent names freely
     future: "asyncio.Future[bool] | None" = field(default=None)  # set in submit
 
 
@@ -40,7 +41,7 @@ class ApprovalQueue:
 
     async def submit(
         self, agent: str, credential: str, timeout: float | None = None,
-        details: str | None = None
+        details: str | None = None, connected: bool = False
     ) -> bool:
         if agent != 'operator' and sum(
                 1 for r in self._queue if r.agent == agent and not r.future.done()) >= MAX_PENDING_PER_AGENT:
@@ -51,7 +52,7 @@ class ApprovalQueue:
             expires_at = (datetime.datetime.now(datetime.timezone.utc)
                           + datetime.timedelta(seconds=timeout)).isoformat(timespec='seconds')
         req = PendingRequest(agent=agent, credential=credential, details=details, expires_at=expires_at,
-                             future=loop.create_future())
+                             connected=connected, future=loop.create_future())
         # Any waiting request can be answered by its code, so no two may share one.
         while any(req.approval_code == other.approval_code for other in self._queue):
             req.approval_code = secrets.token_hex(3)

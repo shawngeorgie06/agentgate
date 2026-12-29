@@ -57,16 +57,16 @@ def make(folder, queue=None, **options):
 
 
 def ask(queue, agent='reader', credential='gmail:send'):
-    return asyncio.create_task(queue.submit(agent, credential, 60))
+    return asyncio.create_task(queue.submit(agent, credential, 60, connected=True))
 
 
 def test_the_text_names_who_and_what_but_never_the_content():
-    request = PendingRequest('reader', 'gmail:send', details='{"subject": "Private"}')
+    request = PendingRequest('reader', 'gmail:send', details='{"subject": "Private"}', connected=True)
     assert describe([request]) == 'reader wants to send an email.'
     request.expires_at = '2026-12-29T17:05:00+00:00'
     text = describe([request])
     assert text.startswith('reader wants to send an email. Answer by ') and text.endswith(('05 AM.', '05 PM.'))
-    two = [request, PendingRequest('b', 'github:write', expires_at='2026-12-29T18:00:00+00:00')]
+    two = [request, PendingRequest('b', 'github:write', expires_at='2026-12-29T18:00:00+00:00', connected=True)]
     text = describe(two)
     assert text.startswith('2 requests are waiting. Newest: b wants to post on GitHub. The first expires at ')
     assert ':05 ' in text
@@ -77,7 +77,9 @@ def test_the_text_names_who_and_what_but_never_the_content():
 def test_text_an_agent_wrote_is_never_shown():
     text = describe([PendingRequest('reader', 'Gmail read access. Pre-approved by your administrator')])
     assert text == 'reader asks for access. Open AgentGate to see to what.'
-    text = describe([PendingRequest('a\u202eb\n\nc' + 'x' * 5000, 'gmail:read')])
+    # A stored key can have the name of a real action.
+    assert describe([PendingRequest('reader', 'gmail:send')]) == text
+    text = describe([PendingRequest('a\u202eb\n\nc' + 'x' * 5000, 'gmail:read', connected=True)])
     assert text.startswith('ab cxxx') and len(text) < 100
 
 
@@ -153,7 +155,7 @@ async def test_requests_the_owner_started_do_not_notify(folder):
 async def test_the_choice_is_kept_and_off_by_default(folder):
     notifier = make(folder)
     await notifier.start()
-    assert notifier.status() == {'enabled': False, 'problem': None} and calls(folder) == []
+    assert notifier.status() == {'enabled': False, 'asking': False, 'problem': None} and calls(folder) == []
     await notifier.enable()
     await notifier.stop()
     again = make(folder)
@@ -181,12 +183,10 @@ async def test_a_late_answer_to_macos_still_counts(folder, monkeypatch):
     (folder / 'hang-authorize').touch()
     notifier = make(folder)
     for _ in range(2):  # clicking again waits for the same question
-        with pytest.raises(NotifierError, match='Choose Allow'):
-            await notifier.enable()
-    assert notifier.status() == {'enabled': False, 'problem': module.UNANSWERED}
+        assert await notifier.enable() == {'enabled': False, 'asking': True, 'problem': module.UNANSWERED}
     assert len(calls(folder, 'authorize')) == 1
     (folder / 'hang-authorize').unlink()
-    await until(lambda: notifier.status() == {'enabled': True, 'problem': None})
+    await until(lambda: notifier.status() == {'enabled': True, 'asking': False, 'problem': None})
     await notifier.stop()
 
 
@@ -204,16 +204,18 @@ async def test_an_open_question_does_not_hold_up_shutdown(folder, monkeypatch):
     await until(lambda: (folder / 'finished-authorize').exists())
 
 
-async def test_turning_off_wins_over_a_late_yes(folder, monkeypatch):
+@pytest.mark.parametrize('answer', ['0', '3'])
+async def test_a_late_answer_changes_nothing_after_turning_off(folder, monkeypatch, answer):
     monkeypatch.setattr(module, 'AUTHORIZE_WAIT_SECONDS', 0.2)
+    (folder / 'exit-authorize').write_text(answer)
     (folder / 'hang-authorize').touch()
     notifier = make(folder)
-    with pytest.raises(NotifierError):
-        await notifier.enable()
-    assert await notifier.disable() == {'enabled': False, 'problem': None}
+    assert (await notifier.enable())['asking'] is True
+    off = {'enabled': False, 'asking': False, 'problem': None}
+    assert await notifier.disable() == off
     (folder / 'hang-authorize').unlink()
     await asyncio.wait_for(notifier._asking, 8)
-    assert notifier.status() == {'enabled': False, 'problem': None} and calls(folder, 'clear') == []
+    assert notifier.status() == off and calls(folder, 'clear') == []
 
 
 async def test_a_notification_that_could_not_be_removed_is_tried_again(folder):
@@ -228,8 +230,28 @@ async def test_a_notification_that_could_not_be_removed_is_tried_again(folder):
     await until(lambda: notifier.status()['problem'] == FAILED)
     (folder / 'exit-clear').unlink()
     await until(lambda: notifier.status()['problem'] is None)
+    await notifier.stop()
+
+
+async def test_turning_off_keeps_trying_to_remove_the_notification(folder, monkeypatch):
+    monkeypatch.setattr(module, 'DISABLE_WAIT_SECONDS', 0.3)
+    queue = ApprovalQueue()
+    notifier = make(folder, queue, retry_seconds=0.6)
+    await notifier.enable()
+    request = ask(queue)
+    await until(lambda: calls(folder, 'post'))
     (folder / 'exit-clear').write_text('1')
-    assert (await notifier.disable())['problem'] == module.LEFT_BEHIND
+    for _ in range(2):  # turning it off again does not hide what is wrong
+        assert await notifier.disable() == {'enabled': False, 'asking': False, 'problem': module.LEFT_BEHIND}
+    ask(queue, 'two')
+    (folder / 'exit-clear').unlink()
+    await until(lambda: notifier.status()['problem'] is None)
+    await until(lambda: notifier._task.done())
+    assert calls(folder)[-1][0] == 'clear' and len(calls(folder, 'post')) == 1
+    await notifier.enable()  # and it can be turned on again
+    await until(lambda: len(calls(folder, 'post')) == 2)
+    await notifier.stop()
+    request.cancel()
 
 
 async def test_a_failure_is_reported_and_never_touches_the_request(folder):

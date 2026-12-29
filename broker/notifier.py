@@ -26,12 +26,13 @@ RETRY_SECONDS = 30
 HELPER_TIMEOUT_SECONDS = 15
 # How long the app page waits for the owner to answer macOS. The question itself is never cut short:
 # macOS takes that as a refusal and does not ask again.
-AUTHORIZE_WAIT_SECONDS = 20
+AUTHORIZE_WAIT_SECONDS = 2
+DISABLE_WAIT_SECONDS = 3
 NAME_LIMIT = 64
 BLOCKED_EXIT = 3
 BLOCKED = 'macOS is blocking notifications from AgentGate. Allow them in System Settings → Notifications → AgentGate.'
 FAILED = 'AgentGate could not show a Mac notification. Keep the app open, or rebuild the notification app.'
-LEFT_BEHIND = 'Mac notifications are off, but an old one may still be on screen. You can dismiss it.'
+LEFT_BEHIND = 'Mac notifications are off, but an old one may still be on screen. AgentGate keeps trying to remove it.'
 UNANSWERED = 'macOS is asking whether AgentGate may send notifications. Choose Allow, and they turn on by themselves.'
 
 
@@ -67,13 +68,13 @@ def _until(request) -> str:
 def describe(waiting) -> str:
     """The notification for these requests, or '' when none waits.
 
-    An agent writes the name of a stored key or a linked API it asks for, so that name could be a false message.
+    An agent writes the name of a stored key it asks for, so that name could be a false message.
     Only AgentGate's own words appear here; the page shows the name.
     """
     if not waiting:
         return ''
     newest = waiting[-1]
-    wants = _WANTS.get(newest.credential, 'asks for access. Open AgentGate to see to what.')
+    wants = (_WANTS.get(newest.credential) if newest.connected else None) or 'asks for access. Open AgentGate to see to what.'
     text = f'{_plain(newest.agent)} {wants}'
     expiring = [request for request in waiting if request.expires_at is not None]
     first = min(expiring, key=lambda request: request.expires_at, default=None)
@@ -91,6 +92,7 @@ class MacNotifier:
         self._check_seconds = check_seconds
         self._alert_gap = alert_gap
         self._retry = retry_seconds
+        self._retry_at = 0.0
         self._enabled = self._read_enabled()
         self._problem = None
         self._task = None
@@ -103,7 +105,8 @@ class MacNotifier:
         """None when the notification app is not installed."""
         if not self._installed():
             return None
-        return {'enabled': self._enabled, 'problem': self._problem}
+        asking = self._wanted and not self._enabled and self._asking is not None and not self._asking.done()
+        return {'enabled': self._enabled, 'asking': asking, 'problem': UNANSWERED if asking else self._problem}
 
     async def start(self):
         async with self._lock:
@@ -116,28 +119,31 @@ class MacNotifier:
         if self._asking is not None:
             self._asking.cancel()
             await asyncio.gather(self._asking, return_exceptions=True)
-        await self._stop_watching()
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await self._run('clear', timeout=3)
 
     async def enable(self):
+        """Turn notifications on, now or as soon as the owner allows them in macOS."""
         self._wanted = True
         if self._asking is None or self._asking.done():
             self._asking = asyncio.create_task(self._ask_macos())
         await asyncio.wait({self._asking}, timeout=AUTHORIZE_WAIT_SECONDS)
-        if not self._asking.done():
-            self._problem = UNANSWERED
-        if not self._enabled and self._wanted:
+        if self._asking.done() and not self._enabled and self._wanted:
             raise NotifierError(self._problem or FAILED)
         return self.status()
 
     async def _ask_macos(self):
         code = await self._run('authorize', timeout=None)
         async with self._lock:
+            if not self._wanted:  # turned off again before macOS was answered
+                return
             if code != 0:
                 self._problem = BLOCKED if code == BLOCKED_EXIT else FAILED
                 return
             self._problem = None
-            if not self._wanted:  # turned off again before macOS was answered
-                return
             try:
                 self._save_enabled(True)
             except OSError:
@@ -149,7 +155,13 @@ class MacNotifier:
         self._wanted = False
         async with self._lock:
             self._save_enabled(False)
-            self._problem = None if await self._stop_watching() else LEFT_BEHIND
+            self._problem = None
+            if self._task is not None:
+                # The watcher removes what is on screen before it ends, and keeps trying if that fails.
+                self._retry_at = 0.0
+                await asyncio.wait({self._task}, timeout=DISABLE_WAIT_SECONDS)
+                if not self._task.done():
+                    self._problem = LEFT_BEHIND
         return self.status()
 
     # --- watching ----------------------------------------------------------------
@@ -158,32 +170,26 @@ class MacNotifier:
         if not self._stopped and (self._task is None or self._task.done()):
             self._task = asyncio.create_task(self._watch())
 
-    async def _stop_watching(self):
-        task, self._task = self._task, None
-        if task is None:
-            return True
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        return await self._run('clear', timeout=3) == 0
-
     async def _watch(self):
         # None: what is on screen is unknown, from an earlier run or a failed update, so it must be replaced.
-        shown, told, alerted, retry = None, set(), -self._alert_gap, 0.0
-        while True:
+        shown, told, alerted = None, set(), -self._alert_gap
+        while self._enabled or shown != '':
             # The owner started these in the app, so they are already looking at it.
-            waiting = [request for request in self._approvals.waiting() if request.agent != 'operator']
+            waiting = [request for request in self._approvals.waiting() if request.agent != 'operator'] if self._enabled else []
             ids, text, now = {request.request_id for request in waiting}, describe(waiting), time.monotonic()
             told &= ids
             # Within the gap a new request updates the text quietly; its alert follows with any others.
             alert = bool(ids - told) and now - alerted >= self._alert_gap
-            if (alert or text != shown) and now >= retry:
+            if (alert or text != shown) and now >= self._retry_at:
                 if await self._show(text, quiet=not alert):
                     shown = text
                     if alert:
                         told, alerted = ids, now
                 else:
                     # Not every second: a broken helper or a blocked app may stay that way for days.
-                    shown, retry = None, time.monotonic() + self._retry
+                    shown, self._retry_at = None, time.monotonic() + self._retry
+                if not self._enabled:
+                    continue
             await asyncio.sleep(self._check_seconds)
 
     async def _show(self, text, *, quiet):
@@ -193,7 +199,7 @@ class MacNotifier:
         else:
             code = await self._run('clear')
         if code != 0:
-            self._problem = BLOCKED if code == BLOCKED_EXIT else FAILED
+            self._problem = LEFT_BEHIND if not self._enabled else BLOCKED if code == BLOCKED_EXIT else FAILED
         elif text or self._problem != BLOCKED:
             # Clearing works even while macOS blocks notifications, so it says nothing about them.
             self._problem = None

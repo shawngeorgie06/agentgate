@@ -13,8 +13,8 @@ struct Settings: Decodable { let config_dir: String; let port: Int }
 
 struct Identity: Decodable { let proof: String }
 
-/// Opens the page only after the broker on this port proves that it knows the key, so a page served by any other
-/// program never sees it.
+/// Opens the page after the broker on this port has proved that it knows the key. The link holds a proof that works
+/// once and only with that running broker, never the key, so a page served by any other program gains nothing.
 func openApprovals(done: @escaping (Bool) -> Void) {
     guard let resource = Bundle.main.url(forResource: "settings", withExtension: "json"),
           let data = try? Data(contentsOf: resource), let settings = try? JSONDecoder().decode(Settings.self, from: data),
@@ -25,18 +25,20 @@ func openApprovals(done: @escaping (Bool) -> Void) {
           (info[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
           (info[.posixPermissions] as? NSNumber)?.intValue == 0o600,
           let token = try? String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-          token.range(of: "^[A-Za-z0-9_-]{32,512}$", options: .regularExpression) != nil,
-          let page = URL(string: "http://127.0.0.1:\(settings.port)/app#key=\(token)&view=approvals") else { return done(false) }
+          token.range(of: "^[A-Za-z0-9_-]{32,512}$", options: .regularExpression) != nil else { return done(false) }
     let nonce = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
-    let expected = HMAC<SHA256>.authenticationCode(for: Data("agentgate-identity:\(settings.port):\(nonce)".utf8),
-                                                   using: SymmetricKey(data: Data(token.utf8)))
-        .map { String(format: "%02x", $0) }.joined()
+    func proof(_ purpose: String) -> String {
+        return HMAC<SHA256>.authenticationCode(for: Data("agentgate-\(purpose):\(settings.port):\(nonce)".utf8),
+                                               using: SymmetricKey(data: Data(token.utf8)))
+            .map { String(format: "%02x", $0) }.joined()
+    }
+    let page = URL(string: "http://127.0.0.1:\(settings.port)/app#open=\(nonce).\(proof("open"))&view=approvals")!
     var request = URLRequest(url: URL(string: "http://127.0.0.1:\(settings.port)/api/identity?nonce=\(nonce)")!)
     request.timeoutInterval = 5
     URLSession(configuration: .ephemeral).dataTask(with: request) { data, _, _ in
         let identity = data.flatMap { try? JSONDecoder().decode(Identity.self, from: $0) }
         DispatchQueue.main.async {
-            guard identity?.proof == expected else { return done(false) }
+            guard identity?.proof == proof("identity") else { return done(false) }
             done(NSWorkspace.shared.open(page))
         }
     }.resume()

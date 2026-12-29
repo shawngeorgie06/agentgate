@@ -2,6 +2,8 @@ import asyncio
 import datetime as dt
 from types import SimpleNamespace
 
+import pytest
+
 from broker.access import AccessController, AccessError
 from broker.agent_registry import AgentRegistry
 from broker.grants import TemporaryGrants
@@ -22,6 +24,7 @@ class Approvals:
 
     async def submit(self, agent, resource, **kwargs):
         self.calls.append((agent, resource))
+        self.connected = kwargs['connected']
         return True
 
 
@@ -143,3 +146,9 @@ def test_switching_to_manual_invalidates_auto_authorized_dispatch(tmp_path, monk
     assert guard()
     mode[0] = 'manual'
     assert not guard()
+
+@pytest.mark.parametrize('resource, connected', [('gmail:send', True), ('api:weather', False)])
+def test_only_a_built_in_action_is_marked_as_one(tmp_path, resource, connected):
+    b, _ = broker(tmp_path, mode='manual', auto=False)
+    assert asyncio.run(AccessController(b).authorize('worker', resource))
+    assert b.approvals.connected is connected

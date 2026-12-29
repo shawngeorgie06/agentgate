@@ -6,7 +6,7 @@ from typing import Any, Callable
 
 from broker import state
 from broker.approval import ApprovalQueueFull
-from broker.services import WRITE_RESOURCES
+from broker.services import RESOURCES, WRITE_RESOURCES
 
 
 ACCESS_CHANGED = "Agent access is no longer active, or permissions changed or expired."
@@ -124,7 +124,7 @@ class AccessController:
             approved = await self.broker.approvals.submit(
                 agent, resource,
                 timeout=self.broker.config.escalation_timeout_seconds or None,
-                details=details,
+                details=details, connected=resource in RESOURCES,
             )
         except asyncio.TimeoutError:
             self._audit(agent, resource, policy, mode, "expired")

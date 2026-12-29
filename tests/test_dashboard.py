@@ -1,8 +1,11 @@
 import asyncio
 import dataclasses
+import hashlib
+import hmac
 import json
 import os
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import httpx2 as httpx
 import pytest
@@ -232,5 +235,50 @@ async def test_identity_needs_no_key_and_never_reveals_it(tmp_path):
         for nonce in ('', 'x' * 32, '0' * 31, '0' * 33, '0' * 32 + '\n'):
             assert (await client.get('/api/identity', params={'nonce': nonce})).status_code == 400
         assert (await client.post('/api/identity', json={}, headers={'Authorization': ''})).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_a_page_gets_the_key_only_for_a_fresh_proof_made_with_it(tmp_path, monkeypatch):
+    from broker import dashboard as module
+    clock = SimpleNamespace(monotonic=lambda: clock.now, now=1000.0)
+    monkeypatch.setattr(module, 'time', clock)
+
+    def signed(nonce, purpose='open', port=None, key='operator-secret-credential'):
+        return nonce + '.' + hmac.new(key.encode(), f'agentgate-{purpose}:{port}:{nonce}'.encode(), hashlib.sha256).hexdigest()
+
+    async with dashboard(tmp_path) as (client, *_):
+        port = client.base_url.port or 80
+
+        async def register(nonce):
+            assert (await client.get('/api/identity', params={'nonce': nonce})).status_code == 200
+
+        async def trade(value, **headers):
+            return await client.post('/api/open', headers={'Authorization': '', 'X-AgentGate-Open': value, **headers})
+        nonce = 'a' * 32
+        assert (await trade(signed(nonce, port=port))).status_code == 401  # never asked for
+        await register(nonce)
+        identity = (await client.get('/api/identity', params={'nonce': nonce})).json()['proof']
+        for wrong in ('', nonce, nonce + '.', f'{nonce}.{identity}', signed(nonce, port=port + 1),
+                      signed(nonce, port=port, key='other')):
+            answer = await trade(wrong)
+            assert answer.status_code == 401 and 'operator-secret' not in answer.text
+        assert (await trade(signed(nonce, port=port), Origin='https://foreign.example')).status_code == 403
+        answer = await trade(signed(nonce, port=port))
+        assert answer.json() == {'ok': True, 'key': 'operator-secret-credential'}
+        assert (await trade(signed(nonce, port=port))).status_code == 401  # once
+        await register(nonce)
+        clock.now += 30
+        await register(nonce)  # asking again does not extend it
+        clock.now += 31
+        assert (await trade(signed(nonce, port=port))).status_code == 401
+        await register(nonce)
+        for number in range(64):  # only the newest are kept
+            await register(f'{number:032x}')
+        assert (await trade(signed(nonce, port=port))).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_identity_is_refused_to_other_sites(tmp_path):
+    async with dashboard(tmp_path) as (client, *_):
         assert (await client.get('/api/identity', params={'nonce': '0' * 32},
                                  headers={'Origin': 'https://foreign.example'})).status_code == 403

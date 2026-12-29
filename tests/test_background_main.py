@@ -21,7 +21,7 @@ async def test_keychain_startup_uses_private_provider_without_terminal(tmp_path,
     monkeypatch.setattr(main,'build_broker',build)
     with pytest.raises(ReachedBuild):
         await main.run(cfg,keychain_helper='/sample/AgentGateKeychain')
-    assert calls==[('/sample/AgentGateKeychain',cfg.credentials_path)]
+    assert calls==[('/sample/AgentGateKeychain',str((tmp_path/'creds.json').resolve()))]
 
 @pytest.mark.asyncio
 async def test_missing_keychain_password_fails_before_opening_store(tmp_path,monkeypatch):

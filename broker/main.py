@@ -69,7 +69,7 @@ def open_vault(path: str, master_password: str) -> CredentialStore:
 
 
 def build_broker(config: Config, master_password: str, vault: str | None = None) -> Broker:
-    store = open_vault(vault or config.credentials_path, master_password)
+    store = open_vault(vault or os.path.realpath(config.credentials_path), master_password)
     from broker.policy_engine import PolicyEngine
     return Broker(
         config=config,
@@ -148,7 +148,7 @@ async def _run_locked(
         if keychain_helper:
             from broker.mac_keychain import read_password, KeychainError
             try:
-                master_password = await asyncio.to_thread(read_password, keychain_helper, config.credentials_path)
+                master_password = await asyncio.to_thread(read_password, keychain_helper, vault or config.credentials_path)
             except KeychainError:
                 raise ConfigError('Could not unlock AgentGate with macOS Keychain. Open AgentGate to set up or unlock access.') from None
         else:
@@ -249,7 +249,7 @@ async def run(
 ) -> None:
     from broker.process_lock import CredentialProcessLock
     config = config or Config.from_env()
-    # Follow links once, so the file that is opened is the one that is locked even if a link changes meanwhile.
+    # Follow links once, so the file that is locked, unlocked and saved is the same one even if a link changes meanwhile.
     vault = os.path.realpath(config.credentials_path)
     with CredentialProcessLock(vault + '.broker.lock'):
         await _run_locked(config, vault=vault, http=http, port=port, token_file=token_file,

@@ -162,12 +162,13 @@ def test_opening_the_vault_binds_it_and_a_failed_save_does_not_stop_the_broker(t
 
 
 def test_a_link_to_the_vault_stays_a_link(tmp_path):
-    from broker.main import open_vault
+    from broker.main import build_broker
+    from tests.test_main import _cfg
     (tmp_path / 'real').mkdir()
     real, link = tmp_path / 'real' / 'creds.json', tmp_path / 'link.json'
     older_file(real, {'a': 'one'})
     link.symlink_to(real)
-    store = open_vault(str(link), 'pw')
+    store = build_broker(dataclasses.replace(_cfg(tmp_path), credentials_path=str(link)), 'pw').store
     store.store('b', 'two')
     store.change_password('new')
     assert link.is_symlink() and link.resolve() == real
@@ -194,6 +195,24 @@ def test_an_edit_writes_the_file_it_locked_even_if_the_link_moves(tmp_path, monk
     assert commands.run(['cred-store', 'b'], config=config) == 0
     assert second.read_bytes() == before
     assert CredentialStore(str(first), 'pw').retrieve('b') == 'new'
+
+
+def test_a_vault_swapped_for_a_link_does_not_redirect_the_edit(tmp_path, monkeypatch):
+    from cli import commands
+    from tests.test_main import _cfg
+    vault, other = tmp_path / 'vault.json', tmp_path / 'other.json'
+    for path in (vault, other):
+        CredentialStore(str(path), 'pw').store('a', path.name)
+    before = other.read_bytes()
+
+    def password(_):
+        vault.unlink()
+        vault.symlink_to(other)
+        return 'pw'
+    monkeypatch.setattr(commands, '_password', password)
+    monkeypatch.setenv('AGENTGATE_CRED_VALUE', 'new')
+    commands.run(['cred-store', 'b'], config=dataclasses.replace(_cfg(tmp_path), credentials_path=str(vault)))
+    assert other.read_bytes() == before
 
 
 def test_a_path_is_locked_exactly_as_it_is_opened(tmp_path, monkeypatch):

@@ -5,7 +5,8 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from broker.calendar_tools import CalendarTools
-from broker.imessage_agent import CALENDAR_FAILED_MESSAGE, INACTIVE_MESSAGE, MessageAgent, _calendar_plan
+from broker.imessage_agent import CALENDAR_FAILED_MESSAGE, INACTIVE_MESSAGE, MessageAgent
+from broker.imessage_understand import calendar_plan
 from broker.integrations.calendar import Calendar, CalendarError
 from broker.policy_engine import PolicyEngine
 from tests.test_gmail import make_tools
@@ -57,7 +58,7 @@ async def ask(calendar, text, **kwargs):
     ('what does my schedule look like next week?', 'next week'), ('my google calendar today', 'today'),
 ])
 def test_plain_calendar_questions_are_recognised_from_the_text(prompt, when):
-    assert _calendar_plan(prompt) == (None if when is None else {**PLAN, 'query': when})
+    assert calendar_plan(prompt) == (None if when is None else {**PLAN, 'query': when})
 
 
 @pytest.mark.parametrize('prompt', [
@@ -67,7 +68,7 @@ def test_plain_calendar_questions_are_recognised_from_the_text(prompt, when):
     "what's on my calendar on January 4", 'move my Friday meeting to Monday', 'what is on my mind today',
 ])
 def test_anything_else_is_left_to_the_model(prompt):
-    assert _calendar_plan(prompt) is None
+    assert calendar_plan(prompt) is None
 
 
 @pytest.mark.parametrize('when, first, last', [

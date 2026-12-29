@@ -604,7 +604,7 @@ def test_native_model_plans_and_composes_reply_draft(local_model):
     ('tell them yes I will complete it', 'tell them yes I will complete it', 'I will complete it', ('thank', 'previous message', 'regards')),
 ])
 def test_native_model_reply_keeps_the_user_as_author_and_adds_nothing(local_model, prompt, said, required, padding):
-    from broker.imessage_agent import _only_requested
+    from broker.imessage_wording import only_requested
     context = json.dumps({'kind': 'email_reply_draft', 'email': {
         'sender': 'Amazon Web Services', 'subject': 'RE: [CASE 1] Certification Support Form Submission', 'date': '',
         'body': 'Hello,\n\nThank you for contacting AWS Training and Certification. To proceed with your request, '
@@ -615,7 +615,7 @@ def test_native_model_reply_keeps_the_user_as_author_and_adds_nothing(local_mode
     result = local_model.draft_reply(prompt, context)
     assert result.get('ok'), result
     # What gets saved: the model's reply after the agent drops sentences that carry none of the reply wording.
-    body = _only_requested(result['data']['body'], said)
+    body = only_requested(result['data']['body'], said)
     assert required.lower() in body.lower(), result
     assert not any(phrase in body.lower() for phrase in padding), result
 

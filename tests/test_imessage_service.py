@@ -10,7 +10,7 @@ import threading
 
 import pytest
 
-from broker import imessage_service as svc
+from broker import imessage_commands as commands, imessage_service as svc
 from broker.agent_registry import AgentRegistry
 from broker.approval import ApprovalQueue
 from broker.imessage_bridge import MessagesBridgeError
@@ -797,7 +797,7 @@ async def test_failed_disable_or_unpair_stays_a_problem(tmp_path, registry, monk
     with monkeypatch.context() as patched:
         def refuse(*args):
             raise OSError('disk full')
-        patched.setattr(svc, '_write_settings', refuse)
+        patched.setattr(svc, 'write_settings', refuse)
         status = await getattr(service, action)()
     assert status['enabled'] is True and status['running'] is False
     assert status['error'] == service.problem() == svc.ERR_SAVE
@@ -1041,10 +1041,10 @@ async def test_conversation_memory_is_bounded_and_expires(tmp_path, registry, mo
     for n in range(12):
         await command(world, clock, 900 + n, '/agent ' + 'x' * 500 + str(n))
     history = model.histories[-1]
-    assert len(history) <= svc.CONVERSATION_LIMIT
+    assert len(history) <= commands.CONVERSATION_LIMIT
     assert history.endswith('AgentGate: reply 11')
     assert history.startswith('User: ')
-    clock.advance(svc.CONVERSATION_TTL.total_seconds() + 1)
+    clock.advance(commands.CONVERSATION_TTL.total_seconds() + 1)
     await command(world, clock, 950, '/agent later')
     assert model.histories[-1] == ''
     await service.stop()
@@ -1095,22 +1095,22 @@ def test_backoff_resets_only_after_a_stream_stayed_healthy():
                                   '/agent', '/agent   ', 'x/agent hi'])
 def test_command_requires_exact_agent_prefix(text):
     event = {'chat_id': SELF_CHAT, 'is_group': False, 'is_from_me': True, 'text': text, 'guid': 'g', 'rowid': 1}
-    assert svc._parse_command(event, SELF_CHAT) is None
+    assert svc.parse_command(event, SELF_CHAT) is None
 
 
 def test_command_request_is_the_trimmed_remainder():
     event = {'chat_id': SELF_CHAT, 'is_group': False, 'is_from_me': True,
              'text': '/agent   check mail  ', 'guid': 'g', 'rowid': 1, 'date': T0}
-    assert svc._parse_command(event, SELF_CHAT)[3] == 'check mail'
+    assert svc.parse_command(event, SELF_CHAT)[3] == 'check mail'
 
 
 def test_prefix_repeated_on_each_line_of_one_text_is_not_part_of_the_request():
     text = '/agent Draft a reply\n/agent the AWS email from yesterday\n /agent tell them I sent the /agent form'
     event = {'chat_id': SELF_CHAT, 'is_group': False, 'is_from_me': True, 'text': text, 'guid': 'g', 'rowid': 1, 'date': T0}
-    assert svc._parse_command(event, SELF_CHAT)[3] == (
+    assert svc.parse_command(event, SELF_CHAT)[3] == (
         'Draft a reply\nthe AWS email from yesterday\ntell them I sent the /agent form')
     event['text'] = '/agent /agent help'
-    assert svc._parse_command(event, SELF_CHAT)[3] == '/agent help'
+    assert svc.parse_command(event, SELF_CHAT)[3] == '/agent help'
 
 
 @pytest.mark.parametrize('error_code', ['send_blocked', 'send_uncertain'])
@@ -1147,7 +1147,7 @@ async def test_stop_cancels_loop_and_pairing(tmp_path, registry):
 # --- rate limiter ----------------------------------------------------------
 
 def test_command_limiter_spacing_hourly_cap_and_notice_once():
-    limiter = svc._CommandLimiter()
+    limiter = svc.CommandLimiter()
     times = [T0 + dt.timedelta(seconds=6 * i) for i in range(30)]
     assert all(limiter.admit(t) == 'accept' for t in times)
     assert limiter.admit(times[-1] + dt.timedelta(seconds=1)) == 'notify'
@@ -1156,7 +1156,7 @@ def test_command_limiter_spacing_hourly_cap_and_notice_once():
 
 
 def test_command_limiter_one_notice_per_burst():
-    limiter = svc._CommandLimiter()
+    limiter = svc.CommandLimiter()
     assert limiter.admit(T0) == 'accept'
     assert limiter.admit(T0 + dt.timedelta(seconds=1)) == 'notify'
     assert limiter.admit(T0 + dt.timedelta(seconds=2)) == 'drop'

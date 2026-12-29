@@ -22,7 +22,8 @@ from broker.credential_store import CredentialStore, CredentialDecryptionError, 
 from broker.mcp_server import Broker, build_mcp
 from broker.http_auth import RegistryTokenVerifier, read_token_file
 from broker.agent_registry import AgentRegistry, AgentRegistryError
-from broker.imessage_service import ERR_LEDGER, IMessageService, UnavailableIMessageService
+from broker.imessage_service import IMessageService, UnavailableIMessageService
+from broker.imessage_settings import ERR_LEDGER
 from broker.imessage_state import MessageLedgerError
 from broker.notifier import MacNotifier, default_helper
 

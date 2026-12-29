@@ -220,7 +220,7 @@ async def test_a_question_about_meetings_leaves_out_other_entries_and_says_so():
         'Not counted: 1 other calendar entry, such as focus time, birthdays or bookings from Gmail.']
     many = [{**review, 'my_response': 'declined'}, *[review] * 24]
     lines = (await ask(CalendarStub(many), 'how many meetings do I have today?'))[0].splitlines()
-    assert lines[0] == '25 meetings, 1 of them declined, on your main Google calendar for Wed, Dec 30:'
+    assert lines[0] == '25 meetings, 1 declined, on your main Google calendar for Wed, Dec 30:'
     assert lines[-1] == '…and 5 more, not shown.'
     assert 'Home' in (await ask(CalendarStub([home]), "what's on my calendar today"))[0]
 

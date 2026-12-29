@@ -1079,7 +1079,7 @@ class MessageAgent:
         if meetings:
             declined = sum(item[4] for item in listed)
             header = (f'{len(listed)} {"meeting" if len(listed) == 1 else "meetings"}'
-                      f'{f", {declined} of them declined," if declined else ""} on your main Google calendar for {period}:')
+                      f'{f", {declined} declined," if declined else ""} on your main Google calendar for {period}:')
         text, count, shown = header, 0, None
         # Room is kept for the last lines, and for the notice that a draft is still open.
         room = REPLY_LIMIT - len(DRAFT_WAITING) - len(also) - 40

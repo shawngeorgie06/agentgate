@@ -169,6 +169,7 @@ class AuditLogger:
 
         ``number`` is the last number. ``starts`` has the first number of each kept file, oldest first, or None for
         one that is not known. ``before`` counts the records there were before the first seal, None if not known.
+        ``moving`` is there only while a full file is being moved aside.
         """
         try:
             with open(self._path + ".end", "rb") as stream:
@@ -180,7 +181,8 @@ class AuditLogger:
 
     def _known_end(self, saved: dict | None) -> dict | None:
         """The end file, unless memory knows better because the file was lost or an older copy was put back."""
-        return max((end for end in (saved, self._end) if end is not None), key=lambda end: end["number"], default=None)
+        end = max((end for end in (saved, self._end) if end is not None), key=lambda end: end["number"], default=None)
+        return end and self._settled(end)
 
     def _place(self) -> dict:
         """The end that the next record follows."""
@@ -191,6 +193,7 @@ class AuditLogger:
         # A record is written before the end is, so a crash between the two leaves one more.
         if self._number(_read_end(self._path).removesuffix(b"\n")) == end["number"] + 1:
             end = {**end, "number": end["number"] + 1}
+            self._save_end(end)  # or a second crash like it would leave two more
         return end
 
     def _begin(self) -> None:
@@ -300,29 +303,51 @@ class AuditLogger:
     def _older(self, number: int) -> str:
         return f"{self._path}.{number}"
 
+    def _first_gap(self) -> int:
+        """The first number that no older file has, or KEEP when moving files on would replace the oldest."""
+        return next((n for n in range(1, KEEP) if not os.path.exists(self._older(n))), KEEP)
+
+    def _settled(self, end: dict) -> dict:
+        """The end after a crash while files were being moved: the files show how far that got."""
+        if "moving" not in end:
+            return end
+        try:
+            with open(self._path, "rb") as stream:
+                line = stream.readline()
+            moved = not line or self._number(line.removesuffix(b"\n")) == end["starts"][-1]
+        except FileNotFoundError:
+            moved = True
+        except PermissionError:
+            moved = False
+        starts = end["starts"]
+        if moved:
+            starts = starts[-(KEEP + 1):]
+        elif len(starts) > 1:
+            starts = starts[:-1]
+            if self._first_gap() < KEEP:
+                starts = starts[-KEEP:]  # the oldest file was replaced already
+        return {**{key: value for key, value in end.items() if key != "moving"}, "starts": starts}
+
     def _rotate(self, end: dict | None = None) -> dict | None:
         """Move a full log aside. If that fails, keep appending: a long log beats a lost record.
 
-        Gives back the end, which then also says where the new file starts.
+        Gives back the end with the first number of each file as they now are.
         """
-        begun = end
         try:
             if os.path.getsize(self._path) < MAX_BYTES:
                 return end
+            moved = end
             if end is not None:
-                # Saved first: after a crash in between, a start too many is harmless and one too few is not.
-                # A crash in the last attempt may have left it saved already.
                 if end["starts"][-1] != end["number"] + 1:
-                    begun = {**end, "starts": [*end["starts"], end["number"] + 1][-(KEEP + 1):]}
-                self._save_end(begun)
+                    moved = {**end, "starts": [*end["starts"], end["number"] + 1]}
+                self._save_end({**moved, "moving": True})
             # Shift only as far as the first gap, so a rotation that failed halfway does not discard a file.
-            last = next((n for n in range(1, KEEP) if not os.path.exists(self._older(n))), KEEP)
-            for number in range(last, 1, -1):
+            for number in range(self._first_gap(), 1, -1):
                 os.replace(self._older(number - 1), self._older(number))
                 if number == KEEP and end is not None:
                     end = {**end, "starts": end["starts"][-KEEP:]}  # the oldest file is gone, whatever happens next
             os.replace(self._path, self._older(1))
-            return begun
+            return moved and {**moved, "starts": moved["starts"][-(KEEP + 1):]}
         except OSError:
             return end
 

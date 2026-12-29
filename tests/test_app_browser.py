@@ -156,6 +156,42 @@ async def test_a_click_cannot_land_on_a_request_that_just_replaced_another(tmp_p
         assert await app.page.evaluate('window.answerableAfter') >= 950
 
 
+async def test_the_focus_moves_on_when_its_button_goes_away(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, card = app.page, app.page.locator('#approval-card')
+        asks = [asyncio.create_task(app.broker.approvals.submit('local-agent', name)) for name in ('first-key', 'second-key')]
+        for ask in asks:
+            reject = card.get_by_role('button', name='Reject')
+            await expect(reject).to_be_enabled()
+            await reject.press('Enter')
+            assert await ask is False
+            # The next request, or the words that nothing is left. Never one of its buttons.
+            await expect(card.locator('h2, .empty')).to_be_focused()
+        await expect(card.locator('.empty')).to_be_focused()
+        await page.click('[data-view=agents]')
+        await page.locator('.agent-card').get_by_role('button', name='Remove access').press('Enter')
+        await page.locator('#confirm-revoke').press('Enter')
+        await expect(page.locator('#agents-view h2').first).to_be_focused()
+
+
+async def test_the_focus_follows_a_confirmation_that_opens_on_the_page(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page = app.page
+        await page.route('**/api/imessage', lambda route: route.fulfill(json={'ok': True, 'data': {
+            'available': True, 'enabled': False, 'paired': True, 'running': False, 'approvals': False, 'connected': False,
+            'agent': {'id': 'local-agent', 'name': 'local-agent'}, 'model': {'available': True}, 'pairing': None, 'recent': [],
+            'style': {'messages': 0, 'learning': True, 'needed': 5}, 'error': None, 'grant_path': None}}))
+        await page.click('[data-view=agents]')
+        await page.click('[data-view=imessage]')
+        await page.get_by_role('button', name='Unpair…').press('Enter')
+        await expect(page.locator('.imessage-confirm')).to_be_focused()
+        await page.get_by_role('button', name='Keep paired').press('Enter')
+        await expect(page.get_by_role('button', name='Unpair…')).to_be_focused()
+        # Anything else that is only hidden leaves the focus on the heading.
+        await page.evaluate("document.activeElement.parentElement.hidden = true")
+        await expect(page.locator('#imessage-view h2')).to_be_focused()
+
+
 async def test_an_expired_request_leaves_the_screen(tmp_path):
     async with opened_app(tmp_path) as app:
         await app.page.click('[data-view=approvals]')

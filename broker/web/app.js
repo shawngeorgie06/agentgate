@@ -114,6 +114,16 @@ async function loadDrafts(pageToken = null) {
 }
 let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessGeneration = 0, accessLoading = 0, accessTimer = 0, waitingNow = [], lastUse = null;
 let bring = null;  // the request the operator just chose, until it is on screen
+// Answering a request, removing an agent or opening a confirmation takes away the button that had the focus. Without this, a keyboard or
+// screen reader user would be back at the top of the page, so go to the heading of what is there now.
+let lastFocus = null;
+document.addEventListener('focusin', event => { lastFocus = $('panel').contains(event.target) ? event.target : null; });
+new MutationObserver(() => {
+  // Just after it is hidden, the browser may still call it the active element.
+  if (!lastFocus || ![document.body, lastFocus].includes(document.activeElement) || (lastFocus.isConnected && lastFocus.getClientRects().length)) return;
+  const heading = activeView === 'approvals' ? document.querySelector('#approval-card :is(h2, .empty)') : document.querySelector('.view:not([hidden]) h2');
+  if (heading) { heading.tabIndex = -1; heading.focus({preventScroll: true}); }
+}).observe($('panel'), {childList: true, subtree: true, attributeFilter: ['hidden']});
 function hold(actions) {
   const buttons = [...actions.children]; if (buttons.some(b => b.disabled)) return;
   buttons.forEach(b => b.disabled = true);

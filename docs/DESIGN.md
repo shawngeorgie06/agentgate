@@ -34,4 +34,5 @@ The operator app is where someone decides whether an agent may act. It should be
 
 - Use sample data through [the verify skill](../.claude/skills/verify/SKILL.md).
 - Check a narrow window, long content, empty lists, errors, and a request that expires while open.
-- Every action works from the keyboard with a visible focus outline. The [roadmap](roadmap.md) lists known accessibility gaps.
+- Every action works from the keyboard with a visible focus outline. When a button goes away, the focus moves to the heading of what replaced it, never to another button.
+- Text over the sky has a contrast of at least 4.5 to 1 in light and dark, apart from a few stars, including services that are not connected.

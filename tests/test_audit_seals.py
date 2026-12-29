@@ -259,19 +259,41 @@ def test_a_crash_while_moving_a_full_file_aside_is_not_a_problem(tmp_path, monke
     assert crashed
 
 
+def rows(path):
+    for line in path.read_text().splitlines():
+        try:
+            yield json.loads(line)
+        except ValueError:
+            yield {}  # cut short
+
+
 def check_starts(tmp_path, end):
     """The end file must name the first record of every file on disk, in order."""
     files = [tmp_path / f'audit.log.{n}' for n in (3, 2, 1)] + [tmp_path / 'audit.log']
-    first = [json.loads(f.read_text().splitlines()[0])['number'] for f in files if f.exists()]
-    assert end['starts'] == first
+    first = [next((row['number'] for row in rows(f) if 'number' in row), None) for f in files if f.exists()]
+    assert len(end['starts']) == len(first)
+    assert all(real in (saved, None) for saved, real in zip(end['starts'], first))  # None: only cut-short records
 
 
+@pytest.mark.parametrize('cut_short', [False, True])
 @pytest.mark.parametrize('seed', range(25))
-def test_any_mix_of_crashes_and_errors_while_moving_files_is_survived(tmp_path, monkeypatch, seed):
+def test_any_mix_of_crashes_and_errors_while_moving_files_is_survived(tmp_path, monkeypatch, seed, cut_short):
     chance = random.Random(seed)
     monkeypatch.setattr(audit, 'MAX_BYTES', 700)
     monkeypatch.setattr(audit, 'KEEP', 3)
     logger, real, broken = filled(tmp_path, chance.choice([1, 30])), os.replace, 0
+    real_write = os.write
+
+    def write_part(fd, data):
+        if not chance.randrange(4):
+            real_write(fd, data[:chance.randrange(1, len(data))])
+            raise KeyboardInterrupt
+        return real_write(fd, data)
+
+    def found():
+        # A record cut short is reported for as long as it is kept, but nothing may be called missing.
+        return [text for text in problems(fresh(tmp_path))
+                if not cut_short or 'cut short' not in text and 'record was changed' not in text]
 
     def replace(source, target):
         nonlocal broken
@@ -286,6 +308,8 @@ def test_any_mix_of_crashes_and_errors_while_moving_files_is_survived(tmp_path, 
             raise KeyboardInterrupt
     for _ in range(60):
         monkeypatch.setattr(audit.os, 'replace', replace)
+        if cut_short:
+            monkeypatch.setattr(audit.os, 'write', write_part)
         done = False
         try:
             write(logger)
@@ -295,12 +319,13 @@ def test_any_mix_of_crashes_and_errors_while_moving_files_is_survived(tmp_path, 
         except KeyboardInterrupt:
             logger = fresh(tmp_path)
         monkeypatch.setattr(audit.os, 'replace', real)
-        assert problems(fresh(tmp_path)) == []
+        monkeypatch.setattr(audit.os, 'write', real_write)
+        assert found() == []
         if done:
             check_starts(tmp_path, logger._saved_end())
     write(logger)
     check_starts(tmp_path, logger._saved_end())
-    assert broken > 20 and problems(fresh(tmp_path)) == []
+    assert broken > 20 and found() == []
 
 
 def test_a_log_that_cannot_be_read_still_takes_records(tmp_path):

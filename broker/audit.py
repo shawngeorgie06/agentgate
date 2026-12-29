@@ -186,14 +186,16 @@ class AuditLogger:
 
     def _place(self) -> dict:
         """The end that the next record follows."""
-        end = self._known_end(self._saved_end())
+        saved = self._saved_end()
+        end = self._known_end(saved)
         if end is None:
             # Number 0 will mark this place, so that check() can say ever after that the end was lost.
             return {"number": -1, "starts": [None], "before": None}
         # A record is written before the end is, so a crash between the two leaves one more.
         if self._number(_read_end(self._path).removesuffix(b"\n")) == end["number"] + 1:
             end = {**end, "number": end["number"] + 1}
-            self._save_end(end)  # or a second crash like it would leave two more
+        if saved is not None and end != saved:
+            self._save_end(end)  # what a crash left open is settled once, before another one can add to it
         return end
 
     def _begin(self) -> None:
@@ -278,7 +280,7 @@ class AuditLogger:
         if first is not None and result["unsealed"] > before:
             added = result["unsealed"] - before
             problems.append(f"{added} of the older records without a seal {'was' if added == 1 else 'were'} "
-                            "added after AgentGate began to seal them.")
+                            "added after AgentGate began to seal them, or cut short.")
         if saved is None:
             problems.append("The file that says where the log ends is missing or was changed"
                             + (", so the newest records may be missing." if end is None else
@@ -312,17 +314,13 @@ class AuditLogger:
         if "moving" not in end:
             return end
         try:
-            with open(self._path, "rb") as stream:
-                line = stream.readline()
-            moved = not line or self._number(line.removesuffix(b"\n")) == end["starts"][-1]
+            moved = os.path.getsize(self._path) < MAX_BYTES  # only a full file is moved, and a new one is not full
         except FileNotFoundError:
             moved = True
-        except PermissionError:
-            moved = False
         starts = end["starts"]
         if moved:
             starts = starts[-(KEEP + 1):]
-        elif len(starts) > 1:
+        else:
             starts = starts[:-1]
             if self._first_gap() < KEEP:
                 starts = starts[-KEEP:]  # the oldest file was replaced already
@@ -338,8 +336,7 @@ class AuditLogger:
                 return end
             moved = end
             if end is not None:
-                if end["starts"][-1] != end["number"] + 1:
-                    moved = {**end, "starts": [*end["starts"], end["number"] + 1]}
+                moved = {**end, "starts": [*end["starts"], end["number"] + 1]}
                 self._save_end({**moved, "moving": True})
             # Shift only as far as the first gap, so a rotation that failed halfway does not discard a file.
             for number in range(self._first_gap(), 1, -1):

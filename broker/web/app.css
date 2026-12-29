@@ -106,7 +106,7 @@ button.map-agent:hover { text-decoration: underline; text-underline-offset: 3px;
 .small .map-request { gap: 7px; font-size: 14px; padding-right: 10px; }
 .small .map-service { flex-direction: column; gap: 3px; font-size: 13px; line-height: 15px; text-align: center; transform: translate(-50%, -12px); }
 .small .map-service small { font-size: 13px; }
-.map-more { left: 32px; bottom: 0; }
+.map-more, .map-more:hover { left: 32px; bottom: 0; min-height: 32px; padding: 0; border: 0; background: none; text-decoration: underline; text-underline-offset: 3px; }
 .map-empty { left: 32px; top: 90px; max-width: 45%; }
 
 /* What is inside a sheet */

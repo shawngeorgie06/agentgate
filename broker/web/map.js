@@ -91,9 +91,9 @@ export function createMap(target, {onRequest, onAgent, onMore}) {
     const {rows, ends, hidden} = plan(), wide = target.clientWidth, small = wide < 520, full = small ? 34 : FULL;
     const gate = Math.round(wide * (small ? .64 : .57)), right = small ? wide - 38 : wide - (wide > 640 ? 176 : 164);
     // Heights: first what each agent needs, then the spare room shared between them.
-    const top = 44, needs = rows.map(row => 40 + Math.max(row.held.length, 1) * (row.held.length ? full + 6 : 12) + (row.passes.length && (row.held.length || row.asks.length) ? 26 : 0));
-    const least = Math.max(needs.reduce((sum, need) => sum + need, 0) + top + 12, ends.length * 72 + top + 12, 190);
-    const height = Math.max(least, data.height || 0), spare = rows.length ? (height - top - 12 - needs.reduce((sum, need) => sum + need, 0)) / rows.length : 0;
+    const top = 44, bottom = hidden ? 48 : 12, needs = rows.map(row => 40 + Math.max(row.held.length, 1) * (row.held.length ? full + 6 : 12) + (row.passes.length && (row.held.length || row.asks.length) ? 26 : 0));
+    const least = Math.max(needs.reduce((sum, need) => sum + need, 0) + top + bottom, ends.length * 72 + top + 12, 190);
+    const height = Math.max(least, data.height || 0), spare = rows.length ? (height - top - bottom - needs.reduce((sum, need) => sum + need, 0)) / rows.length : 0;
     target.replaceChildren(drawing); drawing.replaceChildren(); target.style.height = height + 'px'; target.classList.toggle('small', small); lines = [];
     const caption = node('p', !data.waiting.length ? (data.mode === 'manual' ? 'Asking you every time' : 'Nothing needs you') : `${data.waiting.length} ${data.waiting.length === 1 ? 'needs' : 'need'} your OK`, 'map-caption');
     caption.style.left = gate + 'px'; target.append(caption);

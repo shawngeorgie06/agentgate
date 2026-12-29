@@ -350,7 +350,7 @@ async function pollStatus() {
     currentMode = status.mode; $('mode-button').disabled = false;
     $('mode-label').textContent = status.mode === 'auto' ? 'Agents follow your saved permissions' : 'Agents ask you every time'; $('mode-button').textContent = status.mode === 'auto' ? 'Ask me every time' : 'Use my permissions';
     waitingNow = status.waiting; notifications.update(status.waiting, status.mac_notifications, changes); renderApproval(status.pending, status.waiting); updateMap();
-    if (++polls % 4 === 0) loadAccess();
+    if (++polls % 4 === 0 || waitingNow.some(item => item.agent !== 'operator' && !access?.agents.some(agent => agent.id === item.agent))) loadAccess();
   } catch (e) {
     $('layout').classList.add('offline'); $('connection-label').textContent = 'Not connected to AgentGate.';
     disconnected = true; currentMode = null; $('mode-button').disabled = true;

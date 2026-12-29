@@ -15,7 +15,7 @@ from argon2.exceptions import Argon2Error
 
 from broker.access_list import access_list_allows
 from broker.approval import ApprovalQueue
-from broker.audit import AuditLogger
+from broker.audit import open_log
 from broker.config import Config, ConfigError
 from broker.console import console_loop, open_terminal
 from broker.credential_store import CredentialStore, CredentialDecryptionError, CredentialVersionError
@@ -75,7 +75,7 @@ def build_broker(config: Config, master_password: str, vault: str | None = None)
         config=config,
         store=store,
         engine=PolicyEngine.from_file(config.policies_path),
-        audit=AuditLogger(config.logs_path),
+        audit=open_log(config.logs_path, store),
         approvals=ApprovalQueue(),
     )
 

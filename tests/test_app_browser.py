@@ -12,6 +12,7 @@ import json
 import os
 import socket
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx2 as httpx
@@ -813,6 +814,22 @@ async def test_changing_a_connected_account_needs_a_tick_and_connecting_the_firs
         assert (await sent.value).post_data_json == {'replace': True}
         await expect(calendar.get_by_role('button', name='Connect Google Calendar')).to_be_enabled()
         await expect(calendar.get_by_role('button', name='Disconnect')).to_have_count(0)
+
+
+async def test_checking_the_log_says_what_was_changed(tmp_path):
+    async with opened_app(tmp_path) as app:
+        for name in ('gmail:read', 'gmail:send', 'gmail:draft'):
+            app.tools.audit('local-agent', name, 'rule', 'auto', 'denied')
+        await app.page.click('[data-view=activity]')
+        check, result = app.page.get_by_role('button', name='Check the whole log for changes'), app.page.locator('#activity-result')
+        await check.click()
+        await expect(result).to_contain_text('Nothing was changed or removed. Checked 3 records since')
+        await expect(check).to_be_enabled()
+        log = Path(app.broker.config.logs_path)
+        log.write_text(log.read_text().replace('gmail:send', 'gmail:read'))
+        await check.click()
+        await expect(result).to_contain_text('Found 1 problem.')
+        await expect(result.locator('li')).to_have_text('audit.log, line 2: this record was changed.')
 
 
 async def test_activity_is_in_plain_words_that_an_agent_cannot_borrow(tmp_path):

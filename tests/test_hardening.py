@@ -74,7 +74,7 @@ def test_cli_refuses_a_wrong_password_instead_of_corrupting_the_vault(tmp_path, 
         assert commands.run(command, config=config, master_password='typo') == 1
     assert 'master password' in capsys.readouterr().err
     assert Path(config.credentials_path).read_bytes() == before
-    assert build_broker(config, 'right').store.list_names() == ['first']
+    assert CredentialStore(config.credentials_path, 'right').list_names() == ['first']
 
 
 def test_cli_does_not_edit_the_vault_of_a_running_broker(tmp_path, monkeypatch, capsys):

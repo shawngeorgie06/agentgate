@@ -1,0 +1,243 @@
+"""The audit log's seals: what check() must notice, and what must not set it off."""
+import json
+import os
+import stat
+
+import pytest
+
+from broker import audit
+from broker.audit import KEY_NAME, AuditLogger, open_log
+from broker.config import Config
+from broker.credential_store import CredentialStore
+from broker.main import build_broker
+from cli import commands
+
+KEY = b'k' * 32
+
+
+def write(logger, name='key'):
+    logger.log(agent='a', credential_requested=name, policy_matched='p', decision='denied', mode='auto', token_expiry=None)
+
+
+def filled(tmp_path, count=5):
+    logger = AuditLogger(str(tmp_path / 'audit.log'), KEY)
+    logger._save_end(0)
+    for number in range(1, count + 1):
+        write(logger, f'key-{number}')
+    return logger
+
+
+def fresh(tmp_path):
+    """As after a restart, with nothing in memory."""
+    return AuditLogger(str(tmp_path / 'audit.log'), KEY)
+
+
+def lines(tmp_path):
+    return (tmp_path / 'audit.log').read_text().splitlines(keepends=True)
+
+
+def put(tmp_path, rows):
+    (tmp_path / 'audit.log').write_text(''.join(rows))
+
+
+def problems(logger):
+    return logger.check()['problems']
+
+
+def test_an_untouched_log_has_no_problems_even_after_a_restart(tmp_path):
+    logger = filled(tmp_path)
+    write(fresh(tmp_path), 'later')
+    found = fresh(tmp_path).check()
+    assert found == {'available': True, 'checked': 6, 'unsealed': 0, 'since': logger.recent(6)[-1]['timestamp'],
+                     'problems': [], 'more_problems': 0}
+    assert problems(logger) == []
+    assert [row['number'] for row in logger.recent(9)] == [6, 5, 4, 3, 2, 1]
+    assert stat.S_IMODE((tmp_path / 'audit.log.end').stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize('change', [
+    lambda row: row.replace('key-3', 'key-9'), lambda row: row.replace('denied', 'approved'),
+    lambda row: row.replace('"number": 3', '"number": 33'),
+    lambda row: row.replace('{', '{"agent": "someone-else", ', 1),  # hidden when read, as the later name wins
+    lambda row: row.replace('": "', '":  "', 1), lambda row: '[1, "seal"]\n', lambda row: '{"seal": 5, "number": 3}\n',
+    lambda row: '{"seal": "\\u00e9", "number": 3}\n', lambda row: '[' * 100000 + '"seal"\n'])
+def test_a_changed_record_is_found(tmp_path, change):
+    logger, rows = filled(tmp_path), lines(tmp_path)
+    put(tmp_path, [*rows[:2], change(rows[2]), *rows[3:]])
+    for one in (logger, fresh(tmp_path)):
+        found = problems(one)
+        assert len(found) == 1 and 'line 3: this record was changed' in found[0]
+    put(tmp_path, [*rows[:1], change(rows[2]), *rows[3:]])  # and one removed
+    assert ['records 2 to 3 are missing' in text for text in problems(logger)] == [False, True]
+    for place in (0, 4):
+        put(tmp_path, [*rows[:place], change(rows[2]), *rows[place + 1:]])
+        assert len(problems(logger)) == 1
+
+
+def test_removed_moved_and_added_records_are_found(tmp_path):
+    logger, rows = filled(tmp_path), lines(tmp_path)
+    for left, words in ((rows[3:], 'record 4, and the ones before it are missing'),
+                        (rows[:1] + rows[3:], 'records 2 to 3 are missing'),
+                        (rows[:3], 'should end with record 5, but ends with record 3'),
+                        ([], 'none is left'),
+                        ([rows[0], rows[0], *rows[1:]], 'record 1 is here again'),
+                        ([*rows[:2], '{"agent": "a"}\n', *rows[2:]], 'line 3: this was not written by this AgentGate')):
+        put(tmp_path, left)
+        for one in (logger, fresh(tmp_path)):
+            found = problems(one)
+            assert len(found) == 1 and words in found[0]
+    stripped = [json.dumps({k: v for k, v in json.loads(row).items() if k not in ('number', 'seal')}) + '\n' for row in rows]
+    put(tmp_path, [*stripped[:2], *rows[2:]])  # posing as records from before there were seals
+    assert ['ones before it are missing' in text for text in problems(logger)] == [True]
+
+
+def test_writing_on_does_not_cover_up_a_removal(tmp_path):
+    logger = filled(tmp_path)
+    put(tmp_path, lines(tmp_path)[:3])
+    write(logger)
+    write(fresh(tmp_path))
+    assert ['records 4 to 5 are missing' in text for text in problems(fresh(tmp_path))] == [True]
+
+
+def test_an_older_copy_put_back_while_running_is_found(tmp_path):
+    logger = filled(tmp_path, 2)
+    old = {name: (tmp_path / name).read_bytes() for name in ('audit.log', 'audit.log.end')}
+    write(logger)
+    for name, data in old.items():
+        (tmp_path / name).write_bytes(data)
+    assert 'should end with record 3' in problems(logger)[0]
+    write(logger)
+    assert 'record 3 is missing' in problems(fresh(tmp_path))[0]
+
+
+@pytest.mark.parametrize('end', [None, '{"number": 3, "seal": "00"}', '{"number": true}', 'null', '\xe9'])
+def test_a_lost_end_is_reported_from_then_on(tmp_path, end):
+    logger = filled(tmp_path)
+    path = tmp_path / 'audit.log.end'
+    path.unlink() if end is None else path.write_text(end)
+    assert problems(logger) == []  # it still remembers
+    assert 'missing or was changed' in problems(fresh(tmp_path))[0]
+    write(fresh(tmp_path))
+    write(fresh(tmp_path))
+    assert ['numbers start again' in text for text in problems(fresh(tmp_path))] == [True]
+
+
+def test_an_end_put_back_alone_is_found(tmp_path):
+    logger = filled(tmp_path, 1)
+    old = (tmp_path / 'audit.log.end').read_bytes()
+    write(logger), write(logger)
+    (tmp_path / 'audit.log.end').write_bytes(old)
+    assert 'older copy' in problems(fresh(tmp_path))[0]
+
+
+def test_a_crash_before_the_end_was_saved_is_not_a_problem(tmp_path):
+    logger = filled(tmp_path)
+    old = (tmp_path / 'audit.log.end').read_bytes()
+    write(logger)
+    (tmp_path / 'audit.log.end').write_bytes(old)
+    assert problems(fresh(tmp_path)) == []
+    write(fresh(tmp_path))
+    assert problems(fresh(tmp_path)) == [] and fresh(tmp_path).recent(1)[0]['number'] == 7
+
+
+def test_a_record_that_could_not_be_finished_is_taken_back(tmp_path, monkeypatch):
+    logger, before = filled(tmp_path), lines(tmp_path)
+
+    def full(*args):
+        raise OSError('disk full')
+    monkeypatch.setattr(audit.os, 'replace', full)
+    with pytest.raises(OSError):
+        write(logger)
+    monkeypatch.undo()
+    assert lines(tmp_path) == before
+    write(logger)
+    assert problems(logger) == [] and logger.recent(1)[0]['number'] == 6
+
+
+def test_a_record_cut_short_does_not_spoil_the_next_one(tmp_path):
+    logger = filled(tmp_path)
+    with open(tmp_path / 'audit.log', 'a') as stream:
+        stream.write('{"timestamp": "20')
+    write(logger)
+    assert logger.recent(1)[0]['number'] == 6
+    assert ['cut short' in text for text in problems(logger)] == [True]
+
+
+def test_records_from_before_there_were_seals_are_only_counted(tmp_path):
+    path = str(tmp_path / 'audit.log')
+    write(AuditLogger(path)), write(AuditLogger(path))
+    store = CredentialStore(str(tmp_path / 'vault.json'), 'pw')
+    logger = open_log(path, store)
+    assert logger.check()['unsealed'] == 2 and problems(logger) == []
+    write(logger)
+    store.change_password('another password')
+    again = open_log(path, CredentialStore(str(tmp_path / 'vault.json'), 'another password'))
+    found = again.check()
+    assert (found['checked'], found['unsealed'], found['problems']) == (1, 2, [])
+    # Wiping everything does not pass for a log that never had seals.
+    os.unlink(path), os.unlink(path + '.end')
+    write(open_log(path, store))
+    assert 'numbers start again' in problems(open_log(path, store))[0]
+
+
+def test_seals_survive_moving_files_aside(tmp_path, monkeypatch):
+    monkeypatch.setattr(audit, 'MAX_BYTES', 700)
+    monkeypatch.setattr(audit, 'KEEP', 3)
+    logger = filled(tmp_path, 5)
+    assert (tmp_path / 'audit.log.1').exists() and problems(logger) == []
+    (tmp_path / 'audit.log.1').rename(tmp_path / 'elsewhere')
+    assert 'missing' in problems(logger)[0]
+    (tmp_path / 'elsewhere').rename(tmp_path / 'audit.log.1')
+    for number in range(30):
+        write(logger)
+    assert logger.recent(1)[0]['number'] == 35 and logger.check()['checked'] < 35 and problems(logger) == []
+    (tmp_path / 'audit.log.2').unlink()
+    assert 'are missing' in problems(logger)[0]
+
+
+def test_two_brokers_with_one_key_keep_one_count(tmp_path):
+    first, second = filled(tmp_path, 1), fresh(tmp_path)
+    for _ in range(3):
+        write(first), write(second)
+    assert first.check()['checked'] == 7 and problems(first) == problems(second) == []
+
+
+def test_many_problems_are_counted_not_listed(tmp_path):
+    logger = filled(tmp_path, 1)
+    with open(tmp_path / 'audit.log', 'a') as stream:
+        stream.write('x\n' * 50)
+    found = logger.check()
+    assert len(found['problems']) == 20 and found['more_problems'] == 30
+
+
+def test_a_vault_that_cannot_be_saved_does_not_stop_the_log(tmp_path, monkeypatch, capsys):
+    store = CredentialStore(str(tmp_path / 'vault.json'), 'pw')
+
+    def full(*args, **kwargs):
+        raise OSError('disk full')
+    monkeypatch.setattr(store, 'store', full)
+    logger = open_log(str(tmp_path / 'audit.log'), store)
+    write(logger)
+    assert 'seal' not in logger.recent(1)[0] and logger.check()['available'] is False
+    assert 'could not set up the seal' in capsys.readouterr().err
+    monkeypatch.undo()
+    assert problems(open_log(str(tmp_path / 'audit.log'), store)) == []
+
+
+def test_log_check_command(tmp_path, capsys):
+    (tmp_path / 'policies.yaml').write_text('policies: []\n')
+    config = Config.from_env({'POLICIES_PATH': str(tmp_path / 'policies.yaml'), 'STATE_PATH': str(tmp_path / 'mode.json'),
+                              'LOGS_PATH': str(tmp_path / 'audit.log'), 'CREDENTIALS_PATH': str(tmp_path / 'vault.json')})
+    CredentialStore(config.credentials_path, 'pw')
+    assert commands.run(['log-check'], config=config, master_password='pw') == 1
+    assert 'no seals yet' in capsys.readouterr().err
+    broker = build_broker(config, 'pw')
+    write(broker.audit), write(broker.audit)
+    assert commands.run(['log-check'], config=config, master_password='wrong') == 1
+    capsys.readouterr()
+    assert commands.run(['log-check'], config=config, master_password='pw') == 0
+    assert 'records checked: 2\nnothing was changed' in capsys.readouterr().out
+    put(tmp_path, lines(tmp_path)[1:])
+    assert commands.run(['log-check'], config=config, master_password='pw') == 1
+    assert 'PROBLEM: audit.log, line 1: this is record 2' in capsys.readouterr().err
+    assert broker.store.retrieve(KEY_NAME) not in (tmp_path / 'audit.log').read_text()

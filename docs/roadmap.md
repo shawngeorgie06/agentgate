@@ -22,7 +22,6 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 
 | Item | Why | Size |
 |---|---|---|
-| Tamper-evident audit log | Chaining each entry to the previous one would reveal edits and deletions | M |
 | Run the Docker image as a non-root user | Limits the damage from a flaw in the broker. Existing volumes need an ownership change | S |
 
 ## Code health

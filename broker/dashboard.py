@@ -260,6 +260,8 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                                         service=request.query_params.get('service', 'gmail'))
             elif request.method == 'GET' and action == 'activity':
                 data = {'activity': await asyncio.to_thread(broker.audit.recent, 50)}
+            elif request.method == 'GET' and action == 'activity-check':
+                data = await asyncio.to_thread(broker.audit.check)
             elif request.method == 'GET' and action in ('inbox', 'read', 'drafts'):
                 arguments = {}
                 if action == 'inbox':

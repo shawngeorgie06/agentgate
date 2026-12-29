@@ -40,7 +40,7 @@ Each request needs a stable `request_id` of 16–128 letters, numbers, underscor
 
 AgentGate looks the event up first, and the approval card shows the whole event as it is now. For a change, each new value stands beside the one it replaces. Only the fields the agent named are sent. An empty location or description removes it, and the reminders stay as they are.
 
-- **If the event is edited while you decide**, Google refuses the request and nothing is changed. The agent has to ask again, so you never approve a change to something you have not seen.
+- **If the event is edited while you decide**, nothing is changed. AgentGate looks at the event again just before sending, and tells Google which version you approved so that it can refuse any other. The agent has to ask again, so you never approve a change to something you have not seen.
 - **Events with other people are refused:** any event with a guest, or that someone else organizes. Other people would see the change in their calendars.
 - **For a repeating event**, only a single date can be changed or cancelled, and the card says so. The whole series cannot.
 - Birthdays, focus time, out of office and similar entries are refused.

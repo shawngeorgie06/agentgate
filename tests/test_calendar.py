@@ -9,6 +9,8 @@ import logging
 import pytest
 import requests
 from fastmcp import Client, FastMCP
+from googleapiclient.errors import HttpError
+from httplib2 import Response as HttpResponse
 
 from broker.calendar_tools import CalendarTools, register_calendar_tools
 from broker.connections import CalendarConnection
@@ -438,6 +440,22 @@ async def test_an_agent_that_may_not_write_cannot_look_an_event_up(tmp_path):
     assert (await tools.cancel_event('agent-a', **CHANGE))['ok'] is False
     assert (await tools.change_event('agent-a', **CHANGE, summary='New', identity_guard=lambda: False))['ok'] is False
     assert service.calls == [] and broker.approvals.get_pending() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('later,words', [({**STORED, 'etag': '"another"'}, 'nothing was changed'), ({}, 'nothing was changed'),
+                                         (HttpError(HttpResponse({'status': 404}), b'{}'), 'event was not found')])
+async def test_an_event_edited_while_the_owner_decides_is_left_alone(tmp_path, later, words):
+    broker, calendar, service, tools = broker_tools(tmp_path, service=FakeService(events_get=STORED))
+    for ask in (tools.cancel_event, lambda *a, **k: tools.change_event(*a, **k, summary='New')):
+        service.results['events.get'] = STORED
+        task = asyncio.create_task(ask('agent-a', **CHANGE))
+        request = await pending(broker)
+        service.results['events.get'] = later
+        broker.approvals.resolve(request, True)
+        result = await task
+        assert result['ok'] is False and words in result['reason'] and 'uncertain' not in result['reason']
+    assert calendar._session.calls == []
 
 
 @pytest.mark.asyncio

@@ -316,6 +316,8 @@ def _event(item: object) -> dict:
     return event
 
 
+_EDITED = ('The event was edited after approval was asked for, so nothing was changed. '
+           'Ask again with a new request ID.')
 _WRITES = ('create_event', 'change_event', 'cancel_event')
 
 
@@ -403,7 +405,7 @@ class Calendar(SignInState):
                 if status == 401:
                     raise CalendarError('Google authorization needs renewal. Reconnect Google Calendar.') from None
                 if status == 404:
-                    raise CalendarError(('That event was not found.' if operation == 'event_details' else
+                    raise CalendarError(('That event was not found.' if operation in ('event_details', 'change_event', 'cancel_event') else
                                          'That calendar was not found or is not shared with this account.')) from None
                 raise CalendarError(http_error(status)) from None
             except (OSError, TimeoutError, TransportError, httplib2.HttpLib2Error, requests.RequestException):
@@ -514,6 +516,7 @@ class Calendar(SignInState):
 
     def _change_event(self, service, *, calendar_id: str, event_id: str, etag: str, changes: dict,
                       before_dispatch: Callable[[], None] | None = None):
+        self._check_unchanged(service, calendar_id, event_id, etag)
         response = self._write('patch', calendar_id, event_id, before_dispatch, etag=etag, json=changes)
         self._refuse_if_gone_or_changed(response)
         # Only the ID: the agent may not have permission to read the calendar.
@@ -521,17 +524,23 @@ class Calendar(SignInState):
 
     def _cancel_event(self, service, *, calendar_id: str, event_id: str, etag: str,
                       before_dispatch: Callable[[], None] | None = None):
+        self._check_unchanged(service, calendar_id, event_id, etag)
         response = self._write('delete', calendar_id, event_id, before_dispatch, etag=etag)
         self._refuse_if_gone_or_changed(response)
         if response.status_code not in (200, 204):
             self._written(response)
         return {'id': event_id, 'cancelled': True}
 
+    def _check_unchanged(self, service, calendar_id: str, event_id: str, etag: str):
+        """Look again just before sending. Google documents If-Match for deleting, but not for a partial change."""
+        current = service.events().get(calendarId=validate_calendar_id(calendar_id), eventId=validate_event_id(event_id)).execute()
+        if not isinstance(current, dict) or current.get('etag') != etag:
+            raise CalendarError(_EDITED, nothing_happened=True)
+
     @staticmethod
     def _refuse_if_gone_or_changed(response):
         if response.status_code == 412:
-            raise CalendarError('The event was edited after approval was asked for, so nothing was changed. '
-                                'Ask again with a new request ID.', nothing_happened=True)
+            raise CalendarError(_EDITED, nothing_happened=True)
         if response.status_code in (404, 410):
             raise CalendarError('That event no longer exists, so nothing was changed.', nothing_happened=True)
 

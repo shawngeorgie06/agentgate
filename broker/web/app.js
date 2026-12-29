@@ -58,6 +58,8 @@ function showView(view) {
   if (view === 'inbox') loadInbox().catch(e => notice(e.message, true));
 }
 function empty(target, text) { target.replaceChildren(node('div', text, 'empty')); }
+// The list shows only the name when there is one. The open email shows the whole address.
+const senderName = from => from.match(/^"?([^"<]*[^"<\s])"?\s*<[^<>]+>$/)?.[1] || from;
 async function loadInbox(pageToken = null) {
   const generation = ++inboxGeneration;
   empty($('message-list'), 'Loading your inbox…');
@@ -70,7 +72,7 @@ async function loadInbox(pageToken = null) {
   if (!data.messages.length) { empty(list, 'No messages match this search.'); return; }
   for (const message of data.messages) {
     const row = node('button', undefined, 'mail-row');
-    const sender = node('div', undefined, 'sender'); sender.append(node('span', (message.from || []).join(', ') || 'Unknown sender'));
+    const sender = node('div', undefined, 'sender'); sender.append(node('span', (message.from || []).map(senderName).join(', ') || 'Unknown sender'));
     const date = new Date(message.date); sender.append(node('time', Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString(undefined, {month:'short', day:'numeric'})));
     row.append(sender, node('div', message.subject || '(No subject)', 'subject'), node('div', message.snippet || 'Open to read this message', 'snippet'));
     row.addEventListener('click', () => {
@@ -86,7 +88,7 @@ async function loadMessage(id) {
   const message = await api('read?' + new URLSearchParams({id}));
   if (generation !== readerGeneration) return;
   const target = $('message-detail'); target.replaceChildren(node('h2', message.subject || '(No subject)'));
-  const meta = node('div', undefined, 'message-meta'); detail(meta, 'From', message.from); detail(meta, 'Date', message.date); target.append(meta); preview(target, message);
+  const meta = node('div', undefined, 'message-meta'); detail(meta, 'From', message.from); const sent = new Date(message.date); detail(meta, 'Date', Number.isNaN(sent.getTime()) ? message.date : sent.toLocaleString(undefined, {dateStyle: 'full', timeStyle: 'short'})); target.append(meta); preview(target, message);
 }
 async function loadDrafts(pageToken = null) {
   const generation = ++draftsGeneration;

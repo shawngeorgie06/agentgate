@@ -745,3 +745,19 @@ async def test_activity_is_in_plain_words_that_an_agent_cannot_borrow(tmp_path):
         await expect(rows.nth(1)).to_contain_text('Removed an agent')
         await expect(rows.nth(2)).to_contain_text('Gmail: Send email')
         await expect(rows.nth(2)).to_contain_text('Asked you')
+
+
+async def test_the_inbox_names_senders_and_the_open_email_shows_the_address(tmp_path):
+    async with opened_app(tmp_path) as app:
+        email = {'id': 'm1', 'subject': 'Lunch', 'snippet': 'Hi', 'date': 'Tue, 29 Dec 2026 10:00:00 +0000', 'to': ['me@example.test'],
+                 'parts': [{'type': 'text/plain', 'content': 'Hi'}]}
+        senders = ['"Bank of Money" <thief@evil.test>', 'plain@example.test']
+        await app.page.route('**/api/inbox*', lambda route: route.fulfill(json={'ok': True, 'data': {
+            'messages': [{**email, 'from': [sender]} for sender in senders], 'next_page_token': None}}))
+        await app.page.route('**/api/read*', lambda route: route.fulfill(json={'ok': True, 'data': {**email, 'from': senders[:1]}}))
+        await app.page.click('[data-view=inbox]')
+        await expect(app.page.locator('.mail-row')).to_have_count(2)
+        assert await app.page.locator('.sender span').all_text_contents() == ['Bank of Money', 'plain@example.test']
+        await app.page.locator('.mail-row').first.click()
+        await expect(app.page.locator('#message-detail')).to_contain_text('thief@evil.test')
+        await expect(app.page.locator('#message-detail')).to_contain_text('2026')

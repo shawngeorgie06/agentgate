@@ -174,6 +174,24 @@ async def test_the_focus_moves_on_when_its_button_goes_away(tmp_path):
         await expect(page.locator('#agents-view h2').first).to_be_focused()
 
 
+async def test_the_focus_follows_a_confirmation_that_opens_on_the_page(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page = app.page
+        await page.route('**/api/imessage', lambda route: route.fulfill(json={'ok': True, 'data': {
+            'available': True, 'enabled': False, 'paired': True, 'running': False, 'approvals': False, 'connected': False,
+            'agent': {'id': 'local-agent', 'name': 'local-agent'}, 'model': {'available': True}, 'pairing': None, 'recent': [],
+            'style': {'messages': 0, 'learning': True, 'needed': 5}, 'error': None, 'grant_path': None}}))
+        await page.click('[data-view=agents]')
+        await page.click('[data-view=imessage]')
+        await page.get_by_role('button', name='Unpair…').press('Enter')
+        await expect(page.locator('.imessage-confirm')).to_be_focused()
+        await page.get_by_role('button', name='Keep paired').press('Enter')
+        await expect(page.get_by_role('button', name='Unpair…')).to_be_focused()
+        # Anything else that is only hidden leaves the focus on the heading.
+        await page.evaluate("document.activeElement.parentElement.hidden = true")
+        await expect(page.locator('#imessage-view h2')).to_be_focused()
+
+
 async def test_an_expired_request_leaves_the_screen(tmp_path):
     async with opened_app(tmp_path) as app:
         await app.page.click('[data-view=approvals]')

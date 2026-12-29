@@ -333,6 +333,7 @@ export async function renderIMessage(container, api) {
     const unpairOpen = button('Unpair…', 'danger', () => {
       confirm.hidden = false;
       unpairOpen.hidden = true;
+      confirm.tabIndex = -1; confirm.focus();  // its question is read first, before either button
     });
     const approvalToggle = button('Approve from iMessage', status.approvals ? 'primary' : '', () => run([approvalToggle], async () => {
       await post(status.approvals ? 'imessage-approvals-disable' : 'imessage-approvals-enable');
@@ -350,6 +351,7 @@ export async function renderIMessage(container, api) {
     const keep = button('Keep paired', '', () => {
       confirm.hidden = true;
       unpairOpen.hidden = false;
+      unpairOpen.focus();
     });
     const unpair = button('Unpair', 'danger', () => run([unpair, keep], async () => {
       await post('imessage-unpair');

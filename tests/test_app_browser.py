@@ -514,3 +514,33 @@ async def test_out_of_reach_the_map_shows_no_access(tmp_path):
         await expect(gate).to_have_count(1)
         await app.page.unroute_all(behavior='wait')
         await expect(gate).to_have_count(2)
+
+
+async def test_the_map_waits_for_the_first_status_check(tmp_path):
+    async with opened_app(tmp_path) as app:
+        release = asyncio.Event()
+
+        async def hold(route):
+            await release.wait()
+            await route.continue_()
+        await app.page.route('**/api/status*', hold)
+        await app.page.reload()
+        await app.page.wait_for_timeout(1500)
+        await expect(app.page.locator('#connection-label')).to_have_text('Connecting…')
+        await expect(app.page.locator('.map-line')).to_have_count(0)
+        release.set()
+        await expect(app.page.locator('.map-gate')).to_have_count(2)
+
+
+async def test_an_agent_cannot_break_the_map_with_the_name_of_a_key(tmp_path):
+    async with opened_app(tmp_path) as app:
+        names = ['constructor', '__proto__:x', 'toString']
+        waiting = [asyncio.create_task(app.broker.approvals.submit('local-agent', name, 30)) for name in names]
+        labels = app.page.locator('.map-request')
+        await expect(labels).to_have_count(3)
+        for number, name in enumerate(names):
+            await expect(labels.nth(number)).to_contain_text(name)
+        await labels.nth(2).click()
+        await expect(app.page.locator('#approval-card')).to_contain_text('toString')
+        for task in waiting:
+            task.cancel()

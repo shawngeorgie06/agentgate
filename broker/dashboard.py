@@ -191,7 +191,8 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                 data = {'agents': overview(broker), 'used': used,
                         'services': [{'id': service.id, 'label': service.label,
                                       'connected': SERVICE_TOKENS[service.id] in stored
-                                      and not getattr(providers[service.id], 'refused', False)} for service in SERVICES.values()]}
+                                      and not getattr(providers[service.id], 'refused', False)
+                                      and not providers[service.id]._suspended} for service in SERVICES.values()]}
             elif request.method == 'GET' and action == 'agents':
                 registry = getattr(broker, 'agent_registry', None)
                 data = {'agents': registry.list_agents() if registry is not None else [],

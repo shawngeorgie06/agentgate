@@ -286,7 +286,10 @@ async def test_access_shows_what_each_agent_may_do_now_without_contacting_a_serv
         assert [(service['id'], service['connected']) for service in data['services']] == [
             ('gmail', True), ('github', True), ('calendar', False)]
         # A saved sign-in that the service refused leads nowhere.
-        github.refused = True
+        github._suspended = True  # as after a disconnect that could not delete the token
+        services = (await client.get('/api/access')).json()['data']['services']
+        assert [service['connected'] for service in services] == [True, False, False]
+        github._suspended, github.refused = False, True
         services = (await client.get('/api/access')).json()['data']['services']
         assert [service['connected'] for service in services] == [True, False, False]
         broker.set_mode('manual')

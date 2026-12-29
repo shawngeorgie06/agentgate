@@ -119,9 +119,11 @@ const map = createMap($('map'), {
 });
 const narrow = matchMedia('(max-width: 939px)');
 function updateMap() {
-  map.update({...access, waiting: waitingNow, mode: currentMode, current: activeView === 'approvals' ? pendingId : null, selected: chosenAgent,
+  // A problem with the drawing must never stop status checks or approvals.
+  try { map.update({...access, waiting: waitingNow, mode: currentMode, current: activeView === 'approvals' ? pendingId : null, selected: chosenAgent,
     // On a small screen the request itself comes first.
-    onlyWaiting: narrow.matches && activeView === 'approvals' && waitingNow.length > 0, height: narrow.matches ? 0 : 520});
+    onlyWaiting: narrow.matches && activeView === 'approvals' && waitingNow.length > 0, height: narrow.matches ? 0 : 520}); }
+  catch (e) { console.error(e); }
   const left = $('time-left'), item = waitingNow.find(row => row.id === pendingId);
   if (left && item) left.textContent = timeLeft(item.expires_at);
   const asker = document.querySelector('.asker b'); if (asker) asker.className = 'agent-' + colorOf(access.agents, asker.textContent);
@@ -129,10 +131,10 @@ function updateMap() {
 narrow.addEventListener('change', updateMap);
 async function loadAccess() {
   // Without a good status check, nothing on the map may look current.
-  if (!token || disconnected || document.hidden || !$('map').clientWidth) return;
+  if (!token || !reachable || document.hidden || !$('map').clientWidth) return;
   const generation = ++accessGeneration;
   try {
-    const {used, ...rest} = await api('access');
+    const {used, ...rest} = await api('access', {signal: AbortSignal.timeout(10000)});
     if (generation !== accessGeneration) return;
     access = {...rest, known: true}; updateMap();
     const fresh = lastUse === null ? [] : used.filter(item => item.at > lastUse);
@@ -337,12 +339,13 @@ async function registerAgent(event) {
   } catch (e) { notice(e.message, true); }
   finally { button.disabled = false; }
 }
-let polling = false, polls = 0, currentMode = null, disconnected = false;
+let polling = false, polls = 0, currentMode = null, disconnected = false, reachable = false;  // reachable: the last status check worked
 async function pollStatus() {
   if (polling) return; polling = true;
   const changes = notifications.changes;
   try {
-    const status = await api('status' + (selectedApproval ? '?' + new URLSearchParams({approval: selectedApproval}) : ''));
+    const status = await api('status' + (selectedApproval ? '?' + new URLSearchParams({approval: selectedApproval}) : ''), {signal: AbortSignal.timeout(10000)});
+    reachable = true;
     $('layout').classList.remove('offline'); $('connection-label').textContent = status.demo ? 'Sample data, no real accounts.' : 'Connected to AgentGate.';
     $('approval-badge').textContent = status.pending_count; $('approval-badge').hidden = !status.pending_count;
     // Visible from another tab, so a request is not missed until it times out.
@@ -363,7 +366,7 @@ async function pollStatus() {
   } catch (e) {
     $('layout').classList.add('offline'); $('connection-label').textContent = 'Not connected to AgentGate.';
     disconnected = true; currentMode = null; $('mode-button').disabled = true;
-    accessGeneration++; access = {agents: [], services: [], known: false}; updateMap();  // it may change while out of reach
+    reachable = false; accessGeneration++; access = {agents: [], services: [], known: false}; updateMap();  // it may change while out of reach
     document.title = 'AgentGate (disconnected)'; notice(e.message + ' Keep the app broker running.', true);
   } finally { polling = false; }
 }

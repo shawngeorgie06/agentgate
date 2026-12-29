@@ -92,7 +92,8 @@ def test_cred_store_rejects_empty_values_and_reserved_names(tmp_path, monkeypatc
     monkeypatch.setattr('sys.stdin', SimpleNamespace(isatty=lambda: False, readline=lambda: '\n'))
     assert commands.run(['cred-store', 'key'], config=config, master_password='pw') == 1
     monkeypatch.setenv('AGENTGATE_CRED_VALUE', 'value')
-    assert commands.run(['cred-store', TOKEN_NAME], config=config, master_password='pw') == 1
+    for name in (TOKEN_NAME, 'gmail:send', 'policy.add:x'):
+        assert commands.run(['cred-store', name], config=config, master_password='pw') == 1
     assert CredentialStore(config.credentials_path, 'pw').list_names() == []
 
 

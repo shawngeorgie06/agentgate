@@ -46,7 +46,7 @@ export async function renderConnections(container, api) {
     header.append(element('h3', name));
     header.append(element('span', service.reconnecting ? 'Reconnecting' : service.status.replaceAll('_', ' '), 'pill'));
     card.append(header);
-    card.append(element('p', account ? `Connected as ${account}` : (service.error || 'No account connected.')));
+    card.append(element('p', service.error ? `${service.error}${account ? ` The saved account is ${account}.` : ''}` : account ? `Connected as ${account}` : 'No account connected.'));
     const access = element('section', undefined, 'connection-agents');
     access.append(element('h4', 'Active agents and access'));
     const agents = service.agents || [];

@@ -4,7 +4,7 @@ AgentGate authenticates HTTP MCP clients using separately enrolled identities. E
 
 ## Operator workflow
 
-Restart the app once to load this version. Its initial screen is **Agents**. Your existing `mcp-token` is automatically enrolled as `agentgate-local`; it keeps working with the same Gmail policies and credential file.
+Restart the app once to load this version. Your existing `mcp-token` is automatically enrolled as `agentgate-local`; it keeps working with the same Gmail policies and credential file.
 
 1. Register a unique agent name in **Agents** and choose its credential lifetime. New credentials expire after 720 hours (30 days) by default; supported lifetimes are 1–8760 hours.
 2. The broker writes a new credential file with mode 0600 into `agent-credentials/` next to the registry. The app displays the file path and a command to copy; the bearer secret is not returned to the browser or audit log.

@@ -3,8 +3,9 @@ import {renderGrants} from './grants.js';
 import {errorText, renderIMessage} from './imessage.js';
 import {renderApiKeys} from './apikeys.js';
 import {node, detail, preview, shown} from './message.js';
+import {colorOf, createMap, isRule, timeLeft} from './map.js';
 const $ = id => document.getElementById(id);
-const link = new URLSearchParams(location.hash.slice(1)), suppliedView = link.get('view');
+const link = new URLSearchParams(location.hash.slice(1));
 let supplied = link.get('key');
 if (link.get('open')) {
   // A click on a Mac notification: trade its one-time proof for the key. An old link keeps the key this tab has.
@@ -15,26 +16,34 @@ if (link.get('open')) {
 if (supplied) { sessionStorage.setItem('agentgate-operator', supplied); history.replaceState(null, '', '/app'); }
 const token = sessionStorage.getItem('agentgate-operator');
 let nextDraftPage = null, draftsGeneration = 0;
-let nextPage = null, pendingId = null, answered = false, activeView = 'agents', inboxGeneration = 0;
+let nextPage = null, pendingId = null, redraw = true, activeView = null, inboxGeneration = 0;
 let viewController = null, viewGeneration = 0;
 let reissueAgentId = null, revokeAgentId = null, revokeAgentName = null;
 function notice(message, error = false) { $('notice').textContent = message; $('notice').classList.toggle('error', error); $('notice').hidden = !message; }
 async function api(action, options = {}) {
+  const changing = options.method === 'POST';
   const response = await fetch('/api/' + action, { ...options, headers: { Authorization: 'Bearer ' + token, ...(options.body ? {'Content-Type': 'application/json'} : {}) } });
   const result = await response.json();
+  if (changing) loadAccess();  // it may have changed what agents may do
   if (!response.ok || !result.ok) throw new Error(result.reason || 'Request failed.');
   return result.data;
 }
+const TITLES = {inbox:'Inbox', drafts:'Drafts', approvals:'Approvals', activity:'Activity', agents:'Agents', permissions:'Permissions', connections:'Connections', apikeys:'API keys', grants:'Temporary access', imessage:'iMessage'};
+const SECTIONS = {inbox:'mail', drafts:'mail', permissions:'agents', connections:'agents', apikeys:'agents', grants:'agents', imessage:'agents'};
 const post = (action, data) => api(action, {method: 'POST', body: JSON.stringify(data)});
 function showView(view) {
   viewController?.destroy?.(); viewController = null;
   const generation = ++viewGeneration;
   activeView = view;
+  activeView = view;
+  const section = SECTIONS[view] || view;
   document.querySelectorAll('.view').forEach(n => n.hidden = n.id !== view + '-view');
-  document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.view === view));
-  $('compose-button').hidden = !['inbox','drafts'].includes(view);
-  $('view-title').textContent = {inbox:'Inbox', drafts:'Drafts', approvals:'Approvals', activity:'Activity', agents:'Agents', permissions:'Permissions', connections:'Connections', apikeys:'API keys', grants:'Temporary access', imessage:'iMessage'}[view];
-  $('view-subtitle').textContent = {inbox:'A quieter place to work through your email.', drafts:'Thoughtful messages, ready when you are.', approvals:'Stay in control of what your agents do.', activity:'See what your agents have been working on.', agents:'Manage the identities that connect to your permission gateway.', permissions:'Decide what each agent can do with your connections.', connections:'See which accounts your agents use.', apikeys:'Let agents use your keys without seeing them.', grants:'Give an agent access for a limited time.', imessage:'Message yourself to ask an enrolled agent for read-only help.'}[view];
+  document.querySelectorAll('.nav-item').forEach(n => { if (n.dataset.section ? n.dataset.section === section : n.dataset.view === view) n.setAttribute('aria-current', 'page'); else n.removeAttribute('aria-current'); });
+  document.querySelectorAll('.subnav').forEach(n => n.hidden = n.dataset.subnav !== section);
+  $('layout').dataset.view = view; $('layout').dataset.section = section;
+  $('view-title').textContent = TITLES[view];
+  if (view !== 'agents') chosenAgent = null;
+  updateMap(); loadAccess();
   if (view === 'connections') renderConnections($('connections-view'), api).then(controller => { if (generation === viewGeneration) viewController = controller; else controller?.destroy?.(); }).catch(e => notice(e.message,true));
   if (view === 'imessage') renderIMessage($('imessage-view'), api).then(controller => { if (generation === viewGeneration) viewController = controller; else controller?.destroy?.(); }).catch(e => notice(e.message,true));
   if (view === 'apikeys') renderApiKeys($('apikeys-view'), api).catch(e => notice(e.message,true));
@@ -98,25 +107,78 @@ async function loadDrafts(pageToken = null) {
     }); card.append(button); list.append(card);
   }
 }
-let selectedApproval = null, approvalListKey = '';
-function selectApproval(id) { selectedApproval = id; pollStatus().catch(e => notice(e.message, true)); }
-function renderWaiting(waiting, current) {
-  const summary = $('approval-waiting'), list = $('approval-list');
-  const text = waiting.length < 2 ? '' : `${waiting.length} requests waiting. Choose any one to review.`;
-  if (summary.textContent !== text) summary.textContent = text;
-  summary.hidden = list.hidden = !text;
-  const key = JSON.stringify([waiting.map(item => item.id), current]);
-  if (key === approvalListKey) return;
-  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.id : null;
-  approvalListKey = key; list.replaceChildren();
-  if (!text) return;
-  for (const item of waiting) {
-    const button = node('button', item.agent); button.dataset.id = item.id;
-    button.append(node('small', item.credential + (item.expires_at ? ' · expires ' + new Date(item.expires_at).toLocaleTimeString() : '')));
-    button.setAttribute('aria-pressed', String(item.id === current));
-    button.addEventListener('click', () => selectApproval(item.id)); list.append(button);
-    if (item.id === focused) button.focus();
-  }
+let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessGeneration = 0, accessLoading = 0, accessTimer = 0, waitingNow = [], lastUse = null;
+let bring = null;  // the request the operator just chose, until it is on screen
+function hold(actions) {
+  const buttons = [...actions.children]; if (buttons.some(b => b.disabled)) return;
+  buttons.forEach(b => b.disabled = true);
+  setTimeout(() => buttons.forEach(b => b.disabled = false), 1000);
+}
+function showChosen() {
+  if (!bring) return;
+  const heading = document.querySelector('#approval-card h2');
+  if (bring === pendingId && heading) {
+    // The page changes under the finger, so a second tap must not answer the request.
+    hold(document.querySelector('#approval-card .actions'));
+    heading.tabIndex = -1; heading.focus({preventScroll: true});
+    const {top, bottom} = heading.getBoundingClientRect();
+    if (top < 0 || bottom > innerHeight) $('approval-card').scrollIntoView({block: 'start'});  // on a phone it is below the map
+    bring = null;
+  } else if (!waitingNow.some(item => item.id === bring)) bring = null;
+}
+// Below the request, so that another one arriving does not move its buttons.
+function showQueue() {
+  const count = $('queue-count'), waiting = waitingNow.length;
+  $('queue-next').hidden = waiting < 2;
+  count.className = waiting < 2 ? 'unseen' : '';  // one is on screen already, but its arrival is still read aloud
+  const text = !waiting ? '' : waiting === 1 ? '1 request is waiting.' : `${waiting} requests are waiting.`;
+  if (count.textContent !== text) count.textContent = text;
+}
+$('queue-next').addEventListener('click', () => {
+  const at = waitingNow.findIndex(item => item.id === pendingId), next = waitingNow[(at + 1) % waitingNow.length];
+  if (next) selectApproval(next.id);
+});
+function selectApproval(id) { selectedApproval = bring = id; if (activeView !== 'approvals') showView('approvals'); pollStatus().catch(e => notice(e.message, true)); }
+const map = createMap($('map'), {
+  onRequest: selectApproval,
+  onAgent: id => {
+    showView('agents'); chosenAgent = id; updateMap();
+    // The list loads after the view opens, so it scrolls to the agent itself.
+    $('agent-list').dataset.go = id;
+  },
+});
+const narrow = matchMedia('(max-width: 939px)');
+function updateMap() {
+  // A problem with the drawing must never stop status checks or approvals.
+  try { map.update({...access, waiting: waitingNow, mode: currentMode, current: activeView === 'approvals' ? pendingId : null, selected: chosenAgent,
+    // On a small screen the request itself comes first.
+    onlyWaiting: narrow.matches && activeView === 'approvals' && waitingNow.length > 0, height: narrow.matches ? 0 : 520}); }
+  catch (e) { console.error(e); }
+  const left = $('time-left'), item = waitingNow.find(row => row.id === pendingId);
+  if (left && item) left.textContent = timeLeft(item.expires_at);
+  const asker = document.querySelector('.asker b'); if (asker) asker.className = 'agent-' + colorOf(access.agents, asker.textContent);
+}
+narrow.addEventListener('change', updateMap);
+// Show no access rather than access that may be gone. Waiting requests stay on the map.
+function forgetAccess() { accessGeneration++; accessLoading = 0; stopWaiting(); access = {agents: [], services: [], known: false}; updateMap(); }
+function stopWaiting() { clearTimeout(accessTimer); accessTimer = 0; }
+async function loadAccess() {
+  // Without a good status check, nothing on the map may look current.
+  if (!token || !reachable || document.hidden || !$('map').clientWidth) return;
+  const generation = accessLoading = ++accessGeneration;
+  // Counted from the first question without an answer: each page that opens asks again, with a timeout of its own.
+  accessTimer ||= setTimeout(forgetAccess, 10000);
+  try {
+    const {used, ...rest} = await api('access', {signal: AbortSignal.timeout(10000)});
+    if (generation !== accessGeneration) return;
+    stopWaiting(); access = {...rest, known: true}; updateMap();
+    const fresh = lastUse === null ? [] : used.filter(item => item.at > lastUse);
+    lastUse = used[0]?.at || lastUse || '';
+    fresh.some(item => map.used(item.agent, item.resource));  // the latest that the map can show
+  } catch (_) {
+    if (generation !== accessGeneration) return;
+    forgetAccess();
+  } finally { if (accessLoading === generation) accessLoading = 0; }
 }
 const macOn = 'Mac notifications are on, even when this page is closed.';
 const notifications = {
@@ -142,7 +204,7 @@ const notifications = {
       this.seen.add(item.id);
       if (!this.enabled || this.mac?.enabled || document.hasFocus() || item.agent === 'operator') continue;
       const shown = new Notification('Approval needed', {body: `${item.agent} wants ${item.credential}`, tag: item.id});
-      shown.onclick = () => { window.focus(); showView('approvals'); selectApproval(item.id); shown.close(); };
+      shown.onclick = () => { window.focus(); selectApproval(item.id); shown.close(); };
       this.shown.set(item.id, shown);
     }
     for (const id of this.seen) if (!ids.has(id)) this.seen.delete(id);
@@ -179,50 +241,49 @@ async function toggleNotifications() {
 function renderApproval(pending, waiting = []) {
   // A request can be answered or expire while it is on screen.
   if (selectedApproval && !waiting.some(item => item.id === selectedApproval)) selectedApproval = null;
-  renderWaiting(waiting, pending?.id || null);
-  if ((pending?.id || null) === pendingId && !answered && $('approval-card').childNodes.length) return;
-  answered = false;
+  if ((pending?.id || null) === pendingId && !redraw) return;
+  redraw = false;
   const replaced = pendingId && pending && waiting.length && pending.id !== selectedApproval;
   pendingId = pending?.id || null;
   const target = $('approval-card'); target.replaceChildren();
-  if (!pending) { empty(target, 'All clear. Agent requests that need your approval will appear here.'); return; }
+  if (!pending) { empty(target, 'All clear. A request that needs your OK will appear here.'); return; }
   const isSend = pending.credential === 'gmail:send';
-  const isPolicyChange = typeof pending.credential === 'string' && pending.credential.startsWith('policy.add:');
+  const isPolicyChange = typeof pending.credential === 'string' && isRule(pending.credential);
   const card = node('article', undefined, 'card');
   const isEvent = pending.credential === 'calendar:write' && typeof pending.preview?.event?.summary === 'string';
   const comment = pending.credential === 'github:write' && typeof pending.preview?.comment?.body === 'string' ? pending.preview.comment : null;
   const isApi = !isPolicyChange && typeof pending.preview?.method === 'string' && typeof pending.preview?.url === 'string';
   const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? 'New event: ' + pending.preview.event.summary : comment ? `Comment on ${comment.owner}/${comment.repo} #${comment.number}` : (isApi ? `${pending.preview.method} ${pending.preview.url}` : 'Access request')));
-  const head = node('div', undefined, 'card-head'); head.append(node('h2', shown(title)), node('span', 'Needs your approval', 'pill')); card.append(head);
-  detail(card, 'Requested by', pending.agent); detail(card, 'Access', pending.credential);
+  const head = node('div', undefined, 'card-head'); head.append(node('h2', shown(title)));
+  if (pending.expires_at) { const left = node('p', undefined, 'left'), time = node('b', timeLeft(pending.expires_at)); time.id = 'time-left'; left.append(time, ' left'); head.append(left); }
+  const own = pending.agent === 'operator', asker = node('p', undefined, 'asker'); asker.append(node('b', own ? 'You' : pending.agent, 'agent-own'), own ? ' asked for this' : ' is asking you'); card.append(head, asker);
+  detail(card, 'Access', pending.credential);
   if (pending.expires_at) detail(card, 'Expires if unanswered', formatDate(pending.expires_at));
   if (isSend && pending.preview) {
     if (pending.preview.from?.length) detail(card, 'From', shown(pending.preview.from));
     preview(card, pending.preview, true);
   } else if (comment) {
     detail(card, 'Posts as', comment.account || 'Unknown account'); detail(card, 'Where', comment.url);
-    detail(card, 'Comment', ''); card.append(node('pre', shown(comment.body), 'request-details'));
+    card.append(node('div', 'Comment', 'detail-label'), node('pre', shown(comment.body), 'request-details prose'));
   } else if (pending.preview !== undefined && pending.preview !== null) {
-    detail(card, isPolicyChange ? 'Policy proposal' : 'Request details', '');
-    card.append(node('pre', shown(JSON.stringify(pending.preview, null, 2)), 'request-details'));
+    card.append(node('div', isPolicyChange ? 'Policy proposal' : 'Request details', 'detail-label'), node('pre', shown(JSON.stringify(pending.preview, null, 2)), 'request-details'));
   }
   const actions = node('div', undefined, 'actions');
-  for (const approved of [true, false]) {
+  for (const approved of [false, true]) {
     const label = approved ? (isSend ? 'Approve send' : (isPolicyChange ? 'Approve policy change' : (isEvent ? 'Approve event' : comment ? 'Approve comment' : (isApi ? 'Approve request' : 'Approve access')))) : 'Reject';
     const button = node('button', label, approved ? 'primary' : 'danger');
     const id = pending.id;
     button.addEventListener('click', async () => {
       actions.querySelectorAll('button').forEach(b => b.disabled = true);
-      try { await post('approval', {id, approved}); notice(approved ? 'Approved. Check activity for the result.' : 'Request rejected.'); }
+      try { await post('approval', {id, approved}); map.answer(id, approved); notice(approved ? 'Approved. Check activity for the result.' : 'Request rejected.'); }
       catch (e) { notice(e.message, true); }
       // Draw the card again even if this request is still waiting. Keep pendingId, so the next request counts as a replacement.
-      answered = true; selectedApproval = null; await pollStatus();
+      redraw = true; selectedApproval = null; await pollStatus();
     }); actions.append(button);
   }
   if (replaced) {
     // The previous request went away by itself: do not let a click meant for it answer this one.
-    const buttons = [...actions.children]; buttons.forEach(b => b.disabled = true);
-    setTimeout(() => buttons.forEach(b => b.disabled = false), 1000);
+    hold(actions);
   }
   card.append(actions); target.append(card);
 }
@@ -252,18 +313,19 @@ async function loadAgents() {
   for (const agent of data.agents) {
     const card = node('article', undefined, 'card agent-card');
     const head = node('div', undefined, 'card-head'); head.append(node('h2', agent.name || agent.id));
-    const status = node('span', agent.status || 'unknown', 'pill status-' + (agent.status || 'unknown')); head.append(status); card.append(head);
+    const status = node('span', agent.status || 'unknown', 'pill status-' + (agent.status || 'unknown')); head.append(status); card.append(head); card.dataset.agent = agent.id; head.firstChild.className = 'agent-' + (agent.status === 'active' ? colorOf(data.agents.filter(row => row.status === 'active'), agent.id) : 'own');
     detail(card, 'Identity', agent.id);
     detail(card, 'Created', formatDate(agent.created_at));
     detail(card, 'Expires', agent.expires_at ? formatDate(agent.expires_at) : 'No expiry (migrated credential)');
     if (agent.revoked_at) detail(card, 'Revoked', formatDate(agent.revoked_at));
+    const actions = node('div', undefined, 'actions');
     if (['active', 'expired'].includes(agent.status)) {
       const replace = node('button', 'Replace credential');
       replace.addEventListener('click', () => {
         reissueAgentId = agent.id; $('reissue-form').reset();
         $('reissue-message').textContent = `${agent.name || agent.id} gets a new credential file and keeps its permissions. Its current credential stops working at once, and requests it has waiting are cancelled.`;
         $('reissue-dialog').showModal();
-      }); card.append(replace);
+      }); actions.append(replace);
     }
     if (agent.status === 'active') {
       const button = node('button', 'Revoke access', 'danger');
@@ -271,10 +333,13 @@ async function loadAgents() {
         revokeAgentId = agent.id; revokeAgentName = agent.name || agent.id;
         $('revoke-message').textContent = `Revoke ${revokeAgentName}? This agent will no longer be able to authenticate.`;
         $('revoke-dialog').showModal();
-      }); card.append(button);
+      }); actions.append(button);
     }
+    if (actions.childNodes.length) card.append(actions);
     list.append(card);
   }
+  const go = list.dataset.go; delete list.dataset.go;
+  if (go) [...list.children].find(card => card.dataset.agent === go)?.scrollIntoView({block: 'center'});
 }
 function formatDate(value) {
   const date = new Date(value || ''); return Number.isNaN(date.getTime()) ? (value || '—') : date.toLocaleString();
@@ -307,17 +372,15 @@ async function registerAgent(event) {
   } catch (e) { notice(e.message, true); }
   finally { button.disabled = false; }
 }
-let polling = false, currentMode = null, disconnected = false;
+let polling = false, polls = 0, currentMode = null, disconnected = false, reachable = false;  // reachable: the last status check worked
 async function pollStatus() {
   if (polling) return; polling = true;
   const changes = notifications.changes;
   try {
-    const status = await api('status' + (selectedApproval ? '?' + new URLSearchParams({approval: selectedApproval}) : ''));
-    $('connection-dot').classList.add('connected'); $('connection-label').textContent = 'Broker connected';
-    $('gmail-status').textContent = status.demo ? 'Sample data' : (status.gmail_connected ? 'Connected' : 'Not connected');
-    if (status.demo) document.querySelector('.workspace small').textContent = 'Demo · no live Gmail';
-    $('pending-count').textContent = status.pending_count + (status.pending_count === 1 ? ' request' : ' requests');
-    $('approval-badge').textContent = status.pending_count;
+    const status = await api('status' + (selectedApproval ? '?' + new URLSearchParams({approval: selectedApproval}) : ''), {signal: AbortSignal.timeout(10000)});
+    reachable = true;
+    $('layout').classList.remove('offline'); $('connection-label').textContent = status.demo ? 'Sample data, no real accounts.' : 'Connected to AgentGate.';
+    $('approval-badge').textContent = status.pending_count; $('approval-badge').hidden = !status.pending_count;
     // Visible from another tab, so a request is not missed until it times out.
     document.title = status.pending_count ? `(${status.pending_count}) AgentGate` : 'AgentGate';
     if (disconnected) { disconnected = false; notice('Broker reconnected.'); }
@@ -330,11 +393,14 @@ async function pollStatus() {
     if (problem.textContent !== problemText) problem.textContent = problemText;
     problem.hidden = !problemText;
     currentMode = status.mode; $('mode-button').disabled = false;
-    $('mode-label').textContent = status.mode === 'auto' ? 'Trusted policies' : 'Ask every time';
-    $('mode-caption').textContent = 'Click to change access mode'; notifications.update(status.waiting, status.mac_notifications, changes); renderApproval(status.pending, status.waiting);
+    $('mode-label').textContent = status.mode === 'auto' ? 'Agents follow your saved permissions' : 'Agents ask you every time'; $('mode-button').textContent = status.mode === 'auto' ? 'Ask me every time' : 'Use my permissions';
+    waitingNow = status.waiting; notifications.update(status.waiting, status.mac_notifications, changes); renderApproval(status.pending, status.waiting); updateMap(); showChosen(); showQueue();
+    const due = ++polls % 4 === 0 || !access.known || waitingNow.some(item => item.agent !== 'operator' && !access.agents.some(agent => agent.id === item.agent));
+    if (due && !accessLoading) loadAccess();
   } catch (e) {
-    $('connection-dot').classList.remove('connected'); $('connection-label').textContent = 'Disconnected';
-    $('gmail-status').textContent = 'Unavailable'; disconnected = true; currentMode = null; $('mode-button').disabled = true;
+    $('layout').classList.add('offline'); $('connection-label').textContent = 'Not connected to AgentGate.';
+    disconnected = true; currentMode = null; $('mode-button').disabled = true;
+    reachable = false; forgetAccess();  // it may change while out of reach
     document.title = 'AgentGate (disconnected)'; notice(e.message + ' Keep the app broker running.', true);
   } finally { polling = false; }
 }
@@ -432,7 +498,7 @@ $('reissue-form').addEventListener('submit', async e => {
 $('mode-button').addEventListener('click', async () => {
   if (!currentMode) return;
   const mode = currentMode === 'auto' ? 'manual' : 'auto'; $('mode-button').disabled = true;
-  try { await post('mode', {mode}); notice((mode === 'auto' ? 'Trusted policies are in effect.' : 'Every agent request now asks you.') + ' Waiting agent requests were cancelled.'); await pollStatus(); }
+  try { await post('mode', {mode}); notice((mode === 'auto' ? 'Your saved permissions are in effect.' : 'Every agent request now asks you.') + ' Waiting agent requests were cancelled.'); await pollStatus(); }
   catch (e) { notice(e.message, true); }
   finally { $('mode-button').disabled = !currentMode; }
 });
@@ -444,5 +510,12 @@ $('compose-form').addEventListener('submit', async e => {
   try { await post('draft', Object.fromEntries(new FormData(e.target))); $('compose-dialog').close(); notice('Draft saved to Gmail. Nothing has been sent.'); showView('drafts'); }
   catch(e) { notice(e.message + ' Check Gmail before saving again; the draft may have been created.', true); $('compose-dialog').close(); }
 });
-if (!token) { notice('Open AgentGate using the operator launcher to unlock this window.', true); empty($('message-list'), 'Waiting for operator access.'); $('compose-button').disabled = true; }
-else { if (suppliedView === 'approvals') showView('approvals'); pollStatus(); loadAgents().catch(e => notice(e.message, true)); $('compose-button').hidden = true; notifications.label(); new Worker('/app/timer.js').onmessage = pollStatus; }
+if (!token) { notice('Open AgentGate using the operator launcher to unlock this window.', true); showLocked(); }
+else {
+  showView('approvals'); pollStatus();
+  // Asks the services once whether the saved sign-ins still work. The map leads only to those that do.
+  api('connections').then(loadAccess).catch(() => {});
+  document.addEventListener('visibilitychange', loadAccess);
+  notifications.label(); new Worker('/app/timer.js').onmessage = pollStatus;
+}
+function showLocked() { empty($('approval-card'), 'Locked.'); document.querySelectorAll('.nav-item').forEach(item => item.disabled = true); }

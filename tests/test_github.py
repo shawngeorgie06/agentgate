@@ -4,11 +4,15 @@ from __future__ import annotations
 import asyncio
 import base64
 import dataclasses
+import importlib
 import json
 import threading
 
+import httplib2
 import pytest
 from fastmcp import Client, FastMCP
+from google.auth.exceptions import RefreshError
+from googleapiclient.errors import HttpError
 
 from broker.github_tools import GitHubTools, register_github_tools
 from broker.integrations.github import (
@@ -359,3 +363,57 @@ async def test_access_change_during_ledger_write_never_dispatches(tmp_path):
     # The attempt stays recorded, so a retry is refused rather than duplicated.
     assert "request-1234567890" not in json.dumps(sorted(tools._attempts))
     assert tools._attempts
+
+
+@pytest.mark.parametrize("notice", [GitHub.check, lambda github: github.call("account")])
+def test_a_renamed_account_is_noticed(notice):
+    renamed = {"login": "new-name", "id": 7}
+    github, store, _ = provider([Response(data=renamed), Response(data=renamed)])
+    store.store(ACCOUNT_NAME, json.dumps({"login": "old-name", "id": 7}))
+    notice(github)
+    notice(github)
+    assert github.info()["account"]["login"] == "new-name"  # what a comment approval shows
+    # Approvals that still show the old login fail their check before anything is sent.
+    assert github._connection_generation == 1
+
+
+def test_a_refused_token_is_remembered_until_one_works():
+    account = {"login": "octocat", "id": 7}
+    github, store, _ = provider([Response(status=401), Response(status=500), Response(data=account), Response(status=500), Response(status=401), Response(data=account)])
+    store.store(ACCOUNT_NAME, json.dumps(account))
+    assert github.check()["status"] == "needs_reconnect" and github.refused
+    info = github.info()  # the page says what is wrong, and with which account
+    assert info["account"]["login"] == "octocat" and "needs renewal" in info["error"]
+    # A failure that says nothing about the token changes nothing.
+    assert github.check()["status"] == "needs_reconnect" and github.refused
+    assert github.check()["status"] == "connected" and not github.refused
+    assert github.check()["status"] == "unavailable" and not github.refused
+    with pytest.raises(GitHubError):
+        github.call("account")
+    assert github.refused
+    github.connect("new-fine-grained-token")
+    assert not github.refused
+
+
+@pytest.mark.parametrize("module, name", [("gmail", "Gmail"), ("calendar", "Calendar")])
+@pytest.mark.parametrize("error", [RefreshError("no"), HttpError(httplib2.Response({"status": 401}), b"")])
+def test_google_refusals_are_remembered(module, name, error):
+    integration = importlib.import_module(f"broker.integrations.{module}")
+
+    def refused():
+        raise error
+    service = getattr(integration, name)(MemoryStore(), service_factory=refused)
+    assert not service.refused
+    with pytest.raises(Exception, match="needs renewal"):
+        service.call("account")
+    assert service.refused
+
+
+@pytest.mark.parametrize("module, name", [("gmail", "Gmail"), ("calendar", "Calendar")])
+def test_a_passing_problem_at_google_is_not_a_refusal(module, name):
+    def unavailable():
+        raise RefreshError("temporarily unavailable", retryable=True)
+    service = getattr(importlib.import_module(f"broker.integrations.{module}"), name)(MemoryStore(), service_factory=unavailable)
+    with pytest.raises(Exception, match="could not be reached"):
+        service.call("account")
+    assert not service.refused

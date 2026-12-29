@@ -23,7 +23,7 @@ from requests.utils import requote_uri
 
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.integrations.http_headers import own_auth
-from broker.services import RESOURCES
+from broker.services import reserved_for_actions
 
 LINKS_NAME = INTERNAL_PREFIX + 'api-links'
 WITHHOLD_NAME = INTERNAL_PREFIX + 'api-keys-withheld'
@@ -223,7 +223,7 @@ class ApiLinks:
     def save(self, name: object, values: object) -> ApiLink:
         link = ApiLink.parse(values)
         with self._lock:
-            if (not isinstance(name, str) or name.startswith((INTERNAL_PREFIX, 'policy.add:')) or name in RESOURCES
+            if (not isinstance(name, str) or name.startswith(INTERNAL_PREFIX) or reserved_for_actions(name)
                     or name not in self._store.list_names()):
                 raise ApiError('Choose a stored API key.')
             key = self._store.retrieve(name)

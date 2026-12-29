@@ -13,6 +13,7 @@ AgentGate runs on one person's computer. It assumes an agent may be careless, or
 | Threat | Defence that must stay |
 | --- | --- |
 | An agent acts beyond its permission | Per-agent rules. Connected accounts and linked APIs check them again just before the call |
+| An agent asks for a key by a name that reads like an action, such as `gmail:send` | Names of actions and rule changes are reserved. No stored key is released under one, so approving an action never hands over a key |
 | An agent pretends to be another | Over HTTP, identity comes from its bearer token, never from what it says. Over STDIO it is set by whoever launches the process, and revoking an agent in the app does not reach it |
 | An agent approves its own request | Agent tokens cannot use the operator API |
 | Text in an email or page carries instructions | It is data. It cannot change a rule or approve anything |

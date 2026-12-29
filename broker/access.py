@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 from typing import Any, Callable
 
 from broker import state
 from broker.approval import ApprovalQueueFull
-from broker.services import RESOURCES, WRITE_RESOURCES
+from broker.services import RESOURCES, SERVICES, WRITE_RESOURCES
 
 
 ACCESS_CHANGED = "Agent access is no longer active, or permissions changed or expired."
@@ -116,6 +117,9 @@ class AccessController:
         manual = (mode != "auto" or permission == "ask" or resource in WRITE_RESOURCES or require_approval)
         if not manual:
             self._audit(agent, resource, policy, mode, "approved")
+            self.broker.passed.append({"agent": agent, "resource": resource,
+                                       # Precise, so that uses within one second stay apart.
+                                       "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")})
             return True
 
         self.broker.escalated_requests += 1
@@ -165,3 +169,26 @@ class AccessController:
             return {"ok": False, "reason": reason}
         self._audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), "completed")
         return {"ok": True, "data": data}
+
+
+def overview(broker) -> list[dict[str, Any]]:
+    """What each active agent may do with each service right now, for the app's map. Asks no provider."""
+    registry = getattr(broker, "agent_registry", None)
+    grants = getattr(broker, "temporary_grants", None)
+    leases = {(row["agent_id"], row["resource"]): row["permission"]
+              for row in (grants.list_grants() if grants is not None else []) if row["status"] == "active"}
+    auto = state.read_mode(broker.config.state_path) == "auto"
+
+    def access(agent: str, resource: str) -> str:
+        decision = broker.engine.evaluate(agent, resource)
+        permission = leases.get((agent, resource)) or (
+            "allow" if decision.auto_approve else "ask" if decision.escalate else "deny")
+        return "ask" if permission == "allow" and (not auto or resource in WRITE_RESOURCES) else permission
+
+    def all_access(agent: str) -> dict[str, str]:
+        found = {resource: access(agent, resource) for service in SERVICES.values() for resource in service.resources}
+        if found["gmail:draft"] == "deny":
+            found["gmail:send"] = "deny"  # sending starts by opening the draft
+        return found
+    return [{"id": agent["id"], "name": agent["name"], "access": all_access(agent["id"])}
+            for agent in (registry.list_agents() if registry is not None else []) if agent["status"] == "active"]

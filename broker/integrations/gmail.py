@@ -25,6 +25,7 @@ from googleapiclient.errors import HttpError
 from broker.credential_store import CredentialStore
 from broker.integrations.http_headers import own_auth
 from broker.integrations.oauth_logging import quiet_oauth_logs
+from broker.integrations.sign_in import SignInState, remembers_refusal
 
 INTERNAL_PREFIX = '__agentgate:'
 TOKEN_NAME = INTERNAL_PREFIX + 'gmail-oauth'
@@ -211,7 +212,7 @@ def describe_message(raw: str) -> dict:
     })
 
 
-class Gmail:
+class Gmail(SignInState):
     def __init__(self, store: CredentialStore, service_factory: Callable | None = None):
         self.store = store
         self._factory = service_factory
@@ -256,6 +257,7 @@ class Gmail:
             raise GmailError('Gmail is not connected. Connect it in the AgentGate app.')
         self.store.store(TOKEN_NAME, self._credentials.to_json())
 
+    @remembers_refusal
     def call(self, operation: str, *, before_dispatch: Callable[[], None] | None = None, **arguments) -> dict:
         # googleapiclient's HTTP transport is not thread-safe; serialize calls.
         with self._lock:
@@ -270,11 +272,15 @@ class Gmail:
                 if operation in ('send', 'reply_draft'):
                     arguments['before_dispatch'] = before_dispatch
                 return getattr(self, '_' + operation)(service, **arguments)
-            except RefreshError:
+            except RefreshError as exc:
                 self._credentials = None
                 self._service = None
+                if exc.retryable:  # Google had a problem of its own, so the sign-in may be fine
+                    raise GmailError('Gmail could not be reached. Check your connection.') from None
                 raise GmailError('Google authorization needs renewal. Reconnect Gmail.') from None
             except HttpError as exc:
+                if exc.resp.status == 401:
+                    raise GmailError('Google authorization needs renewal. Reconnect Gmail.') from None
                 raise GmailError(http_error(exc.resp.status)) from None
             except (OSError, TimeoutError, TransportError, httplib2.HttpLib2Error, requests.RequestException):
                 raise GmailError('Gmail could not be reached. Check your connection.') from None
@@ -444,6 +450,8 @@ class Gmail:
             auth=own_auth,
             json=payload, timeout=30, allow_redirects=False,
         )
+        if response.status_code == 401:
+            raise GmailError('Google authorization needs renewal. Reconnect Gmail.')
         if response.status_code != 200:
             raise GmailError(http_error(response.status_code))
         try:

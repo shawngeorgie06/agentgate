@@ -195,7 +195,8 @@ async def test_a_week_that_is_cut_never_ends_with_an_empty_day():
 
 @pytest.mark.parametrize('details, note', [
     ({'my_response': 'declined'}, ' (you declined)'), ({'my_response': 'declined', 'status': 'tentative'}, ' (you declined)'),
-    ({'my_response': 'tentative'}, ' (maybe)'), ({'my_response': 'accepted', 'status': 'tentative'}, ' (maybe)'),
+    ({'my_response': 'tentative'}, ' (maybe)'), ({'my_response': 'accepted', 'status': 'tentative'}, ' (tentative event)'),
+    ({'status': 'tentative'}, ' (tentative event)'), ({'my_response': 'tentative', 'status': 'tentative'}, ' (maybe)'),
     ({'my_response': 'needsAction'}, ' (not answered)'), ({'my_response': 'accepted', 'status': 'confirmed'}, ''),
     ({'event_type': 'focusTime'}, ' (focus time)'), ({'event_type': 'default'}, ''), ({'event_type': 'fromGmail'}, ' (from Gmail)'),
     ({'my_response': 'needsAction', 'status': 'tentative'}, ' (not answered)'),
@@ -215,8 +216,12 @@ async def test_a_question_about_meetings_leaves_out_other_entries_and_says_so():
         'No meetings on your main Google calendar for Wed, Dec 30.\n'
         'Not counted: 2 other calendar entries, such as focus time, birthdays or bookings from Gmail.')
     assert (await ask(CalendarStub([home, review]), question))[0].splitlines() == [
-        'Your main Google calendar for Wed, Dec 30:', '- 11:00 AM to 12:00 PM: Review',
+        '1 meeting on your main Google calendar for Wed, Dec 30:', '- 11:00 AM to 12:00 PM: Review',
         'Not counted: 1 other calendar entry, such as focus time, birthdays or bookings from Gmail.']
+    many = [{**review, 'my_response': 'declined'}, *[review] * 24]
+    lines = (await ask(CalendarStub(many), 'how many meetings do I have today?'))[0].splitlines()
+    assert lines[0] == '25 meetings, 1 of them declined, on your main Google calendar for Wed, Dec 30:'
+    assert lines[-1] == '…and 5 more, not shown.'
     assert 'Home' in (await ask(CalendarStub([home]), "what's on my calendar today"))[0]
 
 

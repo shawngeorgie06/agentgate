@@ -573,6 +573,29 @@ async def test_a_stalled_refresh_clears_old_access_while_an_unknown_agent_waits(
         waiting.cancel()
 
 
+async def test_old_access_goes_in_time_when_the_status_check_stalls_too(tmp_path):
+    async with opened_app(tmp_path) as app:
+        gate = app.page.locator('.map-gate')
+        await expect(gate).to_have_count(2)
+        await app.page.route('**/api/access', lambda route: None)  # never answered
+        await app.page.click('[data-view=activity]')
+        await app.page.wait_for_timeout(5000)
+        await app.page.route('**/api/status*', lambda route: None)
+        await app.page.click('[data-view=approvals]')
+        await expect(gate).to_have_count(1, timeout=6500)  # before either of these two gives up by itself
+
+
+async def test_the_focus_stays_on_the_map_when_an_agent_stops_being_a_button(tmp_path):
+    async with opened_app(tmp_path) as app:
+        waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'some-key', 60))
+        await expect(app.page.locator('.map-request')).to_have_count(1)
+        await app.page.locator('button.map-agent').focus()
+        await app.page.route('**/api/access', lambda route: route.abort())
+        await expect(app.page.locator('button.map-agent')).to_have_count(0, timeout=12000)
+        await expect(app.page.locator('#map')).to_be_focused()
+        waiting.cancel()
+
+
 async def test_access_that_goes_away_does_not_wait_for_a_movement(tmp_path):
     async with opened_app(tmp_path) as app:
         assert await app.page.evaluate("""async () => {

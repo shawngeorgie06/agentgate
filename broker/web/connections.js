@@ -1,5 +1,7 @@
 'use strict';
 
+import {logo} from './map.js';
+
 function element(tag, text, className) {
   const item = document.createElement(tag);
   if (text !== undefined) item.textContent = text;
@@ -16,14 +18,15 @@ function button(text, className, handler) {
 
 const mounted = new WeakMap();
 const LABELS = {gmail: 'Gmail', github: 'GitHub', calendar: 'Google Calendar'};
+const STATUS = {connected: 'Connected', disconnected: 'Not connected', needs_reconnect: 'Needs you to sign in', unavailable: 'Could not be checked'};
 const GOOGLE = new Set(['gmail', 'calendar']);
 
 export async function renderConnections(container, api) {
   mounted.get(container)?.();
   let stopPolling = false;
   container.replaceChildren();
-  const heading = element('h2', 'Connected services');
-  const hint = element('p', 'Connections stay inside AgentGate. Agent requests are canceled when a connection changes.');
+  const heading = element('div', undefined, 'section-heading');
+  const hint = element('p', 'Every agent uses these accounts through AgentGate and never sees the sign-in. Changing one cancels agent requests that are waiting.', 'hint');
   const message = element('p', '', 'connection-message');
   message.setAttribute('role', 'status');
   const list = element('div');
@@ -38,120 +41,83 @@ export async function renderConnections(container, api) {
     message.classList.toggle('error', failed);
   }
 
-  function renderService(service) {
-    const card = element('article', undefined, 'card connection-card');
-    const account = service.account?.email || service.account?.login || '';
-    const header = element('div', undefined, 'card-head');
-    const name = LABELS[service.service] || service.service;
-    header.append(element('h3', name));
-    header.append(element('span', service.reconnecting ? 'Reconnecting' : service.status.replaceAll('_', ' '), 'pill'));
-    card.append(header);
-    card.append(element('p', account ? `Connected as ${account}` : (service.error || 'No account connected.')));
-    const access = element('section', undefined, 'connection-agents');
-    access.append(element('h4', 'Active agents and access'));
-    const agents = service.agents || [];
-    if (!agents.length) {
-      access.append(element('p', 'No active enrolled agents.'));
-    } else {
-      for (const agent of agents) {
-        const row = element('div', undefined, 'connection-agent');
-        row.append(element('strong', agent.name));
-        const rules = Object.entries(agent.permissions || {}).map(([resource, permission]) => `${resource}: ${permission}`).join(' · ');
-        row.append(element('p', rules || 'No configured access.'));
-        for (const grant of agent.temporary_grants || []) {
-          row.append(element('p', `Temporary ${grant.permission} on ${grant.resource} until ${grant.expires_at}.`, 'hint'));
-        }
-        access.append(row);
-      }
+  // The account is shared, so replacing one that works needs a tick first. There is nothing to replace without one.
+  function connectForm(connected, fields, submitText, submit) {
+    const form = element('form', undefined, 'connection-form'), send = element('button', submitText, 'primary'); send.type = 'submit';
+    let agreed = null;
+    form.append(...fields);
+    if (connected) {
+      const label = element('label'); agreed = element('input'); agreed.type = 'checkbox'; send.disabled = true;
+      agreed.addEventListener('change', () => { send.disabled = !agreed.checked; });
+      label.append(agreed, 'Use the account I choose now for every agent'); form.append(label);
     }
-    card.append(access);
+    form.append(send);
+    form.addEventListener('submit', async event => {
+      event.preventDefault(); send.disabled = true;
+      try { await submit(Boolean(agreed?.checked)); }
+      catch (error) { setMessage(error.message, true); }
+      finally { send.disabled = Boolean(agreed && !agreed.checked); }
+    });
+    if (!connected) return form;
+    const more = element('details'); more.append(element('summary', 'Sign in again or change the account'), form); return more;
+  }
 
-    if (GOOGLE.has(service.service)) {
-      const form = element('form', undefined, 'connection-form');
-      const warning = element('p', `Reconnecting may switch the ${name} account used by every agent on this broker.` +
-        (service.service === 'calendar' ? ' Calendar uses its own Google sign-in, separate from Gmail.' : ''));
-      warning.className = 'hint';
-      const acknowledgeLabel = element('label');
-      const acknowledge = element('input');
-      acknowledge.type = 'checkbox';
-      acknowledgeLabel.append(acknowledge, document.createTextNode(' I understand this may change the account used by all agents.'));
-      const connect = element('button', `Connect ${name}`, 'primary');
-      connect.type = 'submit';
-      connect.disabled = true;
-      acknowledge.addEventListener('change', () => { connect.disabled = !acknowledge.checked; });
-      form.append(warning, acknowledgeLabel, connect);
-      form.addEventListener('submit', async event => {
-        event.preventDefault();
-        connect.disabled = true;
-        setMessage('Opening Google sign-in…');
-        try {
-          await post(`${service.service}-reconnect`);
-          setMessage('Google sign-in started. This page will show the result when it finishes.');
-          pollReconnect(service.service);
-        } catch (error) {
-          setMessage(error.message, true);
-          connect.disabled = !acknowledge.checked;
-        }
-      });
-      card.append(form);
-      if (service.status !== 'disconnected') {
-        card.append(button(`Disconnect ${name}`, 'danger', async event => disconnect(service.service, event)));
-      }
-    } else {
-      const form = element('form', undefined, 'connection-form');
-      const warning = element('p', 'Connecting a new token can replace the GitHub account used by every agent on this broker. Use a fine-grained token with repository Contents: read, Pull requests: read, Actions: read and Issues: read/write access.');
-      warning.className = 'hint';
-      const docs = element('a', 'GitHub fine-grained token instructions');
-      docs.href = 'https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token';
-      docs.target = '_blank';
-      docs.rel = 'noopener noreferrer';
-      const acknowledgeLabel = element('label');
-      const acknowledge = element('input');
-      acknowledge.type = 'checkbox';
-      acknowledgeLabel.append(acknowledge, document.createTextNode(' I understand this may change the account used by all agents.'));
-      const label = element('label', 'Fine-grained personal access token');
-      const input = element('input');
-      input.type = 'password';
-      input.name = 'token';
-      input.autocomplete = 'new-password';
-      input.required = true;
-      input.maxLength = 4096;
-      label.append(input);
-      const save = element('button', 'Connect GitHub', 'primary');
-      save.type = 'submit';
-      save.disabled = true;
-      acknowledge.addEventListener('change', () => { save.disabled = !acknowledge.checked; });
-      form.append(warning, docs, acknowledgeLabel, label, save);
-      form.addEventListener('submit', async event => {
-        event.preventDefault();
-        save.disabled = true;
-        const token = input.value;
-        input.value = '';
-        setMessage('Checking the GitHub token…');
-        try {
-          await post('github-connect', {token});
-          setMessage('GitHub connected.');
-          await refresh();
-        } catch (error) {
-          setMessage(error.message, true);
-        } finally {
-          save.disabled = !acknowledge.checked;
-        }
-      });
-      card.append(form);
-      if (service.status !== 'disconnected') {
-        card.append(button('Disconnect GitHub', 'danger', async event => disconnect('github', event)));
-      }
+  function googleForm(service, name, connected) {
+    const hint = service === 'calendar' ? [element('p', 'Calendar has its own Google sign-in, separate from Gmail.', 'hint')] : [];
+    return connectForm(connected, hint, `Connect ${name}`, async replace => {
+      setMessage('Opening Google sign-in…');
+      await post(`${service}-reconnect`, {replace});
+      setMessage('Finish signing in with Google. This page shows the result.');
+      pollReconnect(service);
+    });
+  }
+
+  function githubForm(connected) {
+    const hint = element('p', 'Make a fine-grained token with these repository permissions: Contents, Pull requests and Actions: read. Issues: read and write.', 'hint');
+    const docs = element('a', 'How to make one'); docs.target = '_blank'; docs.rel = 'noopener noreferrer';
+    docs.href = 'https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token';
+    const label = element('label', 'GitHub token'), input = element('input');
+    input.type = 'password'; input.name = 'token'; input.autocomplete = 'new-password'; input.required = true; input.maxLength = 4096; label.append(input);
+    return connectForm(connected, [hint, docs, label], 'Connect GitHub', async replace => {
+      const token = input.value; input.value = '';
+      setMessage('Checking the GitHub token…');
+      await post('github-connect', {token, replace});
+      setMessage('GitHub connected.'); await refresh();
+    });
+  }
+
+  function renderService(service) {
+    const id = service.service, name = LABELS[id] || id, connected = service.status !== 'disconnected';
+    const account = service.account?.email || service.account?.login || '';
+    const card = element('article', undefined, 'card connection-card'), header = element('div', undefined, 'card-head'), title = element('h3');
+    if (LABELS[id]) title.append(logo(id)); title.append(name);
+    header.append(title, element('span', service.reconnecting ? 'Signing in' : STATUS[service.status] || service.status.replaceAll('_', ' '),
+      'pill' + (service.status === 'connected' ? ' status-active' : service.status === 'needs_reconnect' ? ' status-expired' : '')));
+    card.append(header);
+    if (service.error) card.append(element('p', `${service.error}${account ? ` The saved account is ${account}.` : ''}`));
+    else if (account) card.append(element('p', `Connected as ${account}`));
+    if (connected) {
+      const mayUse = agent => {
+        // A temporary grant goes before the saved permission.
+        const now = {...agent.permissions, ...Object.fromEntries((agent.temporary_grants || []).map(grant => [grant.resource, grant.permission]))};
+        // Sending opens the draft first, so it is refused without access to drafts.
+        return Object.entries(now).some(([resource, permission]) => permission !== 'deny' && !(resource === 'gmail:send' && now['gmail:draft'] === 'deny'));
+      };
+      const users = (service.agents || []).filter(mayUse).map(agent => agent.name);
+      card.append(element('p', !users.length ? 'No agent may use it.'
+        : `${service.status === 'connected' ? 'Agents that may use it or ask to' : 'Once it works again, these agents may use it or ask to'}: ${users.join(', ')}.`, 'hint'));
     }
+    card.append(GOOGLE.has(id) ? googleForm(id, name, connected) : githubForm(connected));
+    if (connected) card.append(button(`Disconnect ${name}`, 'quiet danger', event => disconnect(id, event)));
     return card;
   }
 
   async function disconnect(service, event) {
     const label = LABELS[service] || service;
-    if (!window.confirm(`Remove the ${label} credentials from this broker? This is local only; it does not revoke the authorization at ${label}.`)) return;
+    if (!window.confirm(`Disconnect ${label}? AgentGate deletes its saved sign-in, and no agent can use ${label} until you connect it again. ${service === 'github' ? 'The token itself keeps working until you delete it in your GitHub settings.' : 'To also end the permission at Google, remove AgentGate in your Google account settings.'}`)) return;
     const control = event.currentTarget;
     control.disabled = true;
-    setMessage(`Disconnecting ${label} locally…`);
+    setMessage(`Disconnecting ${label}…`);
     try {
       await post('connection-disconnect', {service});
       setMessage(`${label} disconnected.`);
@@ -184,7 +150,7 @@ export async function renderConnections(container, api) {
     return result;
   }
 
-  container.append(button('Refresh connections', 'secondary', () => refresh().catch(e => setMessage(e.message, true))));
+  heading.append(element('h2', 'Connections'), button('Refresh', '', () => refresh().catch(e => setMessage(e.message, true))));
   await refresh();
   const destroy = () => { stopPolling = true; };
   mounted.set(container, destroy);

@@ -21,14 +21,15 @@ from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Mount, Route
 
 from broker import agent_credentials, state
+from broker.access import overview
 from broker.agent_registry import AgentRegistryError
 from broker.connections import CalendarConnection, GmailConnection
 from broker.credential_store import CredentialDecryptionError
 from broker.gmail_tools import GmailTools
 from broker.integrations.api_proxy import ApiError
 from broker.integrations.gmail import INTERNAL_PREFIX, GmailError, TOKEN_NAME
-from broker.integrations.calendar import Calendar, CalendarError
-from broker.integrations.github import GitHub, GitHubError
+from broker.integrations.calendar import Calendar, CalendarError, TOKEN_NAME as CALENDAR_TOKEN
+from broker.integrations.github import GitHub, GitHubError, TOKEN_NAME as GITHUB_TOKEN
 from broker.imessage_style import MIN_MESSAGES
 from broker.notifier import NotifierError
 from broker.grants_dashboard import create_grant, get_grants, revoke_grant
@@ -38,6 +39,9 @@ from broker.policy_engine import PolicyError
 from broker.services import SERVICES
 
 ASSETS = Path(__file__).with_name('web')
+ASSET_TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
+               '.webp': 'image/webp', '.woff2': 'font/woff2', '.txt': 'text/plain'}
+SERVICE_TOKENS = {'gmail': TOKEN_NAME, 'github': GITHUB_TOKEN, 'calendar': CALENDAR_TOKEN}
 # POST action -> broker.imessage_service method. 'imessage-pair' takes an agent_id instead.
 IMESSAGE_MUTATIONS = {
     'imessage-pair': 'start_pairing',
@@ -94,6 +98,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
     github = github or GitHub(broker.store)
     # Calendar has its own Google sign-in and token; the OAuth client file is shared with Gmail.
     calendar_connection = CalendarConnection(broker, calendar or Calendar(broker.store), client_file)
+    providers = {'gmail': tools.gmail, 'github': github, 'calendar': calendar_connection.provider}
     google_connections = {'gmail': (gmail_connection, gmail_mutation_lock),
                           'calendar': (calendar_connection, calendar_mutation_lock)}
 
@@ -105,12 +110,12 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
         audit_applied(f'connection:{service}', change, decision)
 
     async def asset(request):
-        names = {'app': 'index.html', 'app.js': 'app.js', 'app.css': 'app.css',
-                 'connections.js': 'connections.js', 'message.js': 'message.js', 'timer.js': 'timer.js', 'apikeys.js': 'apikeys.js', 'grants.js': 'grants.js', 'imessage.js': 'imessage.js'}
-        name = names.get(request.path_params.get('asset', 'app'))
-        if not name:
+        name = request.path_params.get('asset', 'index.html')
+        # Named here, because Python does not know every one of these types on every system.
+        kind = ASSET_TYPES.get(Path(name).suffix)
+        if not re.fullmatch(r'[a-z-]+\.[a-z0-9]+', name) or kind is None or not (ASSETS / name).is_file():
             return JSONResponse({'ok': False}, status_code=404)
-        return FileResponse(ASSETS / name, headers={
+        return FileResponse(ASSETS / name, media_type=kind, headers={
             'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
             'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
             'X-Content-Type-Options': 'nosniff',
@@ -147,6 +152,15 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
         del open_requests[code]
         return JSONResponse({'ok': True, 'key': operator_token}, headers=headers)
 
+    def replaces_unasked(service, payload):
+        # The page may be older than the connection, so the owner's tick is checked here too.
+        return (payload.get('replace') is not True and not getattr(providers[service], '_suspended', False)
+                and SERVICE_TOKENS[service] in broker.store.list_names())
+
+    def already_connected(headers):
+        return JSONResponse({'ok': False, 'reason': 'An account is already connected, so nothing changed. Press Refresh to see it, '
+                             'then tick the box if you want to replace it.'}, status_code=409, headers=headers)
+
     async def api(request):
         headers = {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
         if (request.method, request.path_params['action']) in (('GET', 'identity'), ('POST', 'open')):
@@ -174,6 +188,18 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                         'pending': {'id': pending.request_id, 'agent': pending.agent,
                                     'credential': pending.credential, 'expires_at': pending.expires_at,
                                     'preview': details} if pending else None}
+            elif request.method == 'GET' and action == 'access':
+                # A saved sign-in counts until the service refuses it. This asks no service itself.
+                stored = broker.store.list_names()
+                if tools.gmail._factory is not None:
+                    stored = [*stored, TOKEN_NAME]  # sample mail
+                # Not in a thread: the first read of the mode creates its file, and status reads it too.
+                data = {'agents': overview(broker),
+                        'used': list(broker.passed)[::-1],  # newest first; the map shows it as movement
+                        'services': [{'id': service.id, 'label': service.label,
+                                      'connected': SERVICE_TOKENS[service.id] in stored
+                                      and not getattr(providers[service.id], 'refused', False)
+                                      and not providers[service.id]._suspended} for service in SERVICES.values()]}
             elif request.method == 'GET' and action == 'agents':
                 registry = getattr(broker, 'agent_registry', None)
                 data = {'agents': registry.list_agents() if registry is not None else [],
@@ -181,7 +207,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
             elif request.method == 'GET' and action == 'connections':
                 gmail_info, github_info, calendar_info = await asyncio.gather(
                     asyncio.to_thread(gmail_connection.info),
-                    asyncio.to_thread(github.info),
+                    asyncio.to_thread(github.check),
                     asyncio.to_thread(calendar_connection.info),
                 )
                 registry = getattr(broker, 'agent_registry', None)
@@ -286,6 +312,8 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                 elif action in ('gmail-reconnect', 'calendar-reconnect'):
                     connection, lock = google_connections[action.removesuffix('-reconnect')]
                     async with lock:
+                        if replaces_unasked(action.removesuffix('-reconnect'), payload):
+                            return already_connected(headers)
                         broker.invalidate_agent_requests()
                         try:
                             data = connection.begin_reconnect()
@@ -296,6 +324,8 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                     if not isinstance(token, str):
                         raise ValueError()
                     async with github_mutation_lock:
+                        if replaces_unasked('github', payload):
+                            return already_connected(headers)
                         old_suspended = github._suspended
                         github._suspended = True
                         broker.invalidate_agent_requests()

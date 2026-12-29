@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import datetime
 import os
 import json
@@ -18,12 +19,14 @@ from broker.integrations.api_proxy import ApiLinks, KeyWithheld
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.gmail_tools import register_gmail_tools
 from broker.policy_engine import PolicyEngine, PolicyError, load_policies, place_policy, replace_policies
+from broker.services import POLICY_PREFIX, reserved_for_actions
 from fastmcp.server.dependencies import get_access_token
 
 
 MAX_CREDENTIAL_NAME = 256
 USE_API_REQUEST = "This key's value is not released. Use api.request to call its API."
 KEYS_WITHHELD = "AgentGate is set never to release API keys. The operator can link this key to its API so that api.request can use it."
+RESERVED_NAME = "This name belongs to an AgentGate action, not a stored key. Use that action's own tool. If a key was stored under this name, the operator can store it under another one."
 TOO_MANY_PENDING = "This agent has too many requests waiting for approval. Wait for the operator to answer them."
 
 
@@ -47,6 +50,7 @@ class Broker:
         self.bootstrap_credential = None  # (agent, path) enrolled from --token-file
         self.temporary_grants = None
         self.policy_revision = 0
+        self.passed = collections.deque(maxlen=20)  # latest uses that needed no approval, for the app's map
         self.total_requests = 0
         self.escalated_requests = 0
         self.start_time = datetime.datetime.now()
@@ -96,6 +100,14 @@ class Broker:
             )
             return {"granted": False, "token": None, "token_expiry": None,
                     "value": None, "reason": "Integration credentials are broker-only."}
+
+        if reserved_for_actions(credential):
+            self.audit.log(
+                agent=agent, credential_requested=credential, policy_matched="reserved-name",
+                decision="denied", mode=mode, token_expiry=None,
+            )
+            return {"granted": False, "token": None, "token_expiry": None,
+                    "value": None, "reason": RESERVED_NAME}
 
         if self._withheld(credential):
             return self._deny_withheld(agent, credential, mode)
@@ -233,7 +245,7 @@ class Broker:
             safe_name = "invalid"
         else:
             safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", name.strip())[:64] or "invalid"
-        return f"policy.add:{safe_name}"
+        return f"{POLICY_PREFIX}{safe_name}"
 
     def _audit_policy_add(self, agent: str, resource: str, decision: str) -> None:
         self.audit.log(

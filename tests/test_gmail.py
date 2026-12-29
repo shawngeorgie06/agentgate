@@ -269,6 +269,19 @@ async def test_send_http_error_is_sanitized_and_not_retried(tmp_path):
     assert len([call for call in service.calls if call[1] == 'send']) == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['auto', 'manual'])
+@pytest.mark.parametrize('name', ['gmail:send', 'gmail:read', 'github:write', 'calendar:write', 'policy.add:x'])
+async def test_a_key_named_like_an_action_is_never_released(tmp_path, mode, name):
+    # Approving it would read as approving the action, but would hand over the key.
+    broker = build_broker(_cfg(tmp_path), 'pw')
+    broker.store.store(name, 'secret-key')
+    broker.set_mode(mode)
+    result = await asyncio.wait_for(broker.request_credential('local-agent', name), 2)
+    assert not result['granted'] and result['value'] is None
+    assert not broker.approvals.waiting()
+
+
 def test_unconnected_gmail_returns_actionable_error(tmp_path):
     broker = build_broker(_cfg(tmp_path), 'pw')
     with pytest.raises(GmailError, match='not connected'):
@@ -433,9 +446,10 @@ def test_send_renews_token_before_dispatch_without_retry(tmp_path, monkeypatch):
         return SimpleNamespace(status_code=401)
     gmail._refresh = refresh
     monkeypatch.setattr(module.requests, 'post', post)
-    with pytest.raises(GmailError, match='HTTP 401'):
+    with pytest.raises(GmailError, match='authorization needs renewal'):
         gmail.call('send', snapshot={'raw': raw_message()})
     assert events == ['refresh', 'send']
+    assert gmail.refused  # so the map stops showing Gmail as connected
 
 
 def test_describe_message_exposes_reply_to():

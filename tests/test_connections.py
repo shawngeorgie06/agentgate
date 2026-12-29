@@ -318,3 +318,23 @@ def test_profile_metadata_write_finishes_before_disconnect_removes_it(tmp_path, 
     assert removed.is_set()
     assert ACCOUNT_NAME not in broker.store.list_names()
     assert TOKEN_NAME not in broker.store.list_names()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('saved', [True, False])
+async def test_only_an_installed_sign_in_clears_a_refusal(tmp_path, monkeypatch, saved):
+    broker, _, connection = connected(tmp_path)
+    connection.provider.refused = True
+
+    def connect(client_file, store):
+        store.store(TOKEN_NAME, '{"refresh_token":"new"}')
+        return 'owner@example.test'
+    monkeypatch.setattr(connection, '_connect', connect)
+    if not saved:
+        def full_disk(*_, **__):
+            raise OSError('no space')
+        monkeypatch.setattr(broker.store, 'update', full_disk)
+    connection.begin_reconnect()
+    await connection._task
+    assert connection.reconnect_status()['state'] == ('completed' if saved else 'failed')
+    assert connection.provider.refused is not saved

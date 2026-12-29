@@ -104,7 +104,8 @@ export async function renderConnections(container, api) {
         return Object.entries(now).some(([resource, permission]) => permission !== 'deny' && !(resource === 'gmail:send' && now['gmail:draft'] === 'deny'));
       };
       const users = (service.agents || []).filter(mayUse).map(agent => agent.name);
-      card.append(element('p', users.length ? `Agents that may use it or ask to: ${users.join(', ')}.` : 'No agent may use it.', 'hint'));
+      card.append(element('p', !users.length ? 'No agent may use it.'
+        : `${service.status === 'connected' ? 'Agents that may use it or ask to' : 'Once it works again, these agents may use it or ask to'}: ${users.join(', ')}.`, 'hint'));
     }
     card.append(GOOGLE.has(id) ? googleForm(id, name, connected) : githubForm(connected));
     if (connected) card.append(button(`Disconnect ${name}`, 'quiet danger', event => disconnect(id, event)));

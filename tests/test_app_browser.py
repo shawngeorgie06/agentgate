@@ -716,13 +716,15 @@ async def test_a_waiting_key_does_not_hide_what_else_the_agent_asks_for(tmp_path
 async def test_a_service_that_could_not_be_checked_is_not_called_connected(tmp_path, status, error):
     async with opened_app(tmp_path) as app:
         await app.page.route('**/api/connections', lambda route: route.fulfill(json={'ok': True, 'data': {'services': [
-            {'service': 'github', 'status': status, 'account': {'login': 'octocat'}, 'agents': [], 'reconnecting': False,
+            {'service': 'github', 'status': status, 'account': {'login': 'octocat'},
+             'agents': [{'name': 'reader', 'permissions': {'github:read': 'allow'}, 'temporary_grants': []}], 'reconnecting': False,
              'error': error}]}}))
         await app.page.click('[data-view=agents]')
         await app.page.click('[data-view=connections]')
         card = app.page.locator('.connection-card')
         await expect(card).to_contain_text(error + ' The saved account is octocat.')
         await expect(card).not_to_contain_text('Connected as')
+        await expect(card).to_contain_text('Once it works again, these agents may use it or ask to: reader.')
 
 
 async def test_changing_a_connected_account_needs_a_tick_and_connecting_the_first_does_not(tmp_path):

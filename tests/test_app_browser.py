@@ -465,7 +465,8 @@ async def test_every_waiting_request_can_be_chosen_on_the_map(tmp_path):
         waiting = [asyncio.create_task(app.broker.approvals.submit(f'agent-{number}', f'key-{number}', 30)) for number in range(7)]
         await expect(app.page.locator('.map-request')).to_have_count(7)
         await expect(app.page.locator('.map-more')).to_have_text('1 more agent')  # the one that is not waiting
-        await app.page.locator('.map-request', has_text='key-6').click()
+        # Read aloud, each button also says who asks.
+        await app.page.get_by_role('button', name='agent-6: key-6').click()
         await expect(app.page.locator('#approval-card')).to_contain_text('key-6')
         for task in waiting:
             task.cancel()

@@ -144,7 +144,7 @@ export function createMap(target, {onRequest, onAgent, onMore}) {
       line.paths = [line.before, ...(line.open ? line.after : [])].map(points => { const path = svg('path', {class: `map-line agent-${line.color}${line.faded}`}); drawing.append(path); return [path, points]; });
       if (line.item) {
         const label = node('button', undefined, 'map-request'); label.dataset.id = line.item.id; label.dataset.key = 'request:' + line.item.id;
-        label.append(node('span', shown(WAITING[line.item.credential] || (isRule(line.item.credential) ? 'Change your rules' : line.item.credential))), node('time', timeLeft(line.item.expires_at)));
+        label.append(node('span', `${line.row.name}: `, 'unseen'), node('span', shown(WAITING[line.item.credential] || (isRule(line.item.credential) ? 'Change your rules' : line.item.credential))), node('time', timeLeft(line.item.expires_at)));
         label.setAttribute('aria-pressed', String(line.item.id === data.current));
         label.style.top = line.y + 'px'; label.style.right = wide - gate + 'px'; label.style.maxWidth = gate - (small ? 34 : 70) + 'px';
         if (line.faded) label.classList.add('faded');

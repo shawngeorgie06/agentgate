@@ -370,6 +370,8 @@ def test_a_refused_token_is_remembered_until_one_works():
     github, store, _ = provider([Response(status=401), Response(status=500), Response(data=account), Response(status=500), Response(status=401), Response(data=account)])
     store.store(ACCOUNT_NAME, json.dumps(account))
     assert github.check()["status"] == "needs_reconnect" and github.refused
+    info = github.info()  # the page says what is wrong, and with which account
+    assert info["account"]["login"] == "octocat" and "needs renewal" in info["error"]
     # A failure that says nothing about the token changes nothing.
     assert github.check()["status"] == "needs_reconnect" and github.refused
     assert github.check()["status"] == "connected" and not github.refused

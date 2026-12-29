@@ -184,7 +184,11 @@ def overview(broker) -> list[dict[str, Any]]:
         permission = leases.get((agent, resource)) or (
             "allow" if decision.auto_approve else "ask" if decision.escalate else "deny")
         return "ask" if permission == "allow" and (not auto or resource in WRITE_RESOURCES) else permission
-    return [{"id": agent["id"], "name": agent["name"],
-             "access": {resource: access(agent["id"], resource)
-                        for service in SERVICES.values() for resource in service.resources}}
+
+    def all_access(agent: str) -> dict[str, str]:
+        found = {resource: access(agent, resource) for service in SERVICES.values() for resource in service.resources}
+        if found["gmail:draft"] == "deny":
+            found["gmail:send"] = "deny"  # sending starts by opening the draft
+        return found
+    return [{"id": agent["id"], "name": agent["name"], "access": all_access(agent["id"])}
             for agent in (registry.list_agents() if registry is not None else []) if agent["status"] == "active"]

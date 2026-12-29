@@ -301,6 +301,14 @@ async def test_access_shows_what_each_agent_may_do_now_without_contacting_a_serv
         github._suspended, github.refused = False, True
         services = (await client.get('/api/access')).json()['data']['services']
         assert [service['connected'] for service in services] == [True, False, False]
+        # Sending opens the draft first, so without that it would be refused, not asked about.
+        lease = broker.temporary_grants.create(reader, 'gmail:send', 'ask', 5)
+        rules = broker.engine
+        broker.engine = PolicyEngine([{'name': 'none', 'agent': reader, 'credential': '*', 'auto_approve': False, 'escalate': False}])
+        assert (await client.get('/api/access')).json()['data']['agents'][0]['access']['gmail:send'] == 'deny'
+        assert not (await asyncio.wait_for(tools.send_draft(reader, 'draft-1'), 5))['ok'] and not broker.approvals.waiting()
+        broker.engine = rules
+        assert broker.temporary_grants.revoke(lease['id'])
         broker.set_mode('manual')
         access = (await client.get('/api/access')).json()['data']['agents'][0]['access']
         assert set(access.values()) == {'ask', 'deny'}

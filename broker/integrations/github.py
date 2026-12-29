@@ -175,13 +175,13 @@ class GitHub(SignInState):
             except CredentialDecryptionError:
                 return {"service": "github", "status": "unavailable", "account": None,
                         "error": "GitHub account status could not be checked."}
-            if not token or self.refused:
-                return {"service": "github", "status": "needs_reconnect", "account": None}
             try:
-                account = json.loads(self.store.retrieve(ACCOUNT_NAME))
-                account = _account(account)
+                account = _account(json.loads(self.store.retrieve(ACCOUNT_NAME)))
             except (KeyError, ValueError, TypeError, GitHubError):
-                return {"service": "github", "status": "needs_reconnect", "account": None}
+                account = None
+            if not token or self.refused or account is None:
+                return {"service": "github", "status": "needs_reconnect", "account": account,
+                        "error": "GitHub authorization needs renewal. Reconnect GitHub."}
             return {"service": "github", "status": "connected", "account": account}
 
     def disconnect(self) -> None:

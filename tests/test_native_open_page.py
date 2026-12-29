@@ -57,6 +57,9 @@ async def test_the_link_opens_the_page_once_and_only_for_the_real_broker(tmp_pat
                                                lifespan='on', log_level='error', timeout_graceful_shutdown=1))
         serving = asyncio.create_task(server.serve(sockets=[listener]))
         try:
+            async with asyncio.timeout(20):
+                while not server.started:
+                    await asyncio.sleep(0.05)
             code, link = await run(program, config, port)
             assert code == 0 and KEY not in link
             address, fragment = link.split('#open=')

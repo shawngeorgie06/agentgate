@@ -52,7 +52,7 @@ function outline(points, width) {
 }
 
 export function createMap(target, {onRequest, onAgent, onMore}) {
-  let data = null, drawn = '', moving = 0, stale = false, lines = [];
+  let data = null, drawn = '', shownAccess = '', moving = 0, era = 0, stale = false, lines = [];
   const area = {};  // of the last drawing
   const drawing = svg('svg', {'aria-hidden': 'true'});
 
@@ -71,8 +71,9 @@ export function createMap(target, {onRequest, onAgent, onMore}) {
     }
     const ends = services.map(service => ({...service}));
     const end = item => {
-      const id = item.credential.split(':')[0];
-      const [other, label] = NAMES[id] ? [id, NAMES[id]] : isRule(item.credential) ? ['rules', 'Your rules'] : ['keys', 'API keys'];
+      // Only the exact names of actions lead to a service. A key may be named "gmail" or "gmail:custom".
+      const id = WAITING[item.credential] && item.credential.split(':')[0];
+      const [other, label] = id ? [id, NAMES[id]] : isRule(item.credential) ? ['rules', 'Your rules'] : ['keys', 'API keys'];
       if (!ends.some(service => service.id === other)) ends.push({id: other, label, connected: true});
       return other;
     };
@@ -173,8 +174,9 @@ export function createMap(target, {onRequest, onAgent, onMore}) {
     part(area.height - 6);
   }
   function run(length, step, done) {
-    moving++; const started = performance.now();
+    moving++; const started = performance.now(), mine = era;
     const next = now => {
+      if (mine !== era) return;
       const t = Math.max(0, Math.min(1, (now - started) / length)); step(t);
       if (t < 1) { requestAnimationFrame(next); return; }
       moving--; done?.(); if (!moving && stale) draw();
@@ -198,10 +200,10 @@ export function createMap(target, {onRequest, onAgent, onMore}) {
       for (const [path, points] of paths) path.setAttribute('d', outline(points, x => width(x) * (1 - ease(front - 40, front, x)) * ease(end - 60, end, x)));
     });
   }
-  // An agent just used access it already has.
+  // An agent just used access it already has. Anything the operator had to approve does not pass through an open gap.
   function used(agent, resource) {
     const line = lines.find(item => item.open && item.row.id === agent), at = line?.to.indexOf(resource.split(':')[0]);
-    if (!line || at < 0 || moving || still.matches || document.hidden) return;
+    if (!line || at < 0 || line.row.access[resource] !== 'allow' || moving || still.matches || document.hidden) return;
     const paths = [line.paths[0], line.paths[at + 1]];
     run(1800, t => { const middle = -60 + t * (area.edge + 120); for (const [path, points] of paths) path.setAttribute('d', outline(points, x => THIN + 12 * Math.exp(-(((x - middle) / 34) ** 2)))); });
   }
@@ -213,6 +215,9 @@ export function createMap(target, {onRequest, onAgent, onMore}) {
       data = {...data, ...next};
       if (!data.agents || !data.waiting) return;
       const key = JSON.stringify([data.agents, data.services, data.known, data.mode, data.waiting, data.current, data.selected, data.height, data.onlyWaiting]);
+      // Access that changed or went away must not stay until a movement ends.
+      const accessKey = JSON.stringify([data.agents, data.services, data.known, data.mode]);
+      if (accessKey !== shownAccess) { shownAccess = accessKey; era++; moving = 0; }
       if (key !== drawn) { drawn = key; draw(); }
       target.querySelectorAll('.map-request').forEach(label => { const item = data.waiting.find(row => row.id === label.dataset.id), text = timeLeft(item?.expires_at); if (label.lastChild.textContent !== text) label.lastChild.textContent = text; });
     },

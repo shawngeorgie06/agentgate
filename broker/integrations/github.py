@@ -151,13 +151,16 @@ class GitHub(SignInState):
 
     def check(self) -> dict:
         """Ask GitHub whether the saved token still works, then return `info`."""
+        answered = True
         try:
             self.call("account")
         except (GitHubError, CredentialDecryptionError):
-            pass  # `call` remembers a refusal; anything else says nothing about the token
+            answered = False  # `call` remembers a refusal; anything else says nothing about the token
         with self._lock:
             info = self.info()
             self.refused = self.refused or info["status"] == "needs_reconnect"
+            if not answered and info["status"] == "connected":
+                return {**info, "status": "unavailable", "error": "GitHub account status could not be checked."}
             return info
 
     def info(self) -> dict:

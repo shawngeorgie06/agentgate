@@ -367,12 +367,13 @@ async def test_access_change_during_ledger_write_never_dispatches(tmp_path):
 
 def test_a_refused_token_is_remembered_until_one_works():
     account = {"login": "octocat", "id": 7}
-    github, store, _ = provider([Response(status=401), Response(status=500), Response(data=account), Response(status=401), Response(data=account)])
+    github, store, _ = provider([Response(status=401), Response(status=500), Response(data=account), Response(status=500), Response(status=401), Response(data=account)])
     store.store(ACCOUNT_NAME, json.dumps(account))
     assert github.check()["status"] == "needs_reconnect" and github.refused
     # A failure that says nothing about the token changes nothing.
     assert github.check()["status"] == "needs_reconnect" and github.refused
     assert github.check()["status"] == "connected" and not github.refused
+    assert github.check()["status"] == "unavailable" and not github.refused
     with pytest.raises(GitHubError):
         github.call("account")
     assert github.refused

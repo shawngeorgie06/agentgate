@@ -534,10 +534,16 @@ async def test_the_map_waits_for_the_first_status_check(tmp_path):
 
 async def test_an_agent_cannot_break_the_map_with_the_name_of_a_key(tmp_path):
     async with opened_app(tmp_path) as app:
-        names = ['constructor', '__proto__:x', 'toString']
+        names = ['constructor', '__proto__:x', 'toString', 'gmail:custom', 'github']
         waiting = [asyncio.create_task(app.broker.approvals.submit('local-agent', name, 30)) for name in names]
         labels = app.page.locator('.map-request')
-        await expect(labels).to_have_count(3)
+        await expect(labels).to_have_count(5)
+        await expect(app.page.locator('.map-service', has_text='API keys')).to_have_count(1)
+        # Every line ends beside "API keys", also for the keys named like a service.
+        assert await app.page.locator('.map-ahead').evaluate_all('''paths => {
+            const keys = [...document.querySelectorAll('.map-service')].find(item => item.textContent === 'API keys');
+            return paths.length === 5 && paths.every(path => Math.abs(path.getPointAtLength(path.getTotalLength()).y - parseFloat(keys.style.top)) < 30);
+        }''')
         for number, name in enumerate(names):
             await expect(labels.nth(number)).to_contain_text(name)
         await labels.nth(2).click()
@@ -555,3 +561,23 @@ async def test_a_stalled_refresh_clears_old_access_while_an_unknown_agent_waits(
         await expect(app.page.locator('.map-request')).to_have_count(1)
         await expect(app.page.locator('.map-agent', has_text='local-agent')).to_have_count(0, timeout=18000)
         waiting.cancel()
+
+
+async def test_access_that_goes_away_does_not_wait_for_a_movement(tmp_path):
+    async with opened_app(tmp_path) as app:
+        assert await app.page.evaluate("""async () => {
+            const {createMap} = await import('/app/map.js');
+            const target = document.createElement('div'); target.style.width = '900px'; document.body.append(target);
+            const map = createMap(target, {}), agents = [{id: 'worker', name: 'worker', access: {'gmail:read': 'allow'}}];
+            const gates = () => target.querySelectorAll('.map-gate').length, counts = [];
+            map.update({agents, services: [{id: 'gmail', label: 'Gmail', connected: true}], known: true, mode: 'auto', waiting: []});
+            const line = target.querySelector('.map-line'), rest = line.getAttribute('d');
+            map.used('worker', 'gmail:send');  // approved, so not through the gap for reading
+            await new Promise(done => setTimeout(done, 200));
+            if (line.getAttribute('d') !== rest) return 'moved for an approved send';
+            counts.push(gates()); map.used('worker', 'gmail:read');
+            await new Promise(done => setTimeout(done, 200));
+            map.update({agents: [], services: [], known: false}); counts.push(gates());
+            await new Promise(done => setTimeout(done, 300)); counts.push(gates());
+            return counts;
+        }""") == [2, 1, 1]

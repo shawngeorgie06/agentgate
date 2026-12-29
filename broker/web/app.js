@@ -110,7 +110,7 @@ async function loadDrafts(pageToken = null) {
     }); card.append(button); list.append(card);
   }
 }
-let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessGeneration = 0, accessLoading = 0, askedSince = 0, waitingNow = [], lastUse = null;
+let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessGeneration = 0, accessLoading = 0, accessTimer = 0, waitingNow = [], lastUse = null;
 let bring = null;  // the request the operator just chose, until it is on screen
 function hold(actions) {
   const buttons = [...actions.children]; if (buttons.some(b => b.disabled)) return;
@@ -163,15 +163,18 @@ function updateMap() {
 }
 narrow.addEventListener('change', updateMap);
 // Show no access rather than access that may be gone. Waiting requests stay on the map.
-function forgetAccess() { accessGeneration++; accessLoading = askedSince = 0; access = {agents: [], services: [], known: false}; updateMap(); }
+function forgetAccess() { accessGeneration++; accessLoading = 0; stopWaiting(); access = {agents: [], services: [], known: false}; updateMap(); }
+function stopWaiting() { clearTimeout(accessTimer); accessTimer = 0; }
 async function loadAccess() {
   // Without a good status check, nothing on the map may look current.
   if (!token || !reachable || document.hidden || !$('map').clientWidth) return;
-  const generation = accessLoading = ++accessGeneration; askedSince ||= Date.now();
+  const generation = accessLoading = ++accessGeneration;
+  // Counted from the first question without an answer: each page that opens asks again, with a timeout of its own.
+  accessTimer ||= setTimeout(forgetAccess, 10000);
   try {
     const {used, ...rest} = await api('access', {signal: AbortSignal.timeout(10000)});
     if (generation !== accessGeneration) return;
-    askedSince = 0; access = {...rest, known: true}; updateMap();
+    stopWaiting(); access = {...rest, known: true}; updateMap();
     const fresh = lastUse === null ? [] : used.filter(item => item.at > lastUse);
     lastUse = used[0]?.at || lastUse || '';
     fresh.some(item => map.used(item.agent, item.resource));  // the latest that the map can show
@@ -404,8 +407,6 @@ async function pollStatus() {
     $('mode-label').textContent = status.mode === 'auto' ? 'Agents follow your saved permissions' : 'Agents ask you every time'; $('mode-button').textContent = status.mode === 'auto' ? 'Ask me every time' : 'Use my permissions';
     waitingNow = status.waiting; notifications.update(status.waiting, status.mac_notifications, changes); renderApproval(status.pending, status.waiting); updateMap(); showChosen(); showQueue();
     const due = ++polls % 4 === 0 || !access.known || waitingNow.some(item => item.agent !== 'operator' && !access.agents.some(agent => agent.id === item.agent));
-    // Each page that opens asks again, which starts a new timeout, so the wait for any answer is limited here.
-    if (askedSince && Date.now() - askedSince > 10000) forgetAccess();
     if (due && !accessLoading) loadAccess();
   } catch (e) {
     $('layout').classList.add('offline'); $('connection-label').textContent = 'Not connected to AgentGate.';

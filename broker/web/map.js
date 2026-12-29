@@ -168,7 +168,7 @@ export function createMap(target, {onRequest, onAgent}) {
     if (hidden) { const more = node('button', `${hidden} more ${hidden === 1 ? 'agent' : 'agents'}`, 'map-more'); more.dataset.key = 'more'; more.addEventListener('click', () => { everyone = true; draw(); }); target.append(more); }
     if (!rows.length) target.append(node('p', data.known ? 'No agents yet. Add one under Agents.' : data.known === false ? 'What your agents may do could not be loaded.' : '', 'map-empty'));
     drawGate();
-    if (focused) (target.querySelector(`[data-key="${CSS.escape(focused)}"]`) || target).focus({preventScroll: true});
+    if (focused) (target.querySelector(`button[data-key="${CSS.escape(focused)}"]`) || target).focus({preventScroll: true});
   }
   const swollen = line => x => THIN + (area.full - THIN) * ease(area.gate - line.room - Math.min(SWELL, area.gate / 4), area.gate - line.room, x);
   function shape(line, width = line.item ? swollen(line) : () => THIN) { for (const [path, points] of line.paths) path.setAttribute('d', outline(points, width)); }

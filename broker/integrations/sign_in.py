@@ -3,18 +3,11 @@ from __future__ import annotations
 
 import functools
 
-# How each integration words a sign-in that is missing or no longer accepted.
-_REFUSALS = ('authorization needs renewal', 'is not connected')
-
 
 class SignInState:
-    """For an integration with ``_lock`` and ``_connection_generation``, which advances when the sign-in changes."""
+    """For an integration with a ``_lock``. Installing a new sign-in sets ``refused`` back to False."""
 
-    _refused_generation: int | None = None
-
-    @property
-    def refused(self) -> bool:
-        return self._refused_generation == self._connection_generation
+    refused = False
 
 
 def remembers_refusal(call):
@@ -24,9 +17,10 @@ def remembers_refusal(call):
             try:
                 result = call(self, *args, **kwargs)
             except Exception as exc:
-                if any(text in str(exc) for text in _REFUSALS):
-                    self._refused_generation = self._connection_generation
+                # Every integration words a refused sign-in this way. Other failures say nothing about it.
+                if 'authorization needs renewal' in str(exc):
+                    self.refused = True
                 raise
-            self._refused_generation = None
+            self.refused = False
             return result
     return wrapper

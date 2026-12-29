@@ -8,9 +8,11 @@ import importlib
 import json
 import threading
 
+import httplib2
 import pytest
 from fastmcp import Client, FastMCP
 from google.auth.exceptions import RefreshError
+from googleapiclient.errors import HttpError
 
 from broker.github_tools import GitHubTools, register_github_tools
 from broker.integrations.github import (
@@ -379,15 +381,14 @@ def test_a_refused_token_is_remembered_until_one_works():
 
 
 @pytest.mark.parametrize("module, name", [("gmail", "Gmail"), ("calendar", "Calendar")])
-def test_google_refusals_are_remembered_until_the_sign_in_changes(module, name):
+@pytest.mark.parametrize("error", [RefreshError("no"), HttpError(httplib2.Response({"status": 401}), b"")])
+def test_google_refusals_are_remembered(module, name, error):
     integration = importlib.import_module(f"broker.integrations.{module}")
 
     def refused():
-        raise RefreshError("no")
+        raise error
     service = getattr(integration, name)(MemoryStore(), service_factory=refused)
     assert not service.refused
     with pytest.raises(Exception, match="needs renewal"):
         service.call("account")
     assert service.refused
-    service._connection_generation += 1
-    assert not service.refused

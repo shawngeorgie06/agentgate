@@ -128,7 +128,8 @@ function updateMap() {
 }
 narrow.addEventListener('change', updateMap);
 async function loadAccess() {
-  if (!token || document.hidden || !$('map').clientWidth) return;
+  // Without a good status check, nothing on the map may look current.
+  if (!token || disconnected || document.hidden || !$('map').clientWidth) return;
   const generation = ++accessGeneration;
   try {
     const {used, ...rest} = await api('access');

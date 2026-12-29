@@ -277,6 +277,8 @@ class Gmail(SignInState):
                 self._service = None
                 raise GmailError('Google authorization needs renewal. Reconnect Gmail.') from None
             except HttpError as exc:
+                if exc.resp.status == 401:
+                    raise GmailError('Google authorization needs renewal. Reconnect Gmail.') from None
                 raise GmailError(http_error(exc.resp.status)) from None
             except (OSError, TimeoutError, TransportError, httplib2.HttpLib2Error, requests.RequestException):
                 raise GmailError('Gmail could not be reached. Check your connection.') from None

@@ -505,5 +505,12 @@ async def test_out_of_reach_the_map_shows_no_access(tmp_path):
         await app.page.route('**/api/*', lambda route: route.abort())
         await expect(gate).to_have_count(1)
         await expect(app.page.locator('#connection-label')).to_contain_text('Not connected')
+        # Opening another page does not bring it back while the status check still fails.
+        await app.page.unroute_all(behavior='wait')
+        await app.page.route('**/api/status*', lambda route: route.abort())
+        await expect(app.page.locator('#connection-label')).to_contain_text('Not connected')
+        await app.page.click('[data-view=activity]')
+        await app.page.wait_for_timeout(2500)
+        await expect(gate).to_have_count(1)
         await app.page.unroute_all(behavior='wait')
         await expect(gate).to_have_count(2)

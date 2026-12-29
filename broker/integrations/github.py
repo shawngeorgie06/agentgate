@@ -146,6 +146,7 @@ class GitHub(SignInState):
                                ACCOUNT_NAME: json.dumps(account, separators=(",", ":"))})
             self._connection_generation += 1
             self._suspended = False
+            self.refused = False
             return account
 
     def check(self) -> dict:
@@ -154,7 +155,10 @@ class GitHub(SignInState):
             self.call("account")
         except (GitHubError, CredentialDecryptionError):
             pass  # `call` remembers a refusal; anything else says nothing about the token
-        return self.info()
+        with self._lock:
+            info = self.info()
+            self.refused = self.refused or info["status"] == "needs_reconnect"
+            return info
 
     def info(self) -> dict:
         """Return cached safe account metadata and local connection health."""

@@ -20,6 +20,7 @@ from broker.dashboard import create_dashboard
 from broker.grants import TemporaryGrants
 from broker.http_auth import create_token_file, token_verifier
 from broker.mcp_server import build_mcp
+from broker.notifier import NotifierError
 from tests.test_gmail import make_tools, pending
 
 REQUIRED = bool(os.environ.get('AGENTGATE_REQUIRE_BROWSER'))
@@ -34,11 +35,12 @@ KEY = 'operator-secret-credential'
 
 
 @asynccontextmanager
-async def opened_app(tmp_path, *, key=KEY, width=1280):
+async def opened_app(tmp_path, *, key=KEY, width=1280, notifier=None, fragment=''):
     broker, gmail, _, tools = make_tools(tmp_path)
     broker.agent_registry = AgentRegistry(tmp_path / 'agents.sqlite3')
     broker.agent_registry.register('local-agent')
     broker.temporary_grants = TemporaryGrants(broker.agent_registry)
+    broker.notifier = notifier
     create_token_file(str(tmp_path / 'agent-token'))
     mcp = build_mcp(broker, auth=token_verifier(str(tmp_path / 'agent-token')), gmail_tools=tools,
                     trusted_agent='local-agent')
@@ -61,7 +63,7 @@ async def opened_app(tmp_path, *, key=KEY, width=1280):
                 page.set_default_timeout(8000)
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
-                await page.goto(url + (f'#key={key}' if key else ''))
+                await page.goto(url + (f'#key={key}{fragment}' if key else ''))
                 yield SimpleNamespace(page=page, broker=broker, gmail=gmail, tools=tools)
                 assert errors == []
                 await browser.close()
@@ -230,3 +232,39 @@ async def test_without_the_right_key_nothing_is_shown(tmp_path, key):
         assert 'private-name' not in await app.page.content()
         assert app.page.url.endswith('/app')  # the key never stays in the address
         waiting.cancel()
+
+
+async def test_mac_notifications_are_switched_in_approvals_and_problems_are_shown(tmp_path):
+    class Notifier:
+        value, refuse = {'enabled': False, 'problem': None}, True
+
+        def status(self):
+            return self.value
+
+        async def enable(self):
+            if self.refuse:
+                raise NotifierError('macOS is blocking notifications.')
+            self.value = {'enabled': True, 'problem': None}
+            return self.value
+
+        async def disable(self):
+            self.value = {'enabled': False, 'problem': None}
+            return self.value
+
+    notifier = Notifier()
+    # A click on a notification opens the page straight at Approvals.
+    async with opened_app(tmp_path, notifier=notifier, fragment='&view=approvals') as app:
+        button, notice = app.page.locator('#notify-button'), app.page.locator('#notice')
+        await expect(button).to_have_text('Turn on Mac notifications')
+        await button.click()
+        await expect(notice).to_have_text('macOS is blocking notifications.')
+        await expect(button).to_have_text('Turn on Mac notifications')
+        notifier.refuse = False
+        await button.click()
+        await expect(button).to_have_text('Turn off Mac notifications')
+        await expect(notice).to_contain_text('even when this page is closed')
+        notifier.value = {'enabled': True, 'problem': 'Allow them in System Settings.'}
+        await expect(app.page.locator('#notify-problem')).to_have_text('Allow them in System Settings.')
+        await button.click()
+        await expect(button).to_have_text('Turn on Mac notifications')
+        await expect(app.page.locator('#notify-problem')).to_be_hidden()

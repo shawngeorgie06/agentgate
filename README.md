@@ -16,7 +16,7 @@ It runs on your own machine. On macOS it can run in the background as a login se
 - **Google Calendar:** list calendars and events and check free/busy times. Creating an event needs approval, and no invitations are sent.
 - **Operator app:** a local browser UI at `http://127.0.0.1:8765/app` for agents, connections, permissions, temporary access, inbox and drafts, approvals and recent activity.
 - **iMessage assistant:** ask about your email, GitHub and calendar, draft email replies, and approve requests by texting yourself. It uses Apple's on-device model.
-- **macOS background service:** a per-user LaunchAgent with the vault unlock saved in your Keychain, plus a small native `AgentGate.app` opener.
+- **macOS background service:** a per-user LaunchAgent with the vault unlock saved in your Keychain, plus a small native `AgentGate.app` opener and optional [notifications](docs/background.md#notifications) when a request is waiting.
 - **Audit log:** one JSON line per decision. It never records credential values or tokens.
 
 ## Documentation

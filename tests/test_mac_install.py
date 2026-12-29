@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from broker.config import ConfigError
-from broker.mac_install import build_app
+from broker.mac_install import build_app, build_notifier
 
 
 def compiler(args, **kwargs):
@@ -41,3 +41,20 @@ def test_failed_update_preserves_existing_bundle(tmp_path):
         build_app(project, tmp_path / 'config', app, runner=fail)
     assert 'private secret' not in str(error.value)
     assert (app / 'Contents/MacOS/AgentGateKeychain').read_bytes() == b'executable'
+
+
+def test_the_notifier_is_a_separate_app_without_the_unlock_settings(tmp_path):
+    project = tmp_path / 'project'
+    (project / 'native').mkdir(parents=True)
+    (project / 'native/AgentGateNotifier.swift').write_text('sample')
+    commands = []
+    def record(args, **kwargs):
+        commands.append(args)
+        return compiler(args, **kwargs)
+    app = build_notifier(project, tmp_path / 'config', tmp_path / 'AgentGate Notifier.app', runner=record)
+    info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
+    assert (info['CFBundleIdentifier'], info['CFBundleName'], info['LSUIElement']) == ('com.agentgate.notifier', 'AgentGate', True)
+    assert json.loads((app / 'Contents/Resources/settings.json').read_text()) == {
+        'config_dir': str(tmp_path / 'config'), 'port': 8765}
+    assert 'UserNotifications' in commands[0] and 'Security' not in commands[0]
+    assert 'com.agentgate.notifier' in commands[1]

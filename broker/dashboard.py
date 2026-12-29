@@ -27,6 +27,7 @@ from broker.integrations.gmail import INTERNAL_PREFIX, GmailError, TOKEN_NAME
 from broker.integrations.calendar import Calendar, CalendarError
 from broker.integrations.github import GitHub, GitHubError
 from broker.imessage_style import MIN_MESSAGES
+from broker.notifier import NotifierError
 from broker.grants_dashboard import create_grant, get_grants, revoke_grant
 from broker.grants import GrantError
 from broker.permissions import Permissions, PermissionConflict
@@ -121,6 +122,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
             if request.method == 'GET' and action == 'status':
                 waiting = broker.approvals.waiting()
                 imessage = getattr(broker, 'imessage_service', None)
+                notifier = getattr(broker, 'notifier', None)
                 # The app may be reviewing a later request; otherwise show the oldest.
                 pending = broker.approvals.find(request.query_params.get('approval')) or next(iter(waiting), None)
                 details = json.loads(pending.details) if pending and pending.details else None
@@ -128,6 +130,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                         'demo': tools.gmail._factory is not None,
                         'policy_warnings': broker.engine.warnings(),
                         'imessage_problem': imessage.problem() if imessage is not None else None,
+                        'mac_notifications': notifier.status() if notifier is not None else None,
                         'pending_count': len(waiting),
                         'waiting': [{'id': item.request_id, 'agent': item.agent, 'credential': item.credential,
                                      'expires_at': item.expires_at} for item in waiting],
@@ -440,6 +443,16 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                             return JSONResponse({'ok': False, 'reason': 'Choose an active enrolled agent to pair with iMessage.'}, status_code=400, headers=headers)
                     else:
                         data = await getattr(service, IMESSAGE_MUTATIONS[action])()
+                elif action == 'mac-notifications':
+                    notifier = getattr(broker, 'notifier', None)
+                    if type(payload.get('enabled')) is not bool:
+                        raise ValueError()
+                    if notifier is None or notifier.status() is None:
+                        return JSONResponse({'ok': False, 'reason': 'The Mac notification app is not installed.'}, status_code=503, headers=headers)
+                    try:
+                        data = await (notifier.enable() if payload['enabled'] else notifier.disable())
+                    except NotifierError as exc:
+                        return JSONResponse({'ok': False, 'reason': str(exc)}, status_code=409, headers=headers)
                 elif action == 'mode':
                     # The app names the mode it wants, so a repeated click cannot flip it back.
                     wanted = payload.get('mode')

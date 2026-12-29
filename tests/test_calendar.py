@@ -461,6 +461,18 @@ async def test_an_event_edited_while_the_owner_decides_is_left_alone(tmp_path, l
 
 
 @pytest.mark.asyncio
+async def test_an_event_without_an_end_time_cannot_be_moved(tmp_path):
+    stored = {**STORED, 'endTimeUnspecified': True}
+    broker, calendar, _, tools = broker_tools(tmp_path, service=FakeService(events_get=stored))
+    result = await tools.change_event('agent-a', **CHANGE, start='2027-01-06T14:00:00-05:00', end='2027-01-06T15:00:00-05:00')
+    assert result['ok'] is False and 'no end time' in result['reason']
+    assert broker.approvals.get_pending() is None and calendar._session.calls == []
+    task = asyncio.create_task(tools.change_event('agent-a', **CHANGE, summary='New'))  # its other details can change
+    broker.approvals.resolve(await pending(broker), False)
+    assert (await task)['ok'] is False
+
+
+@pytest.mark.asyncio
 async def test_access_that_ends_after_approval_stops_the_second_look_too(tmp_path):
     broker, calendar, service, tools = broker_tools(tmp_path, [Response(204)], FakeService(events_get=STORED))
     active = {'value': True}

@@ -38,11 +38,12 @@ Each request needs a stable `request_id` of 16–128 letters, numbers, underscor
 
 ## Changing and cancelling
 
-AgentGate looks the event up first, and the approval card shows its title, times, location, description, attachment names, and whether it has a video call or reminders of its own. For a change, each new value stands beside the one it replaces. Only the fields the agent named are sent. An empty location or description removes it, and the reminders stay as they are.
+AgentGate looks the event up first, and the approval card shows its title, times, location, description, attachment names, and whether it has a video call or reminders of its own. For a change, each new value stands beside the one it replaces. Only the fields the agent named are sent. An empty location or description removes it, and the reminders stay as they are, so an email reminder on a moved event comes at its new time.
 
-- **If the event is edited while you decide**, nothing is changed. AgentGate looks at the event again just before sending and stops if it is different. It also tells Google which version you approved, so that Google can refuse any other. Google documents that check for cancelling but not for changing, so an edit in the moment between AgentGate's look and a change might not be noticed. The agent has to ask again, so you never approve a change to something you have not seen.
-- **Events with other people are refused:** any event with a guest, or that someone else organizes. The change would reach their calendars. People you share a whole calendar with will see every change in it, and the card says so.
+- **If the event is edited while you decide**, nothing is changed. AgentGate looks at the event again just before sending and stops if it is different. It also tells Google which version you approved, so that Google can refuse any other. Google documents that check for cancelling but not for changing, so an edit in the moment between AgentGate's look and a change might not be noticed. When AgentGate or Google does notice, the agent has to ask again.
+- **Events with other people are refused:** any event with a guest, or that someone else organizes. The change would reach their calendars. People you share a whole calendar with will see every change in it, and Google may notify them if they turned that on. The card says so.
 - **For a repeating event**, only a single date can be changed or cancelled, and the card says so. The whole series cannot.
+- The time of an event that has no end time set cannot be changed.
 - Birthdays, focus time, out of office and similar entries are refused.
 - Google keeps a cancelled event in the calendar's bin for about 30 days.
 

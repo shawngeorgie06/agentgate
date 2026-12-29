@@ -100,6 +100,9 @@ class CalendarTools(ConnectorTools):
         try:
             found = await asyncio.to_thread(self.calendar.call, 'event_details', before_dispatch=still_allowed,
                                             calendar_id=calendar_id, event_id=event_id)
+            if changes and 'start' in changes and found['event'].get('end_time_unspecified'):
+                # Google may go on treating the end as a placeholder, so the card would promise an end that is not kept.
+                raise CalendarError('That event has no end time set. Change its time in Google Calendar.')
         except (AccessError, CalendarError) as exc:
             self._audit(agent, 'calendar:write', operation, 'failed')
             return {'ok': False, 'reason': str(exc)}

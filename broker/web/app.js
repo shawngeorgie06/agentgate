@@ -272,14 +272,14 @@ function eventReview(card, preview) {
     const has = now[key] !== undefined;
     if (!(key in change)) { if (has) detail(card, label, key === 'end' && now.end_time_unspecified ? 'Not set' : read(key, now[key])); continue; }
     // Nothing there and removing get labels of their own, so that no text an agent writes can look the same.
-    if (has && !(key === 'end' && now.end_time_unspecified)) detail(card, `${label} now`, read(key, now[key])); else detail(card, `${label} is now`, 'not set');
+    if (has) detail(card, `${label} now`, read(key, now[key])); else detail(card, `${label} is now`, 'not set');
     if (change[key] === '') detail(card, `${label} will be`, 'removed'); else detail(card, `${label} after`, read(key, change[key]));
     card.lastElementChild.classList.add('changed');
   }
   if (now.attachments) detail(card, 'Attached', shown(now.attachments.join('\n')));
   const also = [now.video_call && 'a video call', now.own_reminders && 'reminders of its own'].filter(Boolean);
   if (also.length) detail(card, 'Also has', also.join(' and '));
-  card.append(node('p', 'Anyone who can see this calendar will see the change. Nobody is sent an email about it.', 'hint'));
+  card.append(node('p', 'Anyone who can see this calendar will see the change, and Google may notify people who asked it to.' + (preview.change_event ? ' The event keeps its reminders.' : ''), 'hint'));
 }
 function renderApproval(pending, waiting = []) {
   // A request can be answered or expire while it is on screen.

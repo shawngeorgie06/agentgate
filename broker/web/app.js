@@ -348,6 +348,22 @@ async function loadActivity() {
     what.append(who); item.append(what, time, node('b', OUTCOMES[row.decision] || row.decision, 'is-' + row.decision)); target.append(item);
   }
 }
+async function checkActivity() {
+  const button = $('activity-check'), target = $('activity-result'), count = (n, what) => `${n.toLocaleString()} ${what}${n === 1 ? '' : 's'}`;
+  button.disabled = true; target.replaceChildren(node('p', 'Checking…', 'hint'));
+  try {
+    const found = await api('activity-check'); target.replaceChildren();
+    if (!found.available) { target.append(node('p', 'This log has no seals yet, so it cannot be checked. Restart AgentGate to add them.')); return; }
+    const total = found.problems.length + found.more_problems;
+    target.append(node('p', total ? `Found ${count(total, 'problem')}.`
+      : found.checked ? `Nothing was changed or removed. Checked ${count(found.checked, 'record')} since ${new Date(found.since).toLocaleString()}.`
+      : 'There is nothing to check yet.', total ? 'error' : ''));
+    if (total) { const all = node('ul'); all.append(...found.problems.map(text => node('li', text))); target.append(all); }
+    if (found.more_problems) target.append(node('p', `And ${found.more_problems.toLocaleString()} more.`));
+    if (found.unsealed) target.append(node('p', `${count(found.unsealed, 'older record')} cannot be checked, from before AgentGate sealed them.`, 'hint'));
+  } catch (e) { target.replaceChildren(); throw e; }
+  finally { button.disabled = false; }
+}
 // Keeps the Agents page in step with the map: the mode, a time limit or another tab can change what an agent may do.
 function listAccess() {
   for (const box of $('agent-list').querySelectorAll('.may')) {
@@ -474,6 +490,7 @@ $('more-button').addEventListener('click', () => loadInbox(nextPage).catch(e => 
 $('draft-more-button').addEventListener('click', () => loadDrafts(nextDraftPage).catch(e => notice(e.message, true)));
 $('draft-refresh').addEventListener('click', () => loadDrafts().catch(e => notice(e.message, true)));
 $('activity-refresh').addEventListener('click', () => loadActivity().catch(e => notice(e.message, true)));
+$('activity-check').addEventListener('click', () => checkActivity().catch(e => notice(e.message, true)));
 $('agents-refresh').addEventListener('click', () => loadAgents().catch(e => notice(e.message, true)));
 $('agent-form').addEventListener('submit', registerAgent);
 $('confirm-revoke').addEventListener('click', async e => {

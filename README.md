@@ -195,7 +195,7 @@ Sends, new issues and comments, calendar changes, and policy changes always ask,
 `logs/audit.log` holds one JSON object per line:
 
 ```json
-{"timestamp": "2026-06-24T14:32:05Z", "agent": "claude-code", "credential_requested": "anthropic-api-key", "policy_matched": "claude-code-anthropic", "decision": "approved", "mode": "auto", "token_expiry": "2026-06-24T15:32:05Z"}
+{"timestamp": "2026-06-24T14:32:05Z", "agent": "claude-code", "credential_requested": "anthropic-api-key", "policy_matched": "claude-code-anthropic", "decision": "approved", "mode": "auto", "token_expiry": "2026-06-24T15:32:05Z", "number": 12, "seal": "5b0c…"}
 ```
 
 `decision` is one of `approved`, `denied`, `escalated`, `expired`, `completed` or `failed`. The last two record the outcome of an operation that was carried out, such as a Gmail send, an issue, comment or event creation, a policy change, a mode change or a service being connected or disconnected. For entries that aren't API-key requests, `credential_requested` holds the resource instead, such as `github:write` or `imessage:gmail_search`. Credential values and issued tokens are never written.
@@ -203,6 +203,19 @@ Sends, new issues and comments, calendar changes, and policy changes always ask,
 Times are in UTC. Entries written by older versions have no `Z` and are in the computer's local time.
 
 When the log reaches 10 MB it is renamed `audit.log.1` and a new one starts. The ten most recent older files are kept, and the oldest is then deleted. Copy the files elsewhere if you need a longer history.
+
+### Checking for changes
+
+Each record has a number and a seal, made with a key kept in the vault. `logs/audit.log.end`, sealed too, holds the last number and where each file starts. A program that can edit the log but cannot open the vault can therefore not change, add or remove a record unnoticed. To check every kept record, choose **Check the whole log for changes** under Activity, or run this, which exits with 1 if it finds a problem:
+
+```bash
+.venv/bin/python -m cli.commands log-check
+```
+
+- **What it cannot see:** edits and removals among records from before AgentGate added seals, though it notices if there are more of them than there were. Nor can it see that an older copy of the log and its `.end` file were put back together while AgentGate was stopped. Records in files that AgentGate itself has deleted, beyond the ten it keeps, are not missed. If AgentGate crashes in the instant it is moving a full log aside, removing the oldest file before it starts again looks like its own doing.
+- **What else it reports:** moving or deleting the log or its `.end` file, using an older AgentGate for a while, putting back a vault copy from before there were seals, and sometimes a power cut.
+- AgentGate must be able to read the log and write in its folder. If it cannot save the `.end` file, it cannot record a request, so it refuses it. A log it may write but not read still takes records, but cannot be checked, and a crash can leave a number in it twice.
+- Give each vault its own log. Two vaults cannot check each other's seals.
 
 ## Configuration
 

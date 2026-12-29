@@ -200,6 +200,7 @@ button.map-agent:hover { text-decoration: underline; text-underline-offset: 3px;
 .activity-row > time { grid-area: 2 / 1; color: var(--soft); font-size: 14px; }
 #activity-list .activity-row { grid-template-columns: 74px minmax(0, 1fr) auto; } #activity-list .activity-row > time { grid-area: 1 / 1; white-space: nowrap; }
 #activity-list .activity-row > div { grid-area: 1 / 2; } #activity-list small b { color: var(--agent); font-weight: 600; }
+#activity-check { margin-left: -6px; } #activity-result li { overflow-wrap: anywhere; }
 .day { margin: 22px 0 8px; } .day + .activity-row { border-top: 0; }
 .activity-row > :is(.is-denied, .is-failed, .is-expired) { color: var(--no); } .activity-row > :is(.is-approved, .is-completed) { color: var(--ok); }
 .activity-row > b { font-size: 14px; font-weight: 650; }

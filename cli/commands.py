@@ -7,6 +7,7 @@ import os
 import sys
 
 from broker import state
+from broker.audit import KEY_NAME, open_log
 from broker.config import Config, ConfigError
 from broker.credential_store import CredentialDecryptionError, CredentialStore, CredentialVersionError
 from broker.integrations.gmail import INTERNAL_PREFIX
@@ -26,6 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("password-change", help="change the master password")
     sub.add_parser("policy-validate", help="validate the policy file")
     sub.add_parser("status", help="print broker status")
+    sub.add_parser("log-check", help="look for changed or missing records in the audit log")
     gmail = sub.add_parser("gmail-connect", help="connect Gmail using Google OAuth")
     gmail.add_argument("--client-file", required=True, help="Google Desktop app client JSON")
     sub.add_parser("gmail-disconnect", help="remove local Gmail authorization")
@@ -113,6 +115,27 @@ def run(
         return 1
 
 
+def _log_check(config: Config, store: CredentialStore) -> int:
+    if KEY_NAME not in store.list_names():
+        print("This audit log has no seals yet. AgentGate adds them from its next start.", file=sys.stderr)
+        return 1
+    try:
+        found = open_log(config.logs_path, store).check()
+    except OSError:
+        raise ConfigError("could not read the audit log. Check its permissions.") from None
+    print(f"records checked: {found['checked']}")
+    if found["unsealed"]:
+        print(f"older records without a seal, which cannot be checked: {found['unsealed']}")
+    for problem in found["problems"]:
+        print(f"PROBLEM: {problem}", file=sys.stderr)
+    if found["more_problems"]:
+        print(f"PROBLEM: and {found['more_problems']} more", file=sys.stderr)
+    if found["problems"]:
+        return 1
+    print("nothing was changed or removed")
+    return 0
+
+
 def _run(args: argparse.Namespace, config: Config, master_password: str | None) -> int:
     if args.command == "mcp-token-create":
         from broker.http_auth import create_token_file
@@ -197,6 +220,9 @@ def _run(args: argparse.Namespace, config: Config, master_password: str | None) 
         for name in names:
             print(name)
         return 0
+
+    if args.command == "log-check":
+        return _log_check(config, _open_store(config, master_password))
 
     if args.command == "policy-validate":
         errors = PolicyEngine.validate_file(config.policies_path)

@@ -370,6 +370,8 @@ def test_a_renamed_account_is_noticed_by_a_check():
     store.store(ACCOUNT_NAME, json.dumps({"login": "old-name", "id": 7}))
     assert github.check()["account"]["login"] == "new-name"
     assert github.info()["account"]["login"] == "new-name"  # what a comment approval shows
+    # Approvals that still show the old login fail their check before anything is sent.
+    assert github._connection_generation == 1
 
 
 def test_a_refused_token_is_remembered_until_one_works():
@@ -402,3 +404,13 @@ def test_google_refusals_are_remembered(module, name, error):
     with pytest.raises(Exception, match="needs renewal"):
         service.call("account")
     assert service.refused
+
+
+@pytest.mark.parametrize("module, name", [("gmail", "Gmail"), ("calendar", "Calendar")])
+def test_a_passing_problem_at_google_is_not_a_refusal(module, name):
+    def unavailable():
+        raise RefreshError("temporarily unavailable", retryable=True)
+    service = getattr(importlib.import_module(f"broker.integrations.{module}"), name)(MemoryStore(), service_factory=unavailable)
+    with pytest.raises(Exception, match="could not be reached"):
+        service.call("account")
+    assert not service.refused

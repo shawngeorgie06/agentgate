@@ -128,9 +128,11 @@ function showChosen() {
 }
 // Below the request, so that another one arriving does not move its buttons.
 function showQueue() {
-  const more = waitingNow.length > 1 && pendingId;
-  $('queue').hidden = !more;
-  if (more) $('queue-count').textContent = `${waitingNow.length} requests are waiting.`;
+  const count = $('queue-count'), waiting = waitingNow.length;
+  $('queue-next').hidden = waiting < 2;
+  count.className = waiting < 2 ? 'unseen' : '';  // one is on screen already, but its arrival is still read aloud
+  const text = !waiting ? '' : waiting === 1 ? '1 request is waiting.' : `${waiting} requests are waiting.`;
+  if (count.textContent !== text) count.textContent = text;
 }
 $('queue-next').addEventListener('click', () => {
   const at = waitingNow.findIndex(item => item.id === pendingId), next = waitingNow[(at + 1) % waitingNow.length];
@@ -138,7 +140,7 @@ $('queue-next').addEventListener('click', () => {
 });
 function selectApproval(id) { selectedApproval = bring = id; if (activeView !== 'approvals') showView('approvals'); pollStatus().catch(e => notice(e.message, true)); }
 const map = createMap($('map'), {
-  onRequest: selectApproval, onMore: () => showView('agents'),
+  onRequest: selectApproval,
   onAgent: id => {
     showView('agents'); chosenAgent = id; updateMap();
     // The list loads after the view opens, so it scrolls to the agent itself.
@@ -167,7 +169,7 @@ async function loadAccess() {
     access = {...rest, known: true}; updateMap();
     const fresh = lastUse === null ? [] : used.filter(item => item.at > lastUse);
     lastUse = used[0]?.at || lastUse || '';
-    if (fresh.length) map.used(fresh[0].agent, fresh[0].resource);
+    fresh.some(item => map.used(item.agent, item.resource));  // the latest that the map can show
   } catch (_) {
     if (generation !== accessGeneration) return;
     // Show no access rather than access that may be gone. Waiting requests stay on the map.

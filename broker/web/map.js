@@ -51,8 +51,9 @@ function outline(points, width) {
   return `M${there.join('L')}L${back.join('L')}Z`;
 }
 
-export function createMap(target, {onRequest, onAgent, onMore}) {
-  let data = null, drawn = '', shownAccess = '', moving = 0, era = 0, stale = false, lines = [];
+export function createMap(target, {onRequest, onAgent}) {
+  let data = null, drawn = '', shownAccess = '', moving = 0, era = 0, stale = false, everyone = false, lines = [];
+  target.tabIndex = -1;  // takes the focus when what had it is gone
   const area = {};  // of the last drawing
   const drawing = svg('svg', {'aria-hidden': 'true'});
 
@@ -64,7 +65,7 @@ export function createMap(target, {onRequest, onAgent, onMore}) {
     for (const id of asking) if (!rows.some(row => row.id === id)) rows.push({id, name: id === 'operator' ? 'You' : id, access: {}, color: 'own'});
     const all = rows.length;
     if (onlyWaiting) rows = rows.filter(row => asking.has(row.id));
-    else if (rows.length > MOST_AGENTS) {
+    else if (rows.length > MOST_AGENTS && !everyone) {
       // Everyone who is waiting is always here: this is where the operator chooses a request.
       const first = new Set([...rows].sort((a, b) => asking.has(b.id) - asking.has(a.id)).slice(0, Math.max(MOST_AGENTS, asking.size)));
       rows = rows.filter(row => first.has(row));
@@ -163,10 +164,10 @@ export function createMap(target, {onRequest, onAgent, onMore}) {
       const label = node('span', small ? service.label.replace('Google ', '') : service.label); if (!service.connected) label.append(node('small', small ? 'Off' : 'Not connected')); item.append(label);
       item.style.top = endY[service.id] + 'px'; item.style.left = right + (small ? 6 : 0) + 'px'; target.append(item);
     }
-    if (hidden) { const more = node('button', `${hidden} more ${hidden === 1 ? 'agent' : 'agents'}`, 'map-more'); more.addEventListener('click', onMore); target.append(more); }
+    if (hidden) { const more = node('button', `${hidden} more ${hidden === 1 ? 'agent' : 'agents'}`, 'map-more'); more.dataset.key = 'more'; more.addEventListener('click', () => { everyone = true; draw(); }); target.append(more); }
     if (!rows.length) target.append(node('p', data.known ? 'No agents yet. Add one under Agents.' : data.known === false ? 'What your agents may do could not be loaded.' : '', 'map-empty'));
     drawGate();
-    if (focused) target.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
+    if (focused) (target.querySelector(`[data-key="${CSS.escape(focused)}"]`) || target).focus({preventScroll: true});
   }
   const swollen = line => x => THIN + (area.full - THIN) * ease(area.gate - line.room - Math.min(SWELL, area.gate / 4), area.gate - line.room, x);
   function shape(line, width = line.item ? swollen(line) : () => THIN) { for (const [path, points] of line.paths) path.setAttribute('d', outline(points, width)); }
@@ -204,12 +205,13 @@ export function createMap(target, {onRequest, onAgent, onMore}) {
       for (const [path, points] of paths) path.setAttribute('d', outline(points, x => width(x) * (1 - ease(front - 40, front, x)) * ease(end - 60, end, x)));
     });
   }
-  // An agent just used access it already has. Anything the operator had to approve does not pass through an open gap.
+  // Returns whether it moved. An agent just used access it already has. Anything the operator had to approve does not pass through an open gap.
   function used(agent, resource) {
     const line = lines.find(item => item.open && item.row.id === agent), at = line?.to.indexOf(resource.split(':')[0]);
-    if (!line || at < 0 || line.row.access[resource] !== 'allow' || moving || still.matches || document.hidden) return;
+    if (!line || at < 0 || line.row.access[resource] !== 'allow' || moving || still.matches || document.hidden) return false;
     const paths = [line.paths[0], line.paths[at + 1]];
     run(1800, t => { const middle = -60 + t * (area.edge + 120); for (const [path, points] of paths) path.setAttribute('d', outline(points, x => THIN + 12 * Math.exp(-(((x - middle) / 34) ** 2)))); });
+    return true;
   }
   let measured = 0;
   new ResizeObserver(() => { if (target.clientWidth !== measured) { measured = target.clientWidth; draw(); } }).observe(target);

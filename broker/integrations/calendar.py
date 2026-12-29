@@ -326,9 +326,11 @@ class Calendar(SignInState):
                 if before_dispatch is not None:
                     before_dispatch()
                 return prepared()
-            except RefreshError:
+            except RefreshError as exc:
                 self._credentials = None
                 self._service = None
+                if exc.retryable:  # Google had a problem of its own, so the sign-in may be fine
+                    raise CalendarError('Google Calendar could not be reached. Check your connection.') from None
                 raise CalendarError('Google authorization needs renewal. Reconnect Google Calendar.') from None
             except HttpError as exc:
                 status = exc.resp.status

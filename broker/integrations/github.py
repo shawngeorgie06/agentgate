@@ -160,6 +160,7 @@ class GitHub(SignInState):
             if account is not None and account != info["account"]:
                 # Approvals show this login, so a renamed account must not keep its old one.
                 self.store.store(ACCOUNT_NAME, json.dumps(account, separators=(",", ":")))
+                self._connection_generation += 1  # nor may a request that is waiting with it be sent
                 info = self.info()
             self.refused = self.refused or info["status"] == "needs_reconnect"
             if account is None and info["status"] == "connected":

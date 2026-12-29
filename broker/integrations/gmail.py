@@ -272,9 +272,11 @@ class Gmail(SignInState):
                 if operation in ('send', 'reply_draft'):
                     arguments['before_dispatch'] = before_dispatch
                 return getattr(self, '_' + operation)(service, **arguments)
-            except RefreshError:
+            except RefreshError as exc:
                 self._credentials = None
                 self._service = None
+                if exc.retryable:  # Google had a problem of its own, so the sign-in may be fine
+                    raise GmailError('Gmail could not be reached. Check your connection.') from None
                 raise GmailError('Google authorization needs renewal. Reconnect Gmail.') from None
             except HttpError as exc:
                 if exc.resp.status == 401:

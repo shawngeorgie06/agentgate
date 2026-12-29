@@ -149,7 +149,9 @@ button.map-agent:hover { text-decoration: underline; text-underline-offset: 3px;
 #approval-card .actions button { min-height: 48px; }
 #approval-card .actions .primary { flex: 1; }
 .notify:has(> :not([hidden])) { margin-top: 24px; padding-top: 14px; border-top: 1px solid var(--rule); }
-#queue { margin: 20px 0 0; color: var(--soft); font-size: 14px; }
+#queue { margin: 0; color: var(--soft); font-size: 14px; }
+#queue:has(button:not([hidden])) { margin-top: 20px; }
+#map:focus { outline: none; }
 #notify-button, #queue-next { min-height: 32px; padding: 0; border: 0; background: none; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
 
 /* Agents */

@@ -199,6 +199,7 @@ async def test_permissions_change_only_after_the_review_is_confirmed(tmp_path):
         save, dialog = view.get_by_role('button', name='Review changes'), view.locator('dialog')
         await save.click()
         await expect(dialog).to_contain_text('local-agent and GitHub, at all times')
+        await expect(dialog).to_contain_text('come before every earlier rule for local-agent and GitHub, even one that says never')
         assert await dialog.locator('dt, dd').all_text_contents() == [
             'Read repositories, files, issues and pull requests', 'Allow', 'Create issues and comments', 'Never']
         await dialog.get_by_role('button', name='Cancel').click()
@@ -227,14 +228,27 @@ async def test_an_agent_is_added_and_described_in_plain_words(tmp_path):
         agent = next(row for row in app.broker.agent_registry.list_agents() if row['name'] == 'research-helper')
         assert (datetime.datetime.fromisoformat(agent['expires_at']) - datetime.datetime.fromisoformat(agent['created_at'])).days == 1
         # Its button opens the permissions of that agent, not of the first one.
-        await card.get_by_role('button', name='Permissions').click()
+        await card.get_by_role('button', name='Permissions').press('Enter')
         await expect(page.locator('#permissions-view select')).to_have_value(agent['id'])
+        await expect(page.locator('#permissions-view h2').first).to_be_focused()
         await page.click('[data-view=agents]')
         await card.get_by_role('button', name='Remove access').click()
         await page.click('#confirm-revoke')
         await page.get_by_text('1 without access').click()
         await expect(page.locator('.past .agent-card')).to_contain_text('Removed')
         await expect(page.locator('.past .agent-card').get_by_role('button')).to_have_count(0)
+
+
+async def test_the_agents_page_follows_a_change_of_mode(tmp_path):
+    async with opened_app(tmp_path) as app:
+        await app.page.click('[data-view=agents]')
+        card = app.page.locator('.agent-card')
+        await expect(card.locator('.detail-value').first).to_contain_text('Read Gmail')
+        await app.page.click('#mode-button')
+        await expect(card.locator('.detail-value').first).to_have_text('Nothing')
+        await expect(card.locator('.detail-value').nth(1)).to_contain_text('Read Gmail')
+        await app.page.click('#mode-button')
+        await expect(card.locator('.detail-value').first).to_contain_text('Read Gmail')
 
 
 async def test_temporary_access_is_granted_and_revoked(tmp_path):
@@ -249,6 +263,7 @@ async def test_temporary_access_is_granted_and_revoked(tmp_path):
         await view.locator('[name=resource]').select_option('github:read')
         await view.locator('[name=permission]').select_option('allow')
         await view.get_by_role('button', name='Review').click()
+        await expect(view.locator('dialog')).to_contain_text('Without asking, unless agents ask you every time')
         assert app.broker.temporary_grants.active_grant(agent_id, 'github:read') is None
         await view.locator('dialog .primary').click()
         revoke = view.get_by_role('button', name='End now')
@@ -712,6 +727,7 @@ async def test_a_service_that_could_not_be_checked_is_not_called_connected(tmp_p
 async def test_changing_a_connected_account_needs_a_tick_and_connecting_the_first_does_not(tmp_path):
     async with opened_app(tmp_path) as app:
         service = {'agents': [{'name': 'reader', 'permissions': {'gmail:read': 'allow'}, 'temporary_grants': []},
+                              {'name': 'sender', 'permissions': {'gmail:draft': 'deny', 'gmail:send': 'ask'}, 'temporary_grants': []},
                               {'name': 'nobody', 'permissions': {'gmail:read': 'deny'}, 'temporary_grants': []}], 'reconnecting': False}
         await app.page.route('**/api/connections', lambda route: route.fulfill(json={'ok': True, 'data': {'services': [
             {**service, 'service': 'gmail', 'status': 'connected', 'account': {'email': 'me@example.test'}},
@@ -726,6 +742,10 @@ async def test_changing_a_connected_account_needs_a_tick_and_connecting_the_firs
         await expect(connect).to_be_disabled()
         await gmail.get_by_role('checkbox').check()
         await expect(connect).to_be_enabled()
+        async with app.page.expect_request('**/api/gmail-reconnect') as sent:
+            await app.page.route('**/api/gmail-reconnect', lambda route: route.fulfill(status=400, json={'ok': False, 'reason': 'Stopped here'}))
+            await connect.click()
+        assert (await sent.value).post_data_json == {'replace': True}
         await expect(calendar.get_by_role('button', name='Connect Google Calendar')).to_be_enabled()
         await expect(calendar.get_by_role('button', name='Disconnect')).to_have_count(0)
 
@@ -745,6 +765,20 @@ async def test_activity_is_in_plain_words_that_an_agent_cannot_borrow(tmp_path):
         await expect(rows.nth(1)).to_contain_text('Removed an agent')
         await expect(rows.nth(2)).to_contain_text('Gmail: Send email')
         await expect(rows.nth(2)).to_contain_text('Asked you')
+
+
+async def test_activity_from_another_year_is_not_called_today(tmp_path):
+    async with opened_app(tmp_path) as app:
+        now = datetime.datetime.now().astimezone()
+        old = now - datetime.timedelta(days=4 * 365 + 1)  # the same day of the month, four years ago
+        rows = [{'timestamp': at.isoformat(), 'agent': 'local-agent', 'credential_requested': 'gmail:read', 'decision': 'approved',
+                 'policy_matched': 'rule'} for at in (now, old)]
+        await app.page.route('**/api/activity', lambda route: route.fulfill(json={'ok': True, 'data': {'activity': rows}}))
+        await app.page.click('[data-view=activity]')
+        days = app.page.locator('.day')
+        await expect(days.first).to_have_text('Today')
+        await expect(app.page.get_by_role('heading', name='Today')).to_have_count(1)
+        await expect(days.last).to_contain_text(str(old.year))
 
 
 async def test_the_inbox_names_senders_and_the_open_email_shows_the_address(tmp_path):

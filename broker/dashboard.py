@@ -152,6 +152,15 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
         del open_requests[code]
         return JSONResponse({'ok': True, 'key': operator_token}, headers=headers)
 
+    def replaces_unasked(service, payload):
+        # The page may be older than the connection, so the owner's tick is checked here too.
+        return (payload.get('replace') is not True and not getattr(providers[service], '_suspended', False)
+                and SERVICE_TOKENS[service] in broker.store.list_names())
+
+    def already_connected(headers):
+        return JSONResponse({'ok': False, 'reason': 'An account is already connected, so nothing changed. Press Refresh to see it, '
+                             'then tick the box if you want to replace it.'}, status_code=409, headers=headers)
+
     async def api(request):
         headers = {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
         if (request.method, request.path_params['action']) in (('GET', 'identity'), ('POST', 'open')):
@@ -303,6 +312,8 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                 elif action in ('gmail-reconnect', 'calendar-reconnect'):
                     connection, lock = google_connections[action.removesuffix('-reconnect')]
                     async with lock:
+                        if replaces_unasked(action.removesuffix('-reconnect'), payload):
+                            return already_connected(headers)
                         broker.invalidate_agent_requests()
                         try:
                             data = connection.begin_reconnect()
@@ -313,6 +324,8 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                     if not isinstance(token, str):
                         raise ValueError()
                     async with github_mutation_lock:
+                        if replaces_unasked('github', payload):
+                            return already_connected(headers)
                         old_suspended = github._suspended
                         github._suspended = True
                         broker.invalidate_agent_requests()

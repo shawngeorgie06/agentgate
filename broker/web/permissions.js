@@ -51,7 +51,7 @@ export async function renderPermissions(container, api, {agent = null, notice, s
     }));
     help.textContent = (service === 'gmail' ? 'Sending always asks you, and also needs drafts: “Never” there stops sends too. '
       : service === 'github' ? 'Posting on GitHub always asks you. ' : 'Creating an event always asks you. ')
-      + '“Allow” works without asking, unless you have agents ask you every time.';
+      + '“Allow” works without asking, unless you have agents ask you every time. What you save here comes before earlier rules, even one that says never.';
     revision = data.revision; review.disabled = data.agent.status !== 'active';
   }
   async function loadAgents() {
@@ -72,7 +72,7 @@ export async function renderPermissions(container, api, {agent = null, notice, s
     const list = node('dl', undefined, 'review');
     for (const [resource, value] of Object.entries(permissions)) list.append(node('dt', SERVICES[service].actions[resource]), node('dd', value === 'ask' && ALWAYS_ASKS.has(resource) ? 'Ask me every time' : CHOICES[value], 'is-' + value));
     summary.replaceChildren(node('p', `${agentName()} and ${SERVICES[service].label}, at all times:`), list,
-      ...(windows.length ? [node('p', 'This replaces the rules that only apply at certain times.', 'hint')] : []),
+      node('p', `These come before every earlier rule for ${agentName()} and ${SERVICES[service].label}, even one that says never.${windows.length ? ' Rules that only apply at certain times are replaced.' : ''}`),
       node('p', 'Requests from agents that are waiting now are cancelled. They can ask again.', 'hint'));
     dialog.showModal();
   });
@@ -88,4 +88,5 @@ export async function renderPermissions(container, api, {agent = null, notice, s
     finally { confirm.disabled = false; }
   });
   await loadAgents();
+  if (agent) { const title = heading.querySelector('h2'); title.tabIndex = -1; title.focus(); }  // the button that led here is gone
 }

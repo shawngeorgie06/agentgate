@@ -165,7 +165,7 @@ function updateMap() {
 }
 narrow.addEventListener('change', updateMap);
 // Show no access rather than access that may be gone. Waiting requests stay on the map.
-function forgetAccess() { accessGeneration++; accessLoading = 0; stopWaiting(); access = {agents: [], services: [], known: false}; updateMap(); }
+function forgetAccess() { accessGeneration++; accessLoading = 0; stopWaiting(); access = {agents: [], services: [], known: false}; updateMap(); listAccess(); }
 function stopWaiting() { clearTimeout(accessTimer); accessTimer = 0; }
 async function loadAccess() {
   // Without a good status check, nothing on the map may look current.
@@ -176,7 +176,7 @@ async function loadAccess() {
   try {
     const {used, ...rest} = await api('access', {signal: AbortSignal.timeout(10000)});
     if (generation !== accessGeneration) return;
-    stopWaiting(); access = {...rest, known: true}; updateMap();
+    stopWaiting(); access = {...rest, known: true}; updateMap(); listAccess();
     const fresh = lastUse === null ? [] : used.filter(item => item.at > lastUse);
     lastUse = used[0]?.at || lastUse || '';
     fresh.some(item => map.used(item.agent, item.resource));  // the latest that the map can show
@@ -295,20 +295,32 @@ function renderApproval(pending, waiting = []) {
 async function loadActivity() {
   const data = await api('activity'), target = $('activity-list'); target.replaceChildren();
   if (!data.activity.length) { empty(target, 'What your agents do will appear here.'); return; }
-  let day = null;
+  let day = null; const today = new Date();
+  const dayName = at => at.toDateString() === today.toDateString() ? 'Today' : at.toLocaleDateString(undefined, {weekday: 'long', month: 'long', day: 'numeric',
+    ...(at.getFullYear() === today.getFullYear() ? {} : {year: 'numeric'})});
   for (const row of data.activity) {
-    const at = new Date(row.timestamp), date = at.toLocaleDateString(undefined, {weekday: 'long', month: 'long', day: 'numeric'});
-    if (date !== day) { day = date; target.append(node('h3', date === new Date().toLocaleDateString(undefined, {weekday: 'long', month: 'long', day: 'numeric'}) ? 'Today' : date, 'day')); }
+    const at = new Date(row.timestamp), date = dayName(at);
+    if (date !== day) { day = date; target.append(node('h3', date, 'day')); }
     const own = row.agent === 'operator', item = node('div', undefined, 'activity-row'), what = node('div', shown(happened(row.agent, row.credential_requested))), who = node('small');
     who.append(node('b', own ? 'You' : row.agent, 'agent-' + (own ? 'own' : colorOf(access.agents, row.agent))), row.policy_matched ? ' · ' + shown(row.policy_matched) : '');
     const time = node('time', at.toLocaleTimeString(undefined, {hour: 'numeric', minute: '2-digit'})); time.dateTime = row.timestamp; time.title = at.toLocaleString();
     what.append(who); item.append(what, time, node('b', OUTCOMES[row.decision] || row.decision, 'is-' + row.decision)); target.append(item);
   }
 }
+// Keeps the Agents page in step with the map: the mode, a time limit or another tab can change what an agent may do.
+function listAccess() {
+  for (const box of $('agent-list').querySelectorAll('.may')) {
+    const may = access.agents.find(row => row.id === box.parentElement.dataset.agent)?.access;
+    const having = wanted => list(Object.keys(SHORT).filter(resource => may[resource] === wanted).map(resource => SHORT[resource]));
+    const lines = may ? [['Without asking', having('allow')], ['Asks you first', having('ask')]] : [], now = JSON.stringify(lines);
+    if (box.dataset.now === now) continue;
+    box.dataset.now = now; box.replaceChildren(); for (const line of lines) detail(box, ...line);
+  }
+}
 const list = words => words.length ? words.join(', ').replace(/^./, first => first.toUpperCase()) : 'Nothing';
 async function loadAgents() {
   const target = $('agent-list'), submit = $('agent-form').querySelector('[type=submit]'); empty(target, 'Loading your agents…');
-  const [data, now] = await Promise.all([api('agents'), api('access').catch(() => null)]); target.replaceChildren();
+  const data = await api('agents'); target.replaceChildren();
   submit.disabled = !data.available;
   if (!data.available) { empty(target, 'This AgentGate has no list of agents, so none can be added here.'); return; }
   if (!data.agents.length) { empty(target, 'No agents yet.'); $('agent-register').open = true; return; }
@@ -319,11 +331,7 @@ async function loadAgents() {
     if (!on) head.append(node('span', agent.status === 'revoked' ? 'Removed' : agent.status, 'pill status-' + agent.status));
     card.append(head);
     if (agent.id !== name) detail(card, 'Identity', agent.id);
-    const may = on && now?.agents.find(row => row.id === agent.id)?.access;
-    if (may) {
-      const having = wanted => list(Object.keys(SHORT).filter(resource => may[resource] === wanted).map(resource => SHORT[resource]));
-      detail(card, 'Without asking', having('allow')); detail(card, 'Asks you first', having('ask'));
-    }
+    if (on) card.append(node('div', undefined, 'may'));
     if (agent.revoked_at) detail(card, 'Removed', formatDate(agent.revoked_at));
     else detail(card, on ? 'Access ends' : 'Access ended', agent.expires_at ? formatDate(agent.expires_at) : 'Never (an older sign-in file)');
     const actions = node('div', undefined, 'actions');
@@ -351,6 +359,7 @@ async function loadAgents() {
   }
   if (!active.length) target.append(node('p', 'No agent has access right now.', 'empty'));
   if (gone) { past.prepend(node('summary', `${gone} without access`)); target.append(past); }
+  listAccess();
   const go = target.dataset.go; delete target.dataset.go;
   if (go) [...target.querySelectorAll('.card')].find(card => card.dataset.agent === go)?.scrollIntoView({block: 'center'});
 }

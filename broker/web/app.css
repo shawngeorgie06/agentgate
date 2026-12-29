@@ -121,6 +121,7 @@ button.map-agent:hover { text-decoration: underline; text-underline-offset: 3px;
 .status-active { color: var(--ok); } .status-revoked, .status-expired { color: var(--no); }
 .detail-label { color: var(--soft); font-size: 14px; margin-top: 12px; }
 .detail-value { white-space: pre-wrap; overflow-wrap: anywhere; font-weight: 600; }
+.may { display: grid; grid-template-columns: subgrid; gap: inherit; align-items: baseline; } .may > * { margin: 0; }
 /* Labels beside their values; everything else takes the whole width. */
 :is(#approval-card, #draft-list, #agent-list) .card { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 4px 20px; align-items: baseline; }
 :is(#approval-card, #draft-list, #agent-list) .card > * { grid-column: 1 / -1; min-width: 0; }

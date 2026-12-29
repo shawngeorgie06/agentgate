@@ -1,7 +1,7 @@
 import {ALWAYS_ASKS, SERVICES, inFull} from './words.js';
 
-const WORDS = {allow: 'Without asking', ask: 'Ask me each time'};
-const STATUS = {active: 'Active', expired: 'Ended', revoked: 'Ended early', inactive: 'Agent removed'};
+const WORDS = {allow: 'Without asking, unless agents ask you every time', ask: 'Ask me each time'};
+const STATUS = {active: 'Active', expired: 'Ended', revoked: 'Ended early', inactive: 'Agent has no access'};
 export async function renderGrants(container, api) {
   const make = (tag, text, className) => {
     const element = document.createElement(tag);

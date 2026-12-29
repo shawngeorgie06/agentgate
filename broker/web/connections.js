@@ -42,7 +42,7 @@ export async function renderConnections(container, api) {
   }
 
   // The account is shared, so replacing one that works needs a tick first. There is nothing to replace without one.
-  function connectForm(service, name, connected, fields, submitText, submit) {
+  function connectForm(connected, fields, submitText, submit) {
     const form = element('form', undefined, 'connection-form'), send = element('button', submitText, 'primary'); send.type = 'submit';
     let agreed = null;
     form.append(...fields);
@@ -54,7 +54,7 @@ export async function renderConnections(container, api) {
     form.append(send);
     form.addEventListener('submit', async event => {
       event.preventDefault(); send.disabled = true;
-      try { await submit(); }
+      try { await submit(Boolean(agreed?.checked)); }
       catch (error) { setMessage(error.message, true); }
       finally { send.disabled = Boolean(agreed && !agreed.checked); }
     });
@@ -64,9 +64,9 @@ export async function renderConnections(container, api) {
 
   function googleForm(service, name, connected) {
     const hint = service === 'calendar' ? [element('p', 'Calendar has its own Google sign-in, separate from Gmail.', 'hint')] : [];
-    return connectForm(service, name, connected, hint, `Connect ${name}`, async () => {
+    return connectForm(connected, hint, `Connect ${name}`, async replace => {
       setMessage('Opening Google sign-in…');
-      await post(`${service}-reconnect`);
+      await post(`${service}-reconnect`, {replace});
       setMessage('Finish signing in with Google. This page shows the result.');
       pollReconnect(service);
     });
@@ -78,10 +78,10 @@ export async function renderConnections(container, api) {
     docs.href = 'https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token';
     const label = element('label', 'GitHub token'), input = element('input');
     input.type = 'password'; input.name = 'token'; input.autocomplete = 'new-password'; input.required = true; input.maxLength = 4096; label.append(input);
-    return connectForm('github', 'GitHub', connected, [hint, docs, label], 'Connect GitHub', async () => {
+    return connectForm(connected, [hint, docs, label], 'Connect GitHub', async replace => {
       const token = input.value; input.value = '';
       setMessage('Checking the GitHub token…');
-      await post('github-connect', {token});
+      await post('github-connect', {token, replace});
       setMessage('GitHub connected.'); await refresh();
     });
   }
@@ -97,9 +97,13 @@ export async function renderConnections(container, api) {
     if (service.error) card.append(element('p', `${service.error}${account ? ` The saved account is ${account}.` : ''}`));
     else if (account) card.append(element('p', `Connected as ${account}`));
     if (connected) {
-      // A temporary grant goes before the saved permission.
-      const now = agent => Object.entries({...agent.permissions, ...Object.fromEntries((agent.temporary_grants || []).map(grant => [grant.resource, grant.permission]))});
-      const users = (service.agents || []).filter(agent => now(agent).some(([, permission]) => permission !== 'deny')).map(agent => agent.name);
+      const mayUse = agent => {
+        // A temporary grant goes before the saved permission.
+        const now = {...agent.permissions, ...Object.fromEntries((agent.temporary_grants || []).map(grant => [grant.resource, grant.permission]))};
+        // Sending opens the draft first, so it is refused without access to drafts.
+        return Object.entries(now).some(([resource, permission]) => permission !== 'deny' && !(resource === 'gmail:send' && now['gmail:draft'] === 'deny'));
+      };
+      const users = (service.agents || []).filter(mayUse).map(agent => agent.name);
       card.append(element('p', users.length ? `Agents that may use it or ask to: ${users.join(', ')}.` : 'No agent may use it.', 'hint'));
     }
     card.append(GOOGLE.has(id) ? googleForm(id, name, connected) : githubForm(connected));
@@ -109,7 +113,7 @@ export async function renderConnections(container, api) {
 
   async function disconnect(service, event) {
     const label = LABELS[service] || service;
-    if (!window.confirm(`Disconnect ${label}? AgentGate deletes its saved sign-in, and no agent can use ${label} until you connect it again. To also end the permission at ${label}, remove AgentGate in your account settings there.`)) return;
+    if (!window.confirm(`Disconnect ${label}? AgentGate deletes its saved sign-in, and no agent can use ${label} until you connect it again. ${service === 'github' ? 'The token itself keeps working until you delete it in your GitHub settings.' : 'To also end the permission at Google, remove AgentGate in your Google account settings.'}`)) return;
     const control = event.currentTarget;
     control.disabled = true;
     setMessage(`Disconnecting ${label}…`);

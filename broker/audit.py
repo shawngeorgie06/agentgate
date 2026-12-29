@@ -51,10 +51,15 @@ def _claimed(line: bytes) -> int | None:
 
 def _missing(first: int, end: int, changed: set) -> str | None:
     """Which records up to ``end`` are gone, in words. A changed one is still there and was reported already."""
-    gone = [number for number in range(first, end + 1) if number not in changed]
+    gone, start = [], first
+    for number in [*sorted(n for n in changed if n is not None and first <= n <= end), end + 1]:
+        if number > start:
+            gone.append((start, number - 1))
+        start = number + 1
     if not gone:
         return None
-    return f"record {gone[0]} is missing" if len(gone) == 1 else f"records {gone[0]} to {gone[-1]} are missing"
+    words = ", ".join(str(a) if a == b else f"{a} to {b}" for a, b in gone)
+    return f"record {words} is missing" if words.isdigit() else f"records {words} are missing"
 
 
 def _tail(path: str, limit: int) -> list[dict]:

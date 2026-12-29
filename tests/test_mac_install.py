@@ -53,8 +53,9 @@ def test_the_notifier_is_a_separate_app_without_the_unlock_settings(tmp_path):
         return compiler(args, **kwargs)
     app = build_notifier(project, tmp_path / 'config', tmp_path / 'AgentGate Notifier.app', runner=record)
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
-    assert (info['CFBundleIdentifier'], info['CFBundleName'], info['LSUIElement']) == ('com.agentgate.notifier', 'AgentGate', True)
+    assert (info['CFBundleIdentifier'], info['CFBundleName'], info['LSUIElement']) == ('com.agentgate.notifications', 'AgentGate', True)
     assert json.loads((app / 'Contents/Resources/settings.json').read_text()) == {
         'config_dir': str(tmp_path / 'config'), 'port': 8765}
     assert 'UserNotifications' in commands[0] and 'Security' not in commands[0]
-    assert 'com.agentgate.notifier' in commands[1]
+    assert 'com.agentgate.notifications' in commands[1]
+    assert commands[-1][0].endswith('/lsregister') and commands[-1][1:] == ['-f', str(app)]

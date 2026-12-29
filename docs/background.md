@@ -32,7 +32,7 @@ A small separate app, **AgentGate Notifier.app**, lets the background service te
 .venv/bin/python -m broker.mac_install --notifier --project-dir "$PWD" --config-dir "$HOME/.config/agentgate" --output "$HOME/Applications/AgentGate Notifier.app"
 ```
 
-In AgentGate, open **Approvals**, choose **Turn on Mac notifications**, and choose **Allow** if macOS asks. They are off until you do this. To stop them, use the same button.
+In AgentGate, open **Approvals**, choose **Turn on Mac notifications**, and choose **Allow** when macOS asks. You can take your time to answer. If you chose Don't Allow, change it in **System Settings → Notifications → AgentGate**. They are off until you do this. To stop them, use the same button.
 
 - A notification shows the agent, the access it wants and when the request expires, never the content. It can appear on a locked screen, depending on your macOS settings.
 - It cannot approve or deny anything. Click it to open Approvals in your browser and review the request there.

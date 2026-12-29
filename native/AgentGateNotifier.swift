@@ -50,7 +50,12 @@ final class Delegate: NSObject, NSApplicationDelegate {
         let center = UNUserNotificationCenter.current()
         switch command {
         case "authorize":
-            center.requestAuthorization(options: [.alert, .sound]) { granted, _ in exit(granted ? 0 : blocked) }
+            center.requestAuthorization(options: [.alert, .sound]) { granted, error in
+                if granted { exit(0) }
+                if let error = error { FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8)) }
+                // Refused by the owner, or never asked because macOS does not accept this app.
+                center.getNotificationSettings { exit($0.authorizationStatus == .denied ? blocked : failed) }
+            }
         case "post":
             let data = FileHandle.standardInput.readData(ofLength: 4096)
             guard let message = try? JSONDecoder().decode(Message.self, from: data) else { exit(invalid) }

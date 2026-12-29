@@ -23,13 +23,14 @@ CHECK_SECONDS = 1
 # A burst of requests makes one sound, not twenty.
 ALERT_GAP_SECONDS = 10
 HELPER_TIMEOUT_SECONDS = 15
-# macOS asks the owner the first time, and they may take a while to answer.
-AUTHORIZE_TIMEOUT_SECONDS = 90
+# How long the app page waits for the owner to answer macOS. The question itself is never cut short:
+# macOS takes that as a refusal and does not ask again.
+AUTHORIZE_WAIT_SECONDS = 20
 NAME_LIMIT = 64
 BLOCKED_EXIT = 3
 BLOCKED = 'macOS is blocking notifications from AgentGate. Allow them in System Settings → Notifications → AgentGate.'
 FAILED = 'AgentGate could not show a Mac notification. Keep the app open, or rebuild the notification app.'
-UNANSWERED = 'macOS is waiting for your answer. Allow notifications from AgentGate, then turn this on again.'
+UNANSWERED = 'macOS is asking whether AgentGate may send notifications. Choose Allow, and they turn on by themselves.'
 
 
 class NotifierError(Exception):
@@ -72,6 +73,7 @@ class MacNotifier:
         self._enabled = self._read_enabled()
         self._problem = None
         self._task = None
+        self._asking = None
         self._lock = asyncio.Lock()
         self._stopped = False
 
@@ -79,7 +81,7 @@ class MacNotifier:
         """None when the notification app is not installed."""
         if not self._installed():
             return None
-        return {'enabled': self._enabled, 'problem': self._problem if self._enabled else None}
+        return {'enabled': self._enabled, 'problem': self._problem}
 
     async def start(self):
         async with self._lock:
@@ -89,21 +91,39 @@ class MacNotifier:
     async def stop(self):
         # Without the lock: shutdown must not wait for the owner to answer macOS.
         self._stopped = True
+        if self._asking is not None:
+            self._asking.cancel()
+            await asyncio.gather(self._asking, return_exceptions=True)
         await self._stop_watching()
 
     async def enable(self):
-        async with self._lock:
-            code = await self._run('authorize', timeout=AUTHORIZE_TIMEOUT_SECONDS)
-            if code != 0:
-                raise NotifierError({BLOCKED_EXIT: BLOCKED, None: UNANSWERED}.get(code, FAILED))
-            self._save_enabled(True)
-            self._problem = None
-            self._start_watching()
+        if self._asking is None or self._asking.done():
+            self._asking = asyncio.create_task(self._ask_macos())
+        await asyncio.wait({self._asking}, timeout=AUTHORIZE_WAIT_SECONDS)
+        if not self._asking.done():
+            self._problem = UNANSWERED
+        if not self._enabled:
+            raise NotifierError(self._problem or FAILED)
         return self.status()
+
+    async def _ask_macos(self):
+        code = await self._run('authorize', timeout=None)
+        async with self._lock:
+            if code != 0:
+                self._problem = BLOCKED if code == BLOCKED_EXIT else FAILED
+                return
+            self._problem = None
+            try:
+                self._save_enabled(True)
+            except OSError:
+                self._problem = FAILED
+                return
+            self._start_watching()
 
     async def disable(self):
         async with self._lock:
             self._save_enabled(False)
+            self._problem = None
             await self._stop_watching()
         return self.status()
 

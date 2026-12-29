@@ -15,6 +15,9 @@ import uuid
 from broker.config import ConfigError
 from broker.mac_service import LABEL, generate_plist
 
+LSREGISTER = ('/System/Library/Frameworks/CoreServices.framework/Frameworks/'
+              'LaunchServices.framework/Support/lsregister')
+
 
 def _run(args, runner, action):
     try:
@@ -35,8 +38,11 @@ def build_app(project_dir, config_dir, output, port=8765, *, runner=None):
 
 def build_notifier(project_dir, config_dir, output, port=8765, *, runner=None):
     """The app that shows approval notifications. It cannot read the saved unlock."""
-    return _build(project_dir, config_dir, output, port, 'AgentGateNotifier', 'com.agentgate.notifier',
-                  ['Cocoa', 'UserNotifications'], runner, settings={}, metadata={'LSUIElement': True})
+    app = _build(project_dir, config_dir, output, port, 'AgentGateNotifier', 'com.agentgate.notifications',
+                 ['Cocoa', 'UserNotifications'], runner, settings={}, metadata={'LSUIElement': True})
+    # macOS refuses notifications, without asking the owner, from an app it does not know yet.
+    _run([LSREGISTER, '-f', str(app)], runner, 'register')
+    return app
 
 
 def _build(project_dir, config_dir, output, port, executable, identifier, frameworks, runner, *, settings, metadata):

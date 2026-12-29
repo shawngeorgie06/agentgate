@@ -20,8 +20,8 @@ command = sys.argv[1]
 message = sys.stdin.read()
 with open(folder + '/calls', 'a') as calls:
     calls.write(json.dumps([command, json.loads(message) if message else None, sorted(os.environ)]) + '\\n')
-if os.path.exists(folder + '/hang-' + command):
-    time.sleep(60)
+while os.path.exists(folder + '/hang-' + command):
+    time.sleep(0.02)
 code = folder + '/exit-' + command
 sys.exit(int(open(code).read()) if os.path.exists(code) else 0)
 '''
@@ -167,16 +167,29 @@ async def test_notifications_macos_refuses_are_not_turned_on(folder, code, reaso
     assert str(error.value) == reason and notifier.status()['enabled'] is False
 
 
-async def test_no_answer_to_macos_is_not_a_yes_and_does_not_hold_up_shutdown(folder, monkeypatch):
+async def test_a_late_answer_to_macos_still_counts(folder, monkeypatch):
+    monkeypatch.setattr(module, 'AUTHORIZE_WAIT_SECONDS', 0.2)
+    (folder / 'hang-authorize').touch()
+    notifier = make(folder)
+    for _ in range(2):  # clicking again waits for the same question
+        with pytest.raises(NotifierError, match='Choose Allow'):
+            await notifier.enable()
+    assert notifier.status() == {'enabled': False, 'problem': module.UNANSWERED}
+    assert len(calls(folder, 'authorize')) == 1
+    (folder / 'hang-authorize').unlink()
+    await until(lambda: notifier.status() == {'enabled': True, 'problem': None})
+    await notifier.stop()
+
+
+async def test_an_open_question_does_not_hold_up_shutdown(folder, monkeypatch):
     (folder / 'hang-authorize').touch()
     notifier = make(folder)
     enabling = asyncio.create_task(notifier.enable())
     await until(lambda: calls(folder, 'authorize'))
     await asyncio.wait_for(notifier.stop(), 2)
-    enabling.cancel()
-    monkeypatch.setattr(module, 'AUTHORIZE_TIMEOUT_SECONDS', 0.3)
-    with pytest.raises(NotifierError, match='waiting for your answer'):
-        await make(folder).enable()
+    with pytest.raises(NotifierError):
+        await enabling
+    assert make(folder).status()['enabled'] is False
 
 
 async def test_a_failure_is_reported_once_and_never_touches_the_request(folder):

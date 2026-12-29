@@ -583,13 +583,33 @@ async def test_access_that_goes_away_does_not_wait_for_a_movement(tmp_path):
         }""") == [2, 1, 1]
 
 
-async def test_a_service_that_could_not_be_checked_is_not_called_connected(tmp_path):
+async def test_choosing_a_request_on_a_phone_brings_it_into_view(tmp_path):
+    async with opened_app(tmp_path, width=375) as app:
+        page = app.page
+        waiting = [asyncio.create_task(app.broker.approvals.submit(f'agent-{number}', f'key-{number}', 60)) for number in range(20)]
+        await expect(page.locator('.map-request')).to_have_count(20)
+        heading = page.locator('#approval-card h2')
+        assert (await heading.bounding_box())['y'] > 900
+        await page.locator('.map-request', has_text='key-1').first.click()
+        await expect(heading).to_be_focused()
+        await expect(heading).to_be_in_viewport()
+        await expect(page.locator('#approval-card')).to_contain_text('key-1')
+        # A second tap where the page just moved must not answer it.
+        assert await page.locator('#approval-card .actions button').evaluate_all('buttons => buttons.every(b => b.disabled)')
+        await expect(page.get_by_role('button', name='Approve access')).to_be_enabled()
+        for task in waiting:
+            task.cancel()
+
+
+@pytest.mark.parametrize('status, error', [('unavailable', 'GitHub account status could not be checked.'),
+                                           ('needs_reconnect', 'GitHub authorization needs renewal.')])
+async def test_a_service_that_could_not_be_checked_is_not_called_connected(tmp_path, status, error):
     async with opened_app(tmp_path) as app:
         await app.page.route('**/api/connections', lambda route: route.fulfill(json={'ok': True, 'data': {'services': [
-            {'service': 'github', 'status': 'unavailable', 'account': {'login': 'octocat'}, 'agents': [], 'reconnecting': False,
-             'error': 'GitHub account status could not be checked.'}]}}))
+            {'service': 'github', 'status': status, 'account': {'login': 'octocat'}, 'agents': [], 'reconnecting': False,
+             'error': error}]}}))
         await app.page.click('[data-view=agents]')
         await app.page.click('[data-view=connections]')
         card = app.page.locator('.connection-card')
-        await expect(card).to_contain_text('GitHub account status could not be checked. The saved account is octocat.')
+        await expect(card).to_contain_text(error + ' The saved account is octocat.')
         await expect(card).not_to_contain_text('Connected as')

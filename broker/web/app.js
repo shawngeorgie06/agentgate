@@ -108,7 +108,26 @@ async function loadDrafts(pageToken = null) {
   }
 }
 let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessGeneration = 0, accessLoading = 0, waitingNow = [], lastUse = null;
-function selectApproval(id) { selectedApproval = id; if (activeView !== 'approvals') showView('approvals'); pollStatus().catch(e => notice(e.message, true)); }
+let bring = null;  // the request the operator just chose, until it is on screen
+function hold(actions) {
+  const buttons = [...actions.children]; if (buttons.some(b => b.disabled)) return;
+  buttons.forEach(b => b.disabled = true);
+  setTimeout(() => buttons.forEach(b => b.disabled = false), 1000);
+}
+function showChosen() {
+  if (!bring) return;
+  const heading = document.querySelector('#approval-card h2');
+  if (bring === pendingId && heading) {
+    const {top, bottom} = heading.getBoundingClientRect();
+    if (top < 0 || bottom > innerHeight) {
+      // On a phone the request is below the map. The page moves under the finger, so a second tap must not answer it.
+      hold(document.querySelector('#approval-card .actions'));
+      heading.tabIndex = -1; heading.focus({preventScroll: true}); $('approval-card').scrollIntoView({block: 'start'});
+    }
+    bring = null;
+  } else if (!waitingNow.some(item => item.id === bring)) bring = null;
+}
+function selectApproval(id) { selectedApproval = bring = id; if (activeView !== 'approvals') showView('approvals'); pollStatus().catch(e => notice(e.message, true)); }
 const map = createMap($('map'), {
   onRequest: selectApproval, onMore: () => showView('agents'),
   onAgent: id => {
@@ -249,8 +268,7 @@ function renderApproval(pending, waiting = []) {
   }
   if (replaced) {
     // The previous request went away by itself: do not let a click meant for it answer this one.
-    const buttons = [...actions.children]; buttons.forEach(b => b.disabled = true);
-    setTimeout(() => buttons.forEach(b => b.disabled = false), 1000);
+    hold(actions);
   }
   card.append(actions); target.append(card);
 }
@@ -361,7 +379,7 @@ async function pollStatus() {
     problem.hidden = !problemText;
     currentMode = status.mode; $('mode-button').disabled = false;
     $('mode-label').textContent = status.mode === 'auto' ? 'Agents follow your saved permissions' : 'Agents ask you every time'; $('mode-button').textContent = status.mode === 'auto' ? 'Ask me every time' : 'Use my permissions';
-    waitingNow = status.waiting; notifications.update(status.waiting, status.mac_notifications, changes); renderApproval(status.pending, status.waiting); updateMap();
+    waitingNow = status.waiting; notifications.update(status.waiting, status.mac_notifications, changes); renderApproval(status.pending, status.waiting); updateMap(); showChosen();
     const due = ++polls % 4 === 0 || !access.known || waitingNow.some(item => item.agent !== 'operator' && !access.agents.some(agent => agent.id === item.agent));
     // One at a time: replacing a stalled refresh would also discard its timeout, and leave old access on the map.
     if (due && !accessLoading) loadAccess();

@@ -105,6 +105,16 @@ async def test_the_hour_that_happens_twice_names_its_zone():
     assert reply.splitlines()[1:] == ['- 1:45 AM EDT to 1:15 AM EST: Swap', '- 11:00 PM to 11:30 PM: Late']
 
 
+async def test_a_time_without_an_offset_uses_the_zone_the_event_names():
+    event = timed('Tokyo call', '2027-01-01T09:00:00', '2027-01-01T10:00:00')
+    for side in ('start', 'end'):
+        event[side]['timeZone'] = 'Asia/Tokyo'
+    reply, _ = await ask(CalendarStub([event]), 'my calendar tomorrow')
+    assert reply.splitlines()[1] == '- 7:00 PM to 8:00 PM: Tokyo call'
+    event['end']['timeZone'] = 'Nowhere/Unknown'
+    assert (await ask(CalendarStub([event]), 'my calendar tomorrow'))[0] == CALENDAR_FAILED_MESSAGE
+
+
 async def test_titles_carry_no_links_or_hidden_formatting():
     title = 'Pay \u202enow\u202c\u200b https://evil.example/x?y=1 or WWW.evil.example \U0001f469\u200d\U0001f4bb \u2764\ufe0f'
     reply, _ = await ask(CalendarStub([all_day(title, '2026-12-30', '2026-12-31')]), 'my calendar')
@@ -165,6 +175,7 @@ async def test_a_long_day_fits_one_text_and_shows_it_was_cut():
 @pytest.mark.parametrize('calendar', [
     CalendarStub(ok=False), None,
     CalendarStub([timed('Fine', '2026-12-30T09:00:00-05:00', '2026-12-30T10:00:00-05:00'), {'id': 'x', 'start': {}, 'end': {}}]),
+    CalendarStub([timed('No zone', '2026-12-30T09:00:00', '2026-12-30T10:00:00')]),
     CalendarStub([timed('Bad', 'soon', 'later')]), CalendarStub([None]),
 ])
 async def test_a_failed_or_unreadable_lookup_never_looks_like_a_free_day(calendar):

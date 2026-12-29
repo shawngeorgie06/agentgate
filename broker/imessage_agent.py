@@ -11,6 +11,7 @@ import json
 import unicodedata
 from html.parser import HTMLParser
 from email.utils import getaddresses, parsedate_to_datetime
+from zoneinfo import ZoneInfo
 
 from broker.imessage_approval_text import invisible
 
@@ -258,6 +259,12 @@ def _clock_time(moment, zone) -> str:
     return f'{text} {moment.tzname()}' if twice else text
 
 
+def _moment(value):
+    """When a timed event starts or ends. Google may give the UTC offset or only name the event's time zone."""
+    moment = dt.datetime.fromisoformat(value['dateTime'].replace('Z', '+00:00'))
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=ZoneInfo(value['timeZone']))
+
+
 def _event_line(event, first, after_last, zone):
     """(sort key, day, line) for one event in the user's own time zone, or None when it is not on these days."""
     start, end = event.get('start'), event.get('end')
@@ -272,8 +279,7 @@ def _event_line(event, first, after_last, zone):
                 return None
             through = f' (through {_day_name(ends - dt.timedelta(days=1))})' if (ends - begins).days > 1 else ''
             return (max(begins, first), 0, 0), max(begins, first), f'- All day: {title}{through}'
-        begins, ends = (dt.datetime.fromisoformat(value['dateTime'].replace('Z', '+00:00')).astimezone(zone)
-                        for value in (start, end))
+        begins, ends = (_moment(value).astimezone(zone) for value in (start, end))
         opens = _day_start(first, zone)
         if begins.date() >= after_last or (ends.timestamp() <= opens and begins.timestamp() < opens):
             return None

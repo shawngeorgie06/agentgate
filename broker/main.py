@@ -18,7 +18,7 @@ from broker.approval import ApprovalQueue
 from broker.audit import AuditLogger
 from broker.config import Config, ConfigError
 from broker.console import console_loop, open_terminal
-from broker.credential_store import CredentialStore, CredentialDecryptionError
+from broker.credential_store import CredentialStore, CredentialDecryptionError, CredentialVersionError
 from broker.mcp_server import Broker, build_mcp
 from broker.http_auth import RegistryTokenVerifier, read_token_file
 from broker.agent_registry import AgentRegistry, AgentRegistryError
@@ -53,15 +53,23 @@ def open_vault(path: str, master_password: str) -> CredentialStore:
         store.verify()
     except ConfigError:
         raise
+    except CredentialVersionError as exc:
+        raise ConfigError(str(exc)) from None
     except OSError:
         raise ConfigError(f'Could not open the saved credentials at {path}. Check who owns it.') from None
     except (CredentialDecryptionError, Argon2Error, KeyError, ValueError, TypeError, AttributeError):
         raise ConfigError('Could not unlock saved credentials. Enter the original AgentGate master password; if it is correct, the credential file may be damaged.') from None
+    try:
+        store.bind_names()
+    except (OSError, CredentialDecryptionError):
+        # The old file is untouched and still works, so this must not stop the broker.
+        print('[AgentGate] warning: could not update the saved credentials to the newer format. '
+              'AgentGate will try again the next time it starts.', file=sys.stderr)
     return store
 
 
-def build_broker(config: Config, master_password: str) -> Broker:
-    store = open_vault(config.credentials_path, master_password)
+def build_broker(config: Config, master_password: str, vault: str | None = None) -> Broker:
+    store = open_vault(vault or os.path.realpath(config.credentials_path), master_password)
     from broker.policy_engine import PolicyEngine
     return Broker(
         config=config,
@@ -98,7 +106,7 @@ def format_status_line(broker: Broker) -> str:
 
 
 async def _run_locked(
-    config: Config | None = None, *, http: bool = False,
+    config: Config | None = None, *, vault: str | None = None, http: bool = False,
     port: int = 8765, token_file: str | None = None,
     operator_token_file: str | None = None, open_app: bool = True,
     bootstrap_agent: str = 'agentgate-local', stdio_agent: str = 'agentgate-local',
@@ -140,12 +148,12 @@ async def _run_locked(
         if keychain_helper:
             from broker.mac_keychain import read_password, KeychainError
             try:
-                master_password = await asyncio.to_thread(read_password, keychain_helper, config.credentials_path)
+                master_password = await asyncio.to_thread(read_password, keychain_helper, vault or config.credentials_path)
             except KeychainError:
                 raise ConfigError('Could not unlock AgentGate with macOS Keychain. Open AgentGate to set up or unlock access.') from None
         else:
             master_password = resolve_master_password(config)
-        broker = build_broker(config, master_password)
+        broker = build_broker(config, master_password, vault)
         broker.agent_registry = registry
         if registry is not None:
             broker.bootstrap_credential = (bootstrap_agent, Path(token_file).expanduser().absolute())
@@ -241,9 +249,10 @@ async def run(
 ) -> None:
     from broker.process_lock import CredentialProcessLock
     config = config or Config.from_env()
-    lock_path = str(Path(config.credentials_path).expanduser().resolve()) + '.broker.lock'
-    with CredentialProcessLock(lock_path):
-        await _run_locked(config, http=http, port=port, token_file=token_file,
+    # Follow links once, so the file that is locked, unlocked and saved is the same one even if a link changes meanwhile.
+    vault = os.path.realpath(config.credentials_path)
+    with CredentialProcessLock(vault + '.broker.lock'):
+        await _run_locked(config, vault=vault, http=http, port=port, token_file=token_file,
                           operator_token_file=operator_token_file, open_app=open_app,
                           bootstrap_agent=bootstrap_agent, stdio_agent=stdio_agent,
                           keychain_helper=keychain_helper)

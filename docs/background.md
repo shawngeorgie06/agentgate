@@ -48,6 +48,10 @@ It is a separate app so that building it never changes AgentGate.app, whose sign
 2. Run `.venv/bin/python -m cli.commands password-change` with `CREDENTIALS_PATH` set to `~/.config/agentgate/credentials.json`. Enter the current password, then the new one twice.
 3. Choose **Enable automatic startup**, then **Set up saved unlock…** and enter the new password. Until you do, the service pauses because its saved password is out of date.
 
+## Older credential files
+
+The first time this version of AgentGate starts, it saves the credential file in a newer format that ties each entry to its name. Your accounts, keys and master password stay the same. An older AgentGate cannot open the file after that, so to go back you need a copy made before the update. If the file cannot be saved, AgentGate prints a warning, keeps using the old one and tries again at the next start.
+
 ## Build and install
 
 The existing Gmail/GitHub setup and private credentials are reused. Developers can build the opener and install its definition with:

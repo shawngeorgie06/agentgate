@@ -10,12 +10,6 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 | Finish checking Google Calendar against a live account | Sign-in, listing and event creation have worked on a real account. Free/busy and the "result uncertain" path have only run against fakes | S |
 | Run the macOS checks on a real Mac | The Keychain, Apple Intelligence, Messages and LaunchAgent paths need hardware that CI may not provide | S |
 
-## Next: make daily use safer and easier
-
-| Item | Why | Size |
-|---|---|---|
-| Prune old request IDs | Each write adds an ID that is kept forever and rewritten on every write. Needs an age limit that still prevents duplicates | S |
-
 ## Later: more capability
 
 | Item | Why | Size |
@@ -29,7 +23,6 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 
 | Item | Why | Size |
 |---|---|---|
-| Bind each vault entry to its name | Entries are encrypted but not tied to their names, so someone who can edit the file could swap two. Needs a vault migration | M |
 | Tamper-evident audit log | Chaining each entry to the previous one would reveal edits and deletions | M |
 | Run the Docker image as a non-root user | Limits the damage from a flaw in the broker. Existing volumes need an ownership change | S |
 
@@ -42,5 +35,6 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 
 ## Not planned
 
+- **Forgetting old request IDs.** Each one stops a write from happening twice. Keeping 10,000 of them takes under 1 MB and about 20 ms per write, so an age limit would give up safety for nothing.
 - **Automatic retry of sends, issues or events.** The broker cannot tell a lost reply from a failed request, and a duplicate email is worse than a manual check.
 - **Remote access to the operator app.** It is built for the local machine only.

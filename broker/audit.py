@@ -40,6 +40,23 @@ def _read_end(path: str) -> bytes:
         return b""
 
 
+def _claimed(line: bytes) -> int | None:
+    """The number that a changed record gives itself. One that was cut short gives none."""
+    try:
+        number = json.loads(line)["number"]
+        return number if type(number) is int else None
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def _missing(first: int, end: int, changed: set) -> str | None:
+    """Which records up to ``end`` are gone, in words. A changed one is still there and was reported already."""
+    gone = [number for number in range(first, end + 1) if number not in changed]
+    if not gone:
+        return None
+    return f"record {gone[0]} is missing" if len(gone) == 1 else f"records {gone[0]} to {gone[-1]} are missing"
+
+
 def _tail(path: str, limit: int) -> list[dict]:
     try:
         with Path(path).open("rb") as stream:
@@ -240,7 +257,7 @@ class AuditLogger:
     def _look_through(self, streams: list, saved: dict | None, end: dict | None, result: dict) -> None:
         problems, last = result["problems"], None
         first = end["starts"][0] if end else None  # later than 1 once the oldest files were deleted
-        changed = 0  # since the last good record: each of these explains one number that is not there
+        changed = set()  # the numbers that changed records gave themselves since the last good one
         for name, stream, size in streams:
             for position, line in enumerate(stream, 1):
                 size -= len(line)
@@ -252,7 +269,7 @@ class AuditLogger:
                 if number is None:
                     if b'"seal"' in line:
                         problems.append(f"{where}: this record was changed.")
-                        changed += 1
+                        changed.add(_claimed(line))
                     elif last is None and line.strip():
                         result["unsealed"] += 1  # from before there were seals, if there were this many
                     elif line.strip():
@@ -262,19 +279,19 @@ class AuditLogger:
                 result["checked"] += 1
                 if last is None:
                     result["since"] = json.loads(line)["timestamp"]
-                    if first is not None and number > first + changed:
-                        problems.append(f"{where}: this is record {number}, and the ones before it are missing.")
-                elif number > last + 1 + changed:
-                    gone = f"record {last + 1} is" if number == last + 2 else f"records {last + 1} to {number - 1} are"
-                    problems.append(f"{where}: {gone} missing before this one.")
-                elif 0 < number <= last:
+                    gone = first is not None and _missing(first, number - 1, changed)
+                else:
+                    gone = _missing(last + 1, number - 1, changed)
+                if gone:
+                    problems.append(f"{where}: {gone} before this one.")
+                if last is not None and 0 < number <= last:
                     problems.append(f"{where}: record {number} is here again, or out of order.")
                     continue
                 if number == 0:
                     problems.append(f"{where}: the numbers start again here, because the file that says where the log "
                                     "ends was missing or changed. Records from before this may be missing too. "
                                     "Moving or deleting the log does this as well.")
-                last, changed = number, 0
+                last, changed = number, set()
         last = last or 0
         before = end["before"] if first == 1 else 0  # they went with the file that held record 1
         if first is not None and result["unsealed"] > before:
@@ -287,9 +304,9 @@ class AuditLogger:
                                ". AgentGate still knew, and puts it right with the next record."))
         elif saved["number"] < end["number"] or last > end["number"] + 1:
             problems.append("The file that says where the log ends is an older copy.")
-        if end is not None and last + changed < end["number"]:
-            problems.append(f"The newest records are missing. The log should end with record {end['number']}, "
-                            + (f"but ends with record {last}." if last else "but none is left."))
+        gone = end and _missing(last + 1, end["number"], changed)
+        if gone:
+            problems.append(f"At the end of the log, {gone}.")
 
     @contextmanager
     def _exclusive(self):

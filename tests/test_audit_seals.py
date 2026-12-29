@@ -67,20 +67,22 @@ def test_a_changed_record_is_found(tmp_path, change):
     put(tmp_path, [*rows[:2], change(rows[2]), *rows[3:]])
     for one in (logger, fresh(tmp_path)):
         found = problems(one)
-        assert len(found) == 1 and 'line 3: this record was changed' in found[0]
+        assert 'line 3: this record was changed' in found[0]
+        # One edit is one problem, unless the record no longer says which one it was.
+        assert found[1:] in ([], ['audit.log, line 4: record 3 is missing before this one.'])
     put(tmp_path, [*rows[:1], change(rows[2]), *rows[3:]])  # and one removed
-    assert ['records 2 to 3 are missing' in text for text in problems(logger)] == [False, True]
+    assert ['missing' in text for text in problems(logger)] == [False, True]
     for place in (0, 4):
         put(tmp_path, [*rows[:place], change(rows[2]), *rows[place + 1:]])
-        assert len(problems(logger)) == 1
+        assert 'this record was changed' in problems(logger)[0] and len(problems(logger)) <= 3
 
 
 def test_removed_moved_and_added_records_are_found(tmp_path):
     logger, rows = filled(tmp_path), lines(tmp_path)
-    for left, words in ((rows[3:], 'record 4, and the ones before it are missing'),
+    for left, words in ((rows[3:], 'line 1: records 1 to 3 are missing before this one'),
                         (rows[:1] + rows[3:], 'records 2 to 3 are missing'),
-                        (rows[:3], 'should end with record 5, but ends with record 3'),
-                        ([], 'none is left'),
+                        (rows[:3], 'At the end of the log, records 4 to 5 are missing'),
+                        ([], 'At the end of the log, records 1 to 5 are missing'),
                         ([rows[0], rows[0], *rows[1:]], 'record 1 is here again'),
                         ([*rows[:2], '{"agent": "a"}\n', *rows[2:]], 'line 3: this was not written by this AgentGate')):
         put(tmp_path, left)
@@ -91,7 +93,7 @@ def test_removed_moved_and_added_records_are_found(tmp_path):
     assert ['1 of the older records without a seal was added' in text for text in problems(logger)] == [True]
     stripped = [json.dumps({k: v for k, v in json.loads(row).items() if k not in ('number', 'seal')}) + '\n' for row in rows]
     put(tmp_path, [*stripped[:2], *rows[2:]])  # posing as records from before there were seals
-    assert ['ones before it are missing' in text for text in problems(logger)] == [True, False]
+    assert ['records 1 to 2 are missing' in text for text in problems(logger)] == [True, False]
 
 
 def test_writing_on_does_not_cover_up_a_removal(tmp_path):
@@ -108,7 +110,7 @@ def test_an_older_copy_put_back_while_running_is_found(tmp_path):
     write(logger)
     for name, data in old.items():
         (tmp_path / name).write_bytes(data)
-    assert 'should end with record 3' in problems(logger)[-1]
+    assert 'At the end of the log, record 3 is missing' in problems(logger)[-1]
     write(logger)
     assert 'record 3 is missing' in problems(fresh(tmp_path))[0]
 
@@ -173,6 +175,17 @@ def test_a_record_cut_short_does_not_spoil_the_next_one(tmp_path):
     assert ['cut short' in text for text in problems(logger)] == [True]
 
 
+def test_a_record_cut_short_does_not_hide_a_removal(tmp_path):
+    filled(tmp_path, 1)
+    with open(tmp_path / 'audit.log', 'a') as stream:
+        stream.write(lines(tmp_path)[0].replace('"number": 1', '"number": 2')[:-20])
+    logger = fresh(tmp_path)
+    write(logger), write(logger)
+    assert len(problems(logger)) == 1
+    put(tmp_path, lines(tmp_path)[:2] + lines(tmp_path)[3:])
+    assert ['record 2 is missing' in text for text in problems(logger)] == [False, True]
+
+
 def test_records_from_before_there_were_seals_are_only_counted(tmp_path):
     path = str(tmp_path / 'audit.log')
     write(AuditLogger(path)), write(AuditLogger(path))
@@ -205,7 +218,7 @@ def test_seals_survive_moving_files_aside(tmp_path, monkeypatch):
     kept = oldest.read_text()
     oldest.write_text(''.join(kept.splitlines(keepends=True)[1:]))
     for one in (logger, fresh(tmp_path)):
-        assert ['the ones before it are missing' in text for text in problems(one)] == [True]
+        assert ['is missing before this one' in text for text in problems(one)] == [True]
     oldest.write_text('{"agent": "a"}\n' + kept)
     assert ['without a seal was added' in text for text in problems(logger)] == [True]
     oldest.write_text(kept)
@@ -389,5 +402,5 @@ def test_log_check_command(tmp_path, capsys):
     assert 'records checked: 2\nnothing was changed' in capsys.readouterr().out
     put(tmp_path, lines(tmp_path)[1:])
     assert commands.run(['log-check'], config=config, master_password='pw') == 1
-    assert 'PROBLEM: audit.log, line 1: this is record 2' in capsys.readouterr().err
+    assert 'PROBLEM: audit.log, line 1: record 1 is missing' in capsys.readouterr().err
     assert broker.store.retrieve(KEY_NAME) not in (tmp_path / 'audit.log').read_text()

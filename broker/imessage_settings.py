@@ -46,7 +46,7 @@ def read_settings(path: Path):
     """Return (settings, error). A missing file means unpaired; anything unsafe fails closed."""
     empty = {'enabled': False, 'paired': None, 'halted': None, 'approvals': False}
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
     except FileNotFoundError:
         return empty, None
     except OSError:

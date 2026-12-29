@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import re
+import signal
 import stat
 import sys
 import threading
@@ -492,6 +493,27 @@ async def test_settings_symlink_is_refused(tmp_path, registry):
     service = make_service(tmp_path, FakeWorld(), Clock(), registry=registry)
     assert service.status()['paired'] is False
     assert service.status()['error'] == svc.ERR_UNREADABLE
+
+
+def test_a_pipe_in_place_of_a_file_does_not_hang_the_start(tmp_path):
+    from broker.imessage_settings import read_settings
+    from broker.imessage_state import MessageLedgerError, _load_or_create_key
+    from broker.imessage_style import TextingStyle
+    pipe = tmp_path / 'pipe'
+    os.mkfifo(pipe, 0o600)
+
+    def hung(*_):
+        raise AssertionError('opening a pipe waited for a writer')
+    before = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(5)
+    try:
+        assert read_settings(pipe)[1] == svc.ERR_UNREADABLE
+        with pytest.raises(MessageLedgerError):
+            _load_or_create_key(pipe)
+        TextingStyle(pipe)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
 
 
 async def test_corrupt_settings_fail_closed(tmp_path, registry):

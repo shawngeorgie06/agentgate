@@ -175,6 +175,12 @@ def test_a_record_cut_short_does_not_spoil_the_next_one(tmp_path):
     assert ['cut short' in text for text in problems(logger)] == [True]
 
 
+def test_only_the_records_that_are_gone_are_called_missing(tmp_path):
+    logger, rows = filled(tmp_path, 9), lines(tmp_path)
+    put(tmp_path, [rows[0], rows[2].replace('key-3', 'key-x'), rows[6].replace('key-7', 'key-x'), rows[8]])
+    assert problems(logger)[-1] == 'audit.log, line 4: records 2, 4 to 6, 8 are missing before this one.'
+
+
 def test_a_record_cut_short_does_not_hide_a_removal(tmp_path):
     filled(tmp_path, 1)
     with open(tmp_path / 'audit.log', 'a') as stream:

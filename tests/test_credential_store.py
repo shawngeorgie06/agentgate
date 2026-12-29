@@ -160,6 +160,20 @@ def test_opening_the_vault_binds_it_and_a_failed_save_does_not_stop_the_broker(t
     assert capsys.readouterr().err == ''
 
 
+def test_a_link_to_the_vault_stays_a_link(tmp_path):
+    from broker.main import open_vault
+    (tmp_path / 'real').mkdir()
+    real, link = tmp_path / 'real' / 'creds.json', tmp_path / 'link.json'
+    older_file(real, {'a': 'one'})
+    link.symlink_to(real)
+    store = open_vault(str(link), 'pw')
+    store.store('b', 'two')
+    store.change_password('new')
+    assert link.is_symlink() and link.resolve() == real
+    assert CredentialStore(str(real), 'new').retrieve('b') == 'two'
+    assert list((tmp_path / 'real').iterdir()) == [real]
+
+
 def test_wrong_password_never_rewrites_an_older_file(tmp_path):
     from broker.config import ConfigError
     from broker.main import open_vault

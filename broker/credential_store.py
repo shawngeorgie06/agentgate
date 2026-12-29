@@ -46,7 +46,8 @@ class CredentialStore:
     def __init__(self, path: str, master_password: str, check_open=None) -> None:
         """check_open gets the descriptor of an existing file before it is read, and raises to refuse it."""
         self._lock = threading.RLock()
-        self._path = path
+        # Saving replaces the file. Follow a link first, or it would replace the link and leave the real file behind.
+        self._path = os.path.realpath(path)
         self._password = master_password.encode("utf-8")
         saved = self._load(check_open)
         self._data = ({"version": _VERSION, "salt": _b64e(os.urandom(_SALT_LEN)), "credentials": {}}

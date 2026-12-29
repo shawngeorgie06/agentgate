@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -114,6 +116,15 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
 
     async def api(request):
         headers = {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
+        if request.method == 'GET' and request.path_params['action'] == 'identity':
+            # Proves to the Mac notification app that this is AgentGate before it opens a page with the key.
+            # The real port is part of the proof, so another program cannot pass on an answer from this one.
+            nonce = request.query_params.get('nonce', '')
+            if not re.fullmatch(r'[0-9a-f]{32}', nonce):
+                return JSONResponse({'ok': False}, status_code=400, headers=headers)
+            port = (request.scope.get('server') or (None, None))[1]
+            proof = hmac.new(operator_token.encode(), f'agentgate-identity:{port}:{nonce}'.encode(), hashlib.sha256)
+            return JSONResponse({'ok': True, 'proof': proof.hexdigest()}, headers=headers)
         supplied = request.headers.get('authorization', '').removeprefix('Bearer ')
         if not secrets.compare_digest(supplied.encode(), operator_token.encode()):
             return JSONResponse({'ok': False, 'reason': 'Open the app from the operator launcher.'}, status_code=401, headers=headers)

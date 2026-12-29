@@ -5,12 +5,15 @@ Skipped when Playwright's Chromium is not installed. CI sets AGENTGATE_REQUIRE_B
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import os
 import socket
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
+import httpx2 as httpx
 import pytest
 import uvicorn
 
@@ -243,7 +246,8 @@ async def test_mac_notifications_are_switched_in_approvals_and_problems_are_show
 
         async def enable(self):
             if self.refuse:
-                raise NotifierError('macOS is blocking notifications.')
+                self.value = {'enabled': False, 'problem': 'macOS is asking you.'}
+                raise NotifierError('macOS is asking you.')
             self.value = {'enabled': True, 'problem': None}
             return self.value
 
@@ -257,14 +261,54 @@ async def test_mac_notifications_are_switched_in_approvals_and_problems_are_show
         button, notice = app.page.locator('#notify-button'), app.page.locator('#notice')
         await expect(button).to_have_text('Turn on Mac notifications')
         await button.click()
-        await expect(notice).to_have_text('macOS is blocking notifications.')
+        await expect(notice).to_have_text('macOS is asking you.')
+        await expect(app.page.locator('#notify-problem')).to_have_text('macOS is asking you.')
         await expect(button).to_have_text('Turn on Mac notifications')
+        # The owner answers macOS later: the page follows without another click.
+        notifier.value = {'enabled': True, 'problem': None}
+        await expect(button).to_have_text('Turn off Mac notifications')
+        await expect(notice).to_contain_text('even when this page is closed')
+        await button.click()
+        await expect(notice).to_have_text('Mac notifications are off.')
         notifier.refuse = False
         await button.click()
         await expect(button).to_have_text('Turn off Mac notifications')
-        await expect(notice).to_contain_text('even when this page is closed')
         notifier.value = {'enabled': True, 'problem': 'Allow them in System Settings.'}
         await expect(app.page.locator('#notify-problem')).to_have_text('Allow them in System Settings.')
         await button.click()
         await expect(button).to_have_text('Turn on Mac notifications')
         await expect(app.page.locator('#notify-problem')).to_be_hidden()
+
+
+async def test_mac_notifications_replace_the_ones_the_browser_shows(tmp_path):
+    notifier = SimpleNamespace(value=None)
+    notifier.status = lambda: notifier.value
+    async with opened_app(tmp_path, notifier=notifier) as app:
+        await app.page.evaluate("""() => {
+          window.open_cards = 0;
+          window.Notification = class { static permission = 'granted';
+            constructor() { window.open_cards++; } close() { window.open_cards--; } };
+          document.hasFocus = () => false;
+          localStorage.setItem('agentgate-notify', 'on');
+        }""")
+
+        async def cards(count):
+            async with asyncio.timeout(8):
+                while await app.page.evaluate('window.open_cards') != count:
+                    await asyncio.sleep(0.05)
+        request = asyncio.create_task(app.broker.approvals.submit('local-agent', 'some-key', 30))
+        await cards(1)
+        notifier.value = {'enabled': True, 'problem': None}
+        await cards(0)
+        app.broker.approvals.resolve(app.broker.approvals.get_pending(), False)
+        await request
+
+
+async def test_the_broker_proves_who_it_is_with_its_real_port(tmp_path):
+    async with opened_app(tmp_path) as app:
+        port, nonce = int(app.page.url.split(':')[2].split('/')[0]), 'ab' * 16
+        async with httpx.AsyncClient() as client:
+            # A program on another port that passes the question on gets an answer for this port, which is refused.
+            reply = await client.get(f'http://127.0.0.1:{port}/api/identity?nonce={nonce}', headers={'Host': '127.0.0.1:9999'})
+        proof = hmac.new(KEY.encode(), f'agentgate-identity:{port}:{nonce}'.encode(), hashlib.sha256).hexdigest()
+        assert reply.json() == {'ok': True, 'proof': proof}

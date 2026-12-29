@@ -112,12 +112,19 @@ function renderWaiting(waiting, current) {
     if (item.id === focused) button.focus();
   }
 }
+const macOn = 'Mac notifications are on, even when this page is closed.';
 const notifications = {
+  asking: null,
   mac: null,  // {enabled, problem} when the background service can show its own, even with this page closed
   supported: 'Notification' in window, seen: new Set(), shown: new Map(),
   get enabled() { return this.supported && Notification.permission === 'granted' && localStorage.getItem('agentgate-notify') === 'on'; },
   update(waiting, mac) {
     this.mac = mac; this.label();
+    if (this.asking && (mac?.enabled || mac?.problem !== this.asking)) {
+      // The owner answered macOS after the page stopped waiting.
+      this.asking = null; notice(mac?.enabled ? macOn : mac?.problem || '', !mac?.enabled);
+    }
+    if (mac?.enabled) { this.shown.forEach(shown => shown.close()); this.shown.clear(); }
     const ids = new Set(waiting.map(item => item.id));
     for (const [id, shown] of this.shown) if (!ids.has(id)) { shown.close(); this.shown.delete(id); }
     for (const item of waiting) {
@@ -142,12 +149,14 @@ const notifications = {
 };
 async function toggleMacNotifications() {
   const button = $('notify-button'), enabled = !notifications.mac.enabled;
-  button.disabled = true;
+  button.disabled = true; notifications.asking = null;
   if (enabled) notice('Turning on Mac notifications. If macOS asks, choose Allow.');
   try {
     notifications.mac = await post('mac-notifications', {enabled});
-    notice(enabled ? 'Mac notifications are on, even when this page is closed.' : 'Mac notifications are off.');
-  } finally { button.disabled = false; notifications.label(); }
+    localStorage.setItem('agentgate-notify', 'off');  // this button now stands for both kinds
+    notice(enabled ? macOn : 'Mac notifications are off.');
+  } catch (e) { notifications.asking = e.message; throw e; }
+  finally { button.disabled = false; notifications.label(); }
 }
 async function toggleNotifications() {
   if (notifications.mac) return toggleMacNotifications();

@@ -1,6 +1,7 @@
 // Shows AgentGate's approval notifications. A separate app from AgentGate.app, so building it never changes the
 // signature that macOS Keychain trusts. The broker runs it with a command; macOS runs it without one on a click.
 import Cocoa
+import CryptoKit
 import UserNotifications
 
 let slot = "agentgate-approval"  // one notification, replaced as requests come and go
@@ -10,10 +11,14 @@ let failed: Int32 = 1, invalid: Int32 = 2, blocked: Int32 = 3
 struct Message: Decodable { let title: String; let body: String; let quiet: Bool }
 struct Settings: Decodable { let config_dir: String; let port: Int }
 
-func openApprovals() {
+struct Identity: Decodable { let proof: String }
+
+/// Opens the page only after the broker on this port proves that it knows the key, so a page served by any other
+/// program never sees it.
+func openApprovals(done: @escaping (Bool) -> Void) {
     guard let resource = Bundle.main.url(forResource: "settings", withExtension: "json"),
           let data = try? Data(contentsOf: resource), let settings = try? JSONDecoder().decode(Settings.self, from: data),
-          (1...65535).contains(settings.port) else { return }
+          (1...65535).contains(settings.port) else { return done(false) }
     let path = URL(fileURLWithPath: settings.config_dir).appendingPathComponent("operator-token").path
     guard let info = try? FileManager.default.attributesOfItem(atPath: path),
           info[.type] as? FileAttributeType == .typeRegular,
@@ -21,8 +26,20 @@ func openApprovals() {
           (info[.posixPermissions] as? NSNumber)?.intValue == 0o600,
           let token = try? String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
           token.range(of: "^[A-Za-z0-9_-]{32,512}$", options: .regularExpression) != nil,
-          let url = URL(string: "http://127.0.0.1:\(settings.port)/app#key=\(token)&view=approvals") else { return }
-    NSWorkspace.shared.open(url)
+          let page = URL(string: "http://127.0.0.1:\(settings.port)/app#key=\(token)&view=approvals") else { return done(false) }
+    let nonce = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+    let expected = HMAC<SHA256>.authenticationCode(for: Data("agentgate-identity:\(settings.port):\(nonce)".utf8),
+                                                   using: SymmetricKey(data: Data(token.utf8)))
+        .map { String(format: "%02x", $0) }.joined()
+    var request = URLRequest(url: URL(string: "http://127.0.0.1:\(settings.port)/api/identity?nonce=\(nonce)")!)
+    request.timeoutInterval = 5
+    URLSession(configuration: .ephemeral).dataTask(with: request) { data, _, _ in
+        let identity = data.flatMap { try? JSONDecoder().decode(Identity.self, from: $0) }
+        DispatchQueue.main.async {
+            guard identity?.proof == expected else { return done(false) }
+            done(NSWorkspace.shared.open(page))
+        }
+    }.resume()
 }
 
 func post(_ message: Message, to center: UNUserNotificationCenter) {
@@ -32,7 +49,7 @@ func post(_ message: Message, to center: UNUserNotificationCenter) {
         content.title = message.title
         content.body = message.body
         if message.quiet {
-            if #available(macOS 12.0, *) { content.interruptionLevel = .passive }
+            content.interruptionLevel = .passive
         } else {
             content.sound = .default
         }
@@ -43,8 +60,16 @@ func post(_ message: Message, to center: UNUserNotificationCenter) {
 final class Delegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let command = arguments.first else {
-            openApprovals()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { exit(0) }
+            openApprovals { opened in
+                if !opened {
+                    NSApp.activate(ignoringOtherApps: true)
+                    let alert = NSAlert()
+                    alert.messageText = "AgentGate is not running"
+                    alert.informativeText = "Open AgentGate to start it, then review the request in Approvals."
+                    alert.runModal()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { exit(0) }
+            }
             return
         }
         let center = UNUserNotificationCenter.current()

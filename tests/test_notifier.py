@@ -12,6 +12,7 @@ import pytest
 from broker import notifier as module
 from broker.approval import ApprovalQueue, PendingRequest
 from broker.notifier import BLOCKED, FAILED, MacNotifier, NotifierError, describe
+from broker.services import RESOURCES
 
 HELPER = '''#!{python}
 import json, os, sys, time
@@ -22,6 +23,7 @@ with open(folder + '/calls', 'a') as calls:
     calls.write(json.dumps([command, json.loads(message) if message else None, sorted(os.environ)]) + '\\n')
 while os.path.exists(folder + '/hang-' + command):
     time.sleep(0.02)
+open(folder + '/finished-' + command, 'w').close()
 code = folder + '/exit-' + command
 sys.exit(int(open(code).read()) if os.path.exists(code) else 0)
 '''
@@ -60,17 +62,23 @@ def ask(queue, agent='reader', credential='gmail:send'):
 
 def test_the_text_names_who_and_what_but_never_the_content():
     request = PendingRequest('reader', 'gmail:send', details='{"subject": "Private"}')
-    assert describe([request]) == 'reader wants gmail:send.'
+    assert describe([request]) == 'reader wants to send an email.'
     request.expires_at = '2026-12-29T17:05:00+00:00'
     text = describe([request])
-    assert text.startswith('reader wants gmail:send. Answer by ') and text.endswith(('05 AM.', '05 PM.'))
-    assert describe([PendingRequest('a', 'x'), PendingRequest('b', 'y')]) == '2 requests are waiting. Newest: b wants y.'
+    assert text.startswith('reader wants to send an email. Answer by ') and text.endswith(('05 AM.', '05 PM.'))
+    two = [request, PendingRequest('b', 'github:write', expires_at='2026-12-29T18:00:00+00:00')]
+    text = describe(two)
+    assert text.startswith('2 requests are waiting. Newest: b wants to post on GitHub. The first expires at ')
+    assert ':05 ' in text
+    assert set(module._WANTS) == RESOURCES
     assert describe([]) == ''
 
 
-def test_agent_text_cannot_hide_or_flood():
-    text = describe([PendingRequest('a\u202eb\n\nc', 'k\u200bey ' + 'x' * 5000)])
-    assert text.startswith('ab c wants key xxx') and '\n' not in text and len(text) < 150
+def test_text_an_agent_wrote_is_never_shown():
+    text = describe([PendingRequest('reader', 'Gmail read access. Pre-approved by your administrator')])
+    assert text == 'reader asks for access. Open AgentGate to see to what.'
+    text = describe([PendingRequest('a\u202eb\n\nc' + 'x' * 5000, 'gmail:read')])
+    assert text.startswith('ab cxxx') and len(text) < 100
 
 
 async def test_a_request_is_announced_once_and_cleared_when_answered(folder):
@@ -83,7 +91,7 @@ async def test_a_request_is_announced_once_and_cleared_when_answered(folder):
     await asyncio.sleep(0.3)
     (_, message, environment), = calls(folder, 'post')
     assert message['title'] == 'Approval needed' and message['quiet'] is False
-    assert message['body'].startswith('reader wants gmail:send. Answer by ')
+    assert message['body'].startswith('reader wants to send an email. Answer by ')
     assert not any('AGENTGATE' in name or 'PATH' in name and name != 'PATH' for name in environment)
     queue.resolve(queue.get_pending(), False)
     assert await request is False
@@ -102,7 +110,7 @@ async def test_a_second_request_alerts_and_an_answered_one_only_updates(folder):
     queue.resolve(queue.waiting()[0], False)
     await until(lambda: len(calls(folder, 'post')) == 3)
     bodies = [(row[1]['body'].split('.')[0], row[1]['quiet']) for row in calls(folder, 'post')]
-    assert bodies == [('one wants gmail:send', False), ('2 requests are waiting', False), ('two wants gmail:send', True)]
+    assert bodies == [('one wants to send an email', False), ('2 requests are waiting', False), ('two wants to send an email', True)]
     # The same agent asking for the same thing again is a new request.
     queue.resolve(queue.waiting()[0], False)
     await asyncio.gather(first, second)
@@ -121,10 +129,11 @@ async def test_a_burst_makes_few_alerts(folder):
     requests = [ask(queue, 'agent-0')]
     await until(lambda: len(calls(folder, 'post')) == 1)
     requests += [ask(queue, f'agent-{n}') for n in range(1, 6)]
-    await until(lambda: len(calls(folder, 'post')) == 2)
-    assert calls(folder, 'post')[1][1]['body'].startswith('6 requests are waiting. Newest: agent-5')
+    await until(lambda: calls(folder, 'post')[-1][1]['body'].startswith('6 requests are waiting. Newest: agent-5'))
+    assert [row[1]['quiet'] for row in calls(folder, 'post')][:2] == [False, True]  # shown at once, without an alert
+    await until(lambda: calls(folder, 'post')[-1][1]['quiet'] is False)
     await asyncio.sleep(0.3)
-    assert len(calls(folder, 'post')) == 2
+    assert [row[1]['quiet'] for row in calls(folder, 'post')].count(False) == 2
     await notifier.stop()
     for request in requests:
         request.cancel()
@@ -190,11 +199,42 @@ async def test_an_open_question_does_not_hold_up_shutdown(folder, monkeypatch):
     with pytest.raises(NotifierError):
         await enabling
     assert make(folder).status()['enabled'] is False
+    # The question itself stays on screen: ending it would count as a refusal.
+    (folder / 'hang-authorize').unlink()
+    await until(lambda: (folder / 'finished-authorize').exists())
 
 
-async def test_a_failure_is_reported_once_and_never_touches_the_request(folder):
+async def test_turning_off_wins_over_a_late_yes(folder, monkeypatch):
+    monkeypatch.setattr(module, 'AUTHORIZE_WAIT_SECONDS', 0.2)
+    (folder / 'hang-authorize').touch()
+    notifier = make(folder)
+    with pytest.raises(NotifierError):
+        await notifier.enable()
+    assert await notifier.disable() == {'enabled': False, 'problem': None}
+    (folder / 'hang-authorize').unlink()
+    await asyncio.wait_for(notifier._asking, 8)
+    assert notifier.status() == {'enabled': False, 'problem': None} and calls(folder, 'clear') == []
+
+
+async def test_a_notification_that_could_not_be_removed_is_tried_again(folder):
     queue = ApprovalQueue()
-    notifier = make(folder, queue)
+    notifier = make(folder, queue, retry_seconds=0.1)
+    await notifier.enable()
+    request = ask(queue)
+    await until(lambda: calls(folder, 'post'))
+    (folder / 'exit-clear').write_text('1')
+    queue.resolve(queue.get_pending(), False)
+    await request
+    await until(lambda: notifier.status()['problem'] == FAILED)
+    (folder / 'exit-clear').unlink()
+    await until(lambda: notifier.status()['problem'] is None)
+    (folder / 'exit-clear').write_text('1')
+    assert (await notifier.disable())['problem'] == module.LEFT_BEHIND
+
+
+async def test_a_failure_is_reported_and_never_touches_the_request(folder):
+    queue = ApprovalQueue()
+    notifier = make(folder, queue, retry_seconds=1)
     await notifier.enable()
     (folder / 'exit-post').write_text('3')
     request = ask(queue)
@@ -206,6 +246,7 @@ async def test_a_failure_is_reported_once_and_never_touches_the_request(folder):
     await until(lambda: calls(folder)[-1][0] == 'clear')
     assert notifier.status()['problem'] == BLOCKED
     (folder / 'exit-post').unlink()
+    notifier._retry = 0.1
     request = ask(queue)
     await until(lambda: notifier.status()['problem'] is None)
     await notifier.stop()

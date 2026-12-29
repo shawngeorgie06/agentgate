@@ -220,3 +220,17 @@ async def test_agent_routes_report_unavailable_registry_safely(tmp_path):
         register = await client.post('/api/agent-register', json={'name':'sample-helper','ttl_hours':720})
         assert register.status_code == 503
         assert 'Traceback' not in register.text
+
+
+@pytest.mark.asyncio
+async def test_identity_needs_no_key_and_never_reveals_it(tmp_path):
+    async with dashboard(tmp_path) as (client, *_):
+        answers = [await client.get('/api/identity', params={'nonce': nonce}, headers={'Authorization': ''})
+                   for nonce in ('0' * 32, '1' * 32)]
+        assert all(answer.status_code == 200 and 'operator-secret' not in answer.text for answer in answers)
+        assert answers[0].json()['proof'] != answers[1].json()['proof']
+        for nonce in ('', 'x' * 32, '0' * 31, '0' * 33, '0' * 32 + '\n'):
+            assert (await client.get('/api/identity', params={'nonce': nonce})).status_code == 400
+        assert (await client.post('/api/identity', json={}, headers={'Authorization': ''})).status_code == 401
+        assert (await client.get('/api/identity', params={'nonce': '0' * 32},
+                                 headers={'Origin': 'https://foreign.example'})).status_code == 403

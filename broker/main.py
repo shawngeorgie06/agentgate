@@ -57,6 +57,12 @@ def open_vault(path: str, master_password: str) -> CredentialStore:
         raise ConfigError(f'Could not open the saved credentials at {path}. Check who owns it.') from None
     except (CredentialDecryptionError, Argon2Error, KeyError, ValueError, TypeError, AttributeError):
         raise ConfigError('Could not unlock saved credentials. Enter the original AgentGate master password; if it is correct, the credential file may be damaged.') from None
+    try:
+        store.bind_names()
+    except (OSError, CredentialDecryptionError):
+        # The old file is untouched and still works, so this must not stop the broker.
+        print('[AgentGate] warning: could not update the saved credentials to the newer format. '
+              'AgentGate will try again the next time it starts.', file=sys.stderr)
     return store
 
 

@@ -565,7 +565,11 @@ async def test_a_stalled_refresh_clears_old_access_while_an_unknown_agent_waits(
         await app.page.route('**/api/access', lambda route: None)  # never answered
         waiting = asyncio.create_task(app.broker.approvals.submit('new-agent', 'some-key', 60))
         await expect(app.page.locator('.map-request')).to_have_count(1)
-        await expect(app.page.locator('.map-agent', has_text='local-agent')).to_have_count(0, timeout=18000)
+        # Opening other pages asks again each time, which must not put off the end of the wait.
+        for view in ('activity', 'approvals') * 2:
+            await app.page.click(f'[data-view={view}]')
+            await app.page.wait_for_timeout(3500)
+        await expect(app.page.locator('.map-agent', has_text='local-agent')).to_have_count(0, timeout=2000)
         waiting.cancel()
 
 

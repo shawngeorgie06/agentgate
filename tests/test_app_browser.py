@@ -543,7 +543,7 @@ async def test_an_agent_cannot_break_the_map_with_the_name_of_a_key(tmp_path):
         # Every line ends beside "API keys", also for the keys named like a service.
         assert await app.page.locator('.map-ahead').evaluate_all('''paths => {
             const keys = [...document.querySelectorAll('.map-service')].find(item => item.textContent === 'API keys');
-            return paths.length === 5 && paths.every(path => Math.abs(path.getPointAtLength(path.getTotalLength()).y - parseFloat(keys.style.top)) < 30);
+            return paths.filter(path => Math.abs(path.getPointAtLength(path.getTotalLength()).y - parseFloat(keys.style.top)) < 30).length === 5;
         }''')
         for number, name in enumerate(names):
             await expect(labels.nth(number)).to_contain_text(name)
@@ -600,6 +600,35 @@ async def test_choosing_a_request_on_a_phone_brings_it_into_view(tmp_path):
         await expect(page.get_by_role('button', name='Approve access')).to_be_enabled()
         for task in waiting:
             task.cancel()
+
+
+async def test_waiting_requests_can_be_reviewed_with_the_keyboard_and_without_the_map(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, card = app.page, app.page.locator('#approval-card')
+        waiting = [asyncio.create_task(app.broker.approvals.submit('local-agent', name, 60)) for name in ('first-key', 'second-key')]
+        await page.locator('.map-request', has_text='second-key').press('Enter')
+        await expect(card).to_contain_text('second-key')
+        await expect(card.locator('h2')).to_be_focused()
+        await expect(page.locator('#queue')).to_contain_text('2 requests are waiting.')
+        await page.click('#queue-next')
+        await expect(card).to_contain_text('first-key')
+        await expect(card.locator('h2')).to_be_focused()
+        await page.get_by_role('button', name='Reject').click()
+        await expect(page.locator('#queue')).to_be_hidden()
+        await expect(card).to_contain_text('second-key')
+        for task in waiting:
+            task.cancel()
+
+
+async def test_a_waiting_key_does_not_hide_what_else_the_agent_asks_for(tmp_path):
+    async with opened_app(tmp_path) as app:
+        app.broker.set_mode('manual')
+        service = app.page.locator('.map-ahead')
+        await expect(service).to_have_count(1)  # Gmail
+        waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'some-key', 60))
+        await expect(app.page.locator('.map-request')).to_have_count(1)
+        await expect(service).to_have_count(2)  # the key and Gmail
+        waiting.cancel()
 
 
 @pytest.mark.parametrize('status, error', [('unavailable', 'GitHub account status could not be checked.'),

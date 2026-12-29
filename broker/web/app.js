@@ -118,15 +118,24 @@ function showChosen() {
   if (!bring) return;
   const heading = document.querySelector('#approval-card h2');
   if (bring === pendingId && heading) {
+    // The page changes under the finger, so a second tap must not answer the request.
+    hold(document.querySelector('#approval-card .actions'));
+    heading.tabIndex = -1; heading.focus({preventScroll: true});
     const {top, bottom} = heading.getBoundingClientRect();
-    if (top < 0 || bottom > innerHeight) {
-      // On a phone the request is below the map. The page moves under the finger, so a second tap must not answer it.
-      hold(document.querySelector('#approval-card .actions'));
-      heading.tabIndex = -1; heading.focus({preventScroll: true}); $('approval-card').scrollIntoView({block: 'start'});
-    }
+    if (top < 0 || bottom > innerHeight) $('approval-card').scrollIntoView({block: 'start'});  // on a phone it is below the map
     bring = null;
   } else if (!waitingNow.some(item => item.id === bring)) bring = null;
 }
+// Below the request, so that another one arriving does not move its buttons.
+function showQueue() {
+  const more = waitingNow.length > 1 && pendingId;
+  $('queue').hidden = !more;
+  if (more) $('queue-count').textContent = `${waitingNow.length} requests are waiting.`;
+}
+$('queue-next').addEventListener('click', () => {
+  const at = waitingNow.findIndex(item => item.id === pendingId), next = waitingNow[(at + 1) % waitingNow.length];
+  if (next) selectApproval(next.id);
+});
 function selectApproval(id) { selectedApproval = bring = id; if (activeView !== 'approvals') showView('approvals'); pollStatus().catch(e => notice(e.message, true)); }
 const map = createMap($('map'), {
   onRequest: selectApproval, onMore: () => showView('agents'),
@@ -379,7 +388,7 @@ async function pollStatus() {
     problem.hidden = !problemText;
     currentMode = status.mode; $('mode-button').disabled = false;
     $('mode-label').textContent = status.mode === 'auto' ? 'Agents follow your saved permissions' : 'Agents ask you every time'; $('mode-button').textContent = status.mode === 'auto' ? 'Ask me every time' : 'Use my permissions';
-    waitingNow = status.waiting; notifications.update(status.waiting, status.mac_notifications, changes); renderApproval(status.pending, status.waiting); updateMap(); showChosen();
+    waitingNow = status.waiting; notifications.update(status.waiting, status.mac_notifications, changes); renderApproval(status.pending, status.waiting); updateMap(); showChosen(); showQueue();
     const due = ++polls % 4 === 0 || !access.known || waitingNow.some(item => item.agent !== 'operator' && !access.agents.some(agent => agent.id === item.agent));
     // One at a time: replacing a stalled refresh would also discard its timeout, and leave old access on the map.
     if (due && !accessLoading) loadAccess();

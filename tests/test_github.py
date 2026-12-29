@@ -365,6 +365,13 @@ async def test_access_change_during_ledger_write_never_dispatches(tmp_path):
     assert tools._attempts
 
 
+def test_a_renamed_account_is_noticed_by_a_check():
+    github, store, _ = provider([Response(data={"login": "new-name", "id": 7})])
+    store.store(ACCOUNT_NAME, json.dumps({"login": "old-name", "id": 7}))
+    assert github.check()["account"]["login"] == "new-name"
+    assert github.info()["account"]["login"] == "new-name"  # what a comment approval shows
+
+
 def test_a_refused_token_is_remembered_until_one_works():
     account = {"login": "octocat", "id": 7}
     github, store, _ = provider([Response(status=401), Response(status=500), Response(data=account), Response(status=500), Response(status=401), Response(data=account)])

@@ -151,15 +151,18 @@ class GitHub(SignInState):
 
     def check(self) -> dict:
         """Ask GitHub whether the saved token still works, then return `info`."""
-        answered = True
-        try:
-            self.call("account")
-        except (GitHubError, CredentialDecryptionError):
-            answered = False  # `call` remembers a refusal; anything else says nothing about the token
-        with self._lock:
+        with self._lock:  # the account belongs to the token that was asked about
+            try:
+                account = self.call("account")
+            except (GitHubError, CredentialDecryptionError):
+                account = None  # `call` remembers a refusal; anything else says nothing about the token
             info = self.info()
+            if account is not None and account != info["account"]:
+                # Approvals show this login, so a renamed account must not keep its old one.
+                self.store.store(ACCOUNT_NAME, json.dumps(account, separators=(",", ":")))
+                info = self.info()
             self.refused = self.refused or info["status"] == "needs_reconnect"
-            if not answered and info["status"] == "connected":
+            if account is None and info["status"] == "connected":
                 return {**info, "status": "unavailable", "error": "GitHub account status could not be checked."}
             return info
 

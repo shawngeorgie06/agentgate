@@ -12,7 +12,7 @@ const LOGOS = {
 const WAITING = {
   __proto__: null,
   'gmail:read': 'Read mail', 'gmail:draft': 'Work on a draft', 'gmail:send': 'Send an email',
-  'github:read': 'Read GitHub', 'github:write': 'Post on GitHub', 'calendar:read': 'Read your calendar', 'calendar:write': 'Add an event',
+  'github:read': 'Read GitHub', 'github:write': 'Post on GitHub', 'calendar:read': 'Read your calendar', 'calendar:write': 'Change your calendar',
 };
 // Agents name API keys freely, so these must not find names every object has, such as "constructor".
 const NAMES = {__proto__: null, gmail: 'Gmail', github: 'GitHub', calendar: 'Google Calendar'};

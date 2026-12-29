@@ -40,7 +40,7 @@ _WANTS = {
     'gmail:read': 'wants to read Gmail.', 'gmail:draft': 'wants to write a Gmail draft.',
     'gmail:send': 'wants to send an email.', 'github:read': 'wants to read GitHub.',
     'github:write': 'wants to post on GitHub.', 'calendar:read': 'wants to read Google Calendar.',
-    'calendar:write': 'wants to add a calendar event.',
+    'calendar:write': 'wants to change your calendar.',
 }
 
 

@@ -113,9 +113,9 @@ class ConnectorTools:
                     raise AccessError(ACCESS_CHANGED)
             dispatch_started = True
 
-        def failure(reason: str) -> dict:
+        def failure(reason: str, known: bool = False) -> dict:
             self._audit(agent, resource, operation, 'failed')
-            uncertain = f' The result may be uncertain; check {self.label} before retrying.' if dispatch_started else ''
+            uncertain = f' The result may be uncertain; check {self.label} before retrying.' if dispatch_started and not known else ''
             return {'ok': False, 'reason': reason + uncertain}
 
         try:
@@ -124,7 +124,7 @@ class ConnectorTools:
             self._audit(agent, resource, operation, 'denied')
             return {'ok': False, 'reason': ACCESS_CHANGED}
         except self.error as exc:
-            return failure(str(exc))
+            return failure(str(exc), getattr(exc, 'nothing_happened', False))
         except Exception:
             # Unexpected exception text may contain credentials or private data.
             return failure(failed)

@@ -91,6 +91,12 @@ class Session:
         self.responses = list(responses)
         self.calls = []
 
+    def patch(self, url, **kwargs):
+        return self.post(url, method='patch', **kwargs)
+
+    def delete(self, url, **kwargs):
+        return self.post(url, method='delete', **kwargs)
+
     def post(self, url, **kwargs):
         self.calls.append((url, kwargs))
         result = self.responses.pop(0)
@@ -337,6 +343,123 @@ async def test_invalid_event_requests_fail_before_approval(tmp_path, changes):
     assert broker.approvals.get_pending() is None
 
 
+# Changing and cancelling.
+
+STORED = {'id': 'event12345', 'etag': '"3181161784712000"', 'status': 'confirmed', 'summary': 'Dentist',
+          'location': 'Main St', 'description': 'x' * 3000, 'organizer': {'email': 'owner@example.test', 'self': True},
+          'start': {'dateTime': '2026-11-20T09:00:00-05:00'}, 'end': {'dateTime': '2026-11-20T10:00:00-05:00'},
+          'hangoutLink': 'https://meet.example.test/private'}
+CHANGE = {'event_id': 'event12345', 'request_id': 'request-1234567890'}
+NOW = {key: STORED[key] for key in ('summary', 'start', 'end', 'location', 'description')}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('approve', [True, False])
+async def test_a_change_shows_the_whole_event_and_sends_exactly_what_was_approved(tmp_path, approve):
+    broker, calendar, service, tools = broker_tools(tmp_path, [Response(data=STORED)], FakeService(events_get=STORED))
+    task = asyncio.create_task(tools.change_event('agent-a', **CHANGE, summary='Dentist, moved', start='2026-11-21',
+                                                  end='2026-11-22', location=''))
+    request = await pending(broker)
+    change = {'summary': 'Dentist, moved', 'location': '',
+              'start': {'date': '2026-11-21', 'dateTime': None, 'timeZone': None},
+              'end': {'date': '2026-11-22', 'dateTime': None, 'timeZone': None}}
+    assert request.credential == 'calendar:write'
+    assert json.loads(request.details) == {'account': 'owner@example.test', 'calendar_id': 'primary', 'event_id': 'event12345',
+                                           'change_event': {'now': NOW, 'change': change}}
+    assert service.calls == [('events.get', {'calendarId': 'primary', 'eventId': 'event12345'})]
+    assert calendar._session.calls == []
+    broker.approvals.resolve(request, approve)
+    result = await task
+    assert result['ok'] is approve
+    # An agent without permission to read the calendar must not learn what is in it.
+    assert 'Main St' not in json.dumps(result) and 'xxx' not in json.dumps(result)
+    assert 'Dentist' not in open(broker.config.logs_path).read()
+    if not approve:
+        assert calendar._session.calls == []
+        return
+    (url, options), = calendar._session.calls
+    assert url == f'{API_BASE}/calendars/primary/events/event12345' and options['method'] == 'patch'
+    assert options['json'] == change and options['params'] == {'sendUpdates': 'none'}
+    assert options['headers']['If-Match'] == STORED['etag'] and options['allow_redirects'] is False
+    again = await tools.cancel_event('agent-a', **CHANGE)
+    assert again['ok'] is False and 'already has an attempt' in again['reason']
+
+
+@pytest.mark.asyncio
+async def test_a_cancellation_shows_the_event_and_is_sent_once(tmp_path):
+    stored = {**STORED, 'recurringEventId': 'series12345'}
+    broker, calendar, _, tools = broker_tools(tmp_path, [Response(204)], FakeService(events_get=stored))
+    task = asyncio.create_task(tools.cancel_event('agent-a', **CHANGE))
+    request = await pending(broker)
+    assert json.loads(request.details)['cancel_event'] == {**NOW, 'one_of_a_series': True}
+    broker.approvals.resolve(request, True)
+    assert await task == {'ok': True, 'data': {'id': 'event12345', 'cancelled': True}}
+    (_, options), = calendar._session.calls
+    assert options['method'] == 'delete' and options['headers']['If-Match'] == STORED['etag'] and 'json' not in options
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('response,words,uncertain', [
+    (Response(412), 'nothing was changed', False), (Response(410), 'nothing was changed', False),
+    (Response(404), 'nothing was changed', False), (Response(500), 'HTTP 500', True),
+    (requests.Timeout('socket detail'), 'could not be reached', True)])
+async def test_a_failed_change_says_whether_it_may_have_happened(tmp_path, response, words, uncertain):
+    broker, calendar, _, tools = broker_tools(tmp_path, [response], FakeService(events_get=STORED))
+    task = asyncio.create_task(tools.cancel_event('agent-a', **CHANGE))
+    broker.approvals.resolve(await pending(broker), True)
+    result = await task
+    assert result['ok'] is False and words in result['reason'] and 'detail' not in result['reason']
+    assert ('uncertain' in result['reason']) is uncertain
+    assert len(calendar._session.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stored,words', [
+    ({'attendees': [{'email': 'guest@example.test'}]}, 'other people'),
+    ({'attendees': [{'email': 'owner@example.test', 'self': True}, {'email': 'guest@example.test'}]}, 'other people'),
+    ({'attendeesOmitted': True}, 'other people'), ({'attendees': 'odd'}, 'other people'),
+    ({'organizer': {'email': 'boss@example.test'}}, 'other people'),
+    ({'recurrence': ['RRULE:FREQ=DAILY']}, 'repeating series'),
+    ({'eventType': 'birthday'}, 'ordinary events'), ({'status': 'cancelled'}, 'already cancelled'),
+    ({'etag': None}, 'unexpected')])
+async def test_events_that_reach_further_than_one_date_of_ones_own_are_refused(tmp_path, stored, words):
+    broker, calendar, _, tools = broker_tools(tmp_path, service=FakeService(events_get={**STORED, **stored}))
+    for ask in (tools.cancel_event('agent-a', **CHANGE), tools.change_event('agent-a', **CHANGE, summary='New')):
+        result = await ask
+        assert result['ok'] is False and words in result['reason'] and 'guest' not in result['reason']
+    assert broker.approvals.get_pending() is None and calendar._session.calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_agent_that_may_not_write_cannot_look_an_event_up(tmp_path):
+    broker, _, service, tools = broker_tools(tmp_path, service=FakeService(events_get=STORED))
+    broker.engine = PolicyEngine([{'name': 'deny', 'agent': 'agent-a', 'credential': 'calendar:write',
+                                   'auto_approve': False, 'escalate': False}])
+    assert (await tools.cancel_event('agent-a', **CHANGE))['ok'] is False
+    assert (await tools.change_event('agent-a', **CHANGE, summary='New', identity_guard=lambda: False))['ok'] is False
+    assert service.calls == [] and broker.approvals.get_pending() is None
+
+
+@pytest.mark.asyncio
+async def test_a_reconnect_while_a_change_waits_stops_it(tmp_path):
+    broker, calendar, _, tools = broker_tools(tmp_path, [Response(204)], FakeService(events_get=STORED))
+    task = asyncio.create_task(tools.cancel_event('agent-a', **CHANGE))
+    request = await pending(broker)
+    calendar._connection_generation += 1
+    broker.approvals.resolve(request, True)
+    assert (await task)['ok'] is False and calendar._session.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('values', [{}, {'summary': ' '}, {'start': '2026-11-20'}, {'time_zone': 'America/New_York'},
+                                    {'start': '2026-11-20', 'end': '2026-11-20'}, {'event_id': '../x', 'summary': 'New'},
+                                    {'request_id': 'short', 'summary': 'New'}, {'calendar_id': '', 'summary': 'New'}])
+async def test_invalid_changes_never_reach_google_or_the_owner(tmp_path, values):
+    broker, _, service, tools = broker_tools(tmp_path, service=FakeService(events_get=STORED))
+    assert (await tools.change_event('agent-a', **{**CHANGE, **values}))['ok'] is False
+    assert service.calls == [] and broker.approvals.get_pending() is None
+
+
 @pytest.mark.asyncio
 async def test_denied_read_never_reaches_google(tmp_path):
     broker, _, service, tools = broker_tools(tmp_path)
@@ -357,7 +480,8 @@ async def test_registration_requires_identity_and_uses_server_resolved_agent(tmp
     async with Client(mcp) as client:
         names = {tool.name for tool in await client.list_tools()}
         result = (await client.call_tool('calendar.calendars', {'agent': 'attacker', 'limit': 5})).data
-    assert {'calendar.calendars', 'calendar.events', 'calendar.freebusy', 'calendar.create_event'} <= names
+    assert {'calendar.calendars', 'calendar.events', 'calendar.freebusy', 'calendar.create_event',
+            'calendar.change_event', 'calendar.cancel_event'} <= names
     assert result['ok'] is True
     assert service.calls == [('calendarList.list', {'maxResults': 5})]
 

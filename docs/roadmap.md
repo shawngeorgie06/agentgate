@@ -7,14 +7,13 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 
 | Item | Why | Size |
 |---|---|---|
-| Finish checking Google Calendar against a live account | Sign-in, listing and event creation have worked on a real account. Free/busy and the "result uncertain" path have only run against fakes | S |
+| Finish checking Google Calendar against a live account | Sign-in, listing and event creation have worked on a real account. Free/busy, changing and cancelling events, and the "result uncertain" path have only run against fakes | S |
 | Run the macOS checks on a real Mac | The Keychain, Apple Intelligence, Messages and LaunchAgent paths need hardware that CI may not provide | S |
 
 ## Later: more capability
 
 | Item | Why | Size |
 |---|---|---|
-| Edit and cancel calendar events | Creation is the only write today. Each change needs its own approval text and a check that the event has not changed since | M |
 | Event attendees | Useful, but it sends email to other people, so it needs an approval as strict as Gmail send | M |
 | More than one account per service | Personal and work accounts cannot be connected together. Touches permissions, storage and every connector | L |
 | Slack | The [shared connector layer](connectors.md) is ready for it. Posting a message needs approval, like Gmail send | M |

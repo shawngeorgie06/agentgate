@@ -253,6 +253,27 @@ async function toggleNotifications() {
   else notice('Your browser is blocking notifications for AgentGate. Allow them in its site settings.', true);
   notifications.label();
 }
+// A time as Google Calendar keeps it: a whole day, or a moment, shown in the event's own time zone if it has one.
+function eventTime(value, ending) {
+  if (value.date) return (ending ? 'Before ' : '') + value.date + ' (all day)';
+  const at = new Date(value.dateTime), zone = value.timeZone ? ` · ${value.timeZone}` : '';
+  const parts = {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+    ...(at.getSeconds() ? {second: '2-digit'} : {}), ...(zone ? {timeZone: value.timeZone} : {})};
+  try { return at.toLocaleString(undefined, parts) + zone; } catch (_) { return String(value.dateTime) + zone; }  // a zone this browser does not know
+}
+// Everything about the event that is there now and, beside it, everything that would be sent.
+function eventReview(card, preview) {
+  const now = preview.cancel_event || preview.change_event.now, change = preview.change_event?.change || {};
+  detail(card, 'Account', preview.account); detail(card, 'Calendar', preview.calendar_id);
+  if (now.one_of_a_series) detail(card, 'Applies to', 'This date only. The rest of the series stays.');
+  const read = (key, value) => key === 'start' || key === 'end' ? eventTime(value, key === 'end') : shown(value);
+  for (const [key, label] of [['summary', 'Title'], ['start', 'Starts'], ['end', 'Ends'], ['location', 'Location'], ['description', 'Description']]) {
+    const has = now[key] !== undefined;
+    if (!(key in change)) { if (has) detail(card, label, read(key, now[key])); continue; }
+    detail(card, `${label} now`, has ? read(key, now[key]) : 'None'); detail(card, `${label} after`, change[key] === '' ? 'Removed' : read(key, change[key]));
+    card.lastElementChild.classList.add('changed');
+  }
+}
 function renderApproval(pending, waiting = []) {
   // A request can be answered or expire while it is on screen.
   if (selectedApproval && !waiting.some(item => item.id === selectedApproval)) selectedApproval = null;
@@ -266,9 +287,10 @@ function renderApproval(pending, waiting = []) {
   const isPolicyChange = typeof pending.credential === 'string' && isRule(pending.credential);
   const card = node('article', undefined, 'card');
   const isEvent = pending.credential === 'calendar:write' && typeof pending.preview?.event?.summary === 'string';
+  const cancels = pending.credential === 'calendar:write' && pending.preview?.cancel_event, alters = cancels || (pending.credential === 'calendar:write' && pending.preview?.change_event);
   const comment = pending.credential === 'github:write' && typeof pending.preview?.comment?.body === 'string' ? pending.preview.comment : null;
   const isApi = !isPolicyChange && typeof pending.preview?.method === 'string' && typeof pending.preview?.url === 'string';
-  const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? 'New event: ' + pending.preview.event.summary : comment ? `Comment on ${comment.owner}/${comment.repo} #${comment.number}` : (isApi ? `${pending.preview.method} ${pending.preview.url}` : 'Access request')));
+  const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? 'New event: ' + pending.preview.event.summary : alters ? `${cancels ? 'Cancel' : 'Change'} event: ${(cancels || alters.now).summary || '(No title)'}` : comment ? `Comment on ${comment.owner}/${comment.repo} #${comment.number}` : (isApi ? `${pending.preview.method} ${pending.preview.url}` : 'Access request')));
   const head = node('div', undefined, 'card-head'); head.append(node('h2', shown(title)));
   if (pending.expires_at) { const left = node('p', undefined, 'left'), time = node('b', timeLeft(pending.expires_at)); time.id = 'time-left'; left.append(time, ' left'); head.append(left); }
   const own = pending.agent === 'operator', asker = node('p', undefined, 'asker'); asker.append(node('b', own ? 'You' : pending.agent, 'agent-own'), own ? ' asked for this' : ' is asking you'); card.append(head, asker);
@@ -280,12 +302,14 @@ function renderApproval(pending, waiting = []) {
   } else if (comment) {
     detail(card, 'Posts as', comment.account || 'Unknown account'); detail(card, 'Where', comment.url);
     card.append(node('div', 'Comment', 'detail-label'), node('pre', shown(comment.body), 'request-details prose'));
+  } else if (alters) {
+    eventReview(card, pending.preview);
   } else if (pending.preview !== undefined && pending.preview !== null) {
     card.append(node('div', isPolicyChange ? 'Policy proposal' : 'Request details', 'detail-label'), node('pre', shown(JSON.stringify(pending.preview, null, 2)), 'request-details'));
   }
   const actions = node('div', undefined, 'actions');
   for (const approved of [false, true]) {
-    const label = approved ? (isSend ? 'Approve send' : (isPolicyChange ? 'Approve policy change' : (isEvent ? 'Approve event' : comment ? 'Approve comment' : (isApi ? 'Approve request' : 'Approve access')))) : 'Reject';
+    const label = approved ? (isSend ? 'Approve send' : (isPolicyChange ? 'Approve policy change' : (isEvent ? 'Approve event' : alters ? (cancels ? 'Approve cancelling' : 'Approve change') : comment ? 'Approve comment' : (isApi ? 'Approve request' : 'Approve access')))) : 'Reject';
     const button = node('button', label, approved ? 'primary' : 'danger');
     const id = pending.id;
     button.addEventListener('click', async () => {

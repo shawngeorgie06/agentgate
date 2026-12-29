@@ -113,6 +113,31 @@ async def test_comment_approval_shows_the_whole_text_and_names_hidden_characters
         assert await asyncio.wait_for(request, 8) is True
 
 
+@pytest.mark.parametrize('width', [1280, 390])
+async def test_a_calendar_change_shows_what_is_there_now_and_what_would_be(tmp_path, width):
+    async with opened_app(tmp_path, width=width) as app:
+        card = app.page.locator('#approval-card')
+        now = {'summary': 'Dentist', 'start': {'dateTime': '2026-11-20T14:00:00Z', 'timeZone': 'America/New_York'},
+               'end': {'dateTime': '2026-11-20T15:00:00Z', 'timeZone': 'Mars/Base'}, 'location': 'Main St', 'description': 'Bring\u202e forms', 'one_of_a_series': True}
+        common = {'account': 'me@example.test', 'calendar_id': 'primary', 'event_id': 'event12345'}
+        change = {'start': {'date': '2026-11-21', 'dateTime': None, 'timeZone': None},
+                  'end': {'date': '2026-11-22', 'dateTime': None, 'timeZone': None}, 'location': ''}
+        ask = lambda extra: asyncio.create_task(app.broker.approvals.submit('local-agent', 'calendar:write', 60, json.dumps({**common, **extra}), True))
+        asked = ask({'change_event': {'now': now, 'change': change}})
+        await expect(card.locator('h2')).to_have_text('Change event: Dentist')
+        for words in ('9:00 AM EST · America/New_York', '2026-11-20T15:00:00Z · Mars/Base', 'me@example.test', 'This date only', '2026-11-21 (all day)', 'Before 2026-11-22 (all day)', 'Main St', 'Removed', 'Bring[U+202E] forms'):
+            await expect(card).to_contain_text(words)
+        assert await card.locator('.changed').count() == 3
+        assert await app.page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        await card.get_by_role('button', name='Approve change').click()
+        assert await asked is True
+        asked = ask({'cancel_event': now})
+        await expect(card.locator('h2')).to_have_text('Cancel event: Dentist')
+        await expect(card).to_contain_text('Bring[U+202E] forms')
+        await card.get_by_role('button', name='Reject').click()
+        assert await asked is False
+
+
 @pytest.mark.parametrize('answered_in', ['another place', 'this page', 'this page during a status check'])
 async def test_a_click_cannot_land_on_a_request_that_just_replaced_another(tmp_path, answered_in):
     async with opened_app(tmp_path) as app:

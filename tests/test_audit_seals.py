@@ -1,6 +1,7 @@
 """The audit log's seals: what check() must notice, and what must not set it off."""
 import json
 import os
+import random
 import stat
 
 import pytest
@@ -258,32 +259,48 @@ def test_a_crash_while_moving_a_full_file_aside_is_not_a_problem(tmp_path, monke
     assert crashed
 
 
-@pytest.mark.parametrize('broken', ['.3', '.2', '.1'])
-@pytest.mark.parametrize('stop', [OSError, KeyboardInterrupt])
-def test_the_oldest_record_stays_known_when_moving_files_goes_wrong(tmp_path, monkeypatch, broken, stop):
+def check_starts(tmp_path, end):
+    """The end file must name the first record of every file on disk, in order."""
+    files = [tmp_path / f'audit.log.{n}' for n in (3, 2, 1)] + [tmp_path / 'audit.log']
+    first = [json.loads(f.read_text().splitlines()[0])['number'] for f in files if f.exists()]
+    assert end['starts'] == first
+
+
+@pytest.mark.parametrize('seed', range(25))
+def test_any_mix_of_crashes_and_errors_while_moving_files_is_survived(tmp_path, monkeypatch, seed):
+    chance = random.Random(seed)
     monkeypatch.setattr(audit, 'MAX_BYTES', 700)
     monkeypatch.setattr(audit, 'KEEP', 3)
-    logger, real = filled(tmp_path, 30), os.replace
+    logger, real, broken = filled(tmp_path, chance.choice([1, 30])), os.replace, 0
 
     def replace(source, target):
-        if target.endswith(broken):
-            raise stop
+        nonlocal broken
+        fate = chance.choice(['fine'] * 3 + ['error', 'crash', 'crash after'])
+        broken += fate != 'fine'
+        if fate == 'error':
+            raise OSError
+        if fate == 'crash':
+            raise KeyboardInterrupt
         real(source, target)
-
-    def oldest():
-        files = [tmp_path / f'audit.log.{n}' for n in (3, 2, 1)] + [tmp_path / 'audit.log']
-        return json.loads(next(f for f in files if f.exists()).read_text().splitlines()[0])['number']
-    for _ in range(12):
+        if fate == 'crash after':
+            raise KeyboardInterrupt
+    for _ in range(60):
         monkeypatch.setattr(audit.os, 'replace', replace)
-        for _ in range(4):
-            try:
-                write(logger)
-            except KeyboardInterrupt:
-                logger = fresh(tmp_path)
-            assert problems(fresh(tmp_path)) == []
+        done = False
+        try:
+            write(logger)
+            done = True
+        except OSError:
+            pass  # refused, and nothing was recorded
+        except KeyboardInterrupt:
+            logger = fresh(tmp_path)
         monkeypatch.setattr(audit.os, 'replace', real)
-        write(logger)
-        assert problems(fresh(tmp_path)) == [] and logger._saved_end()['starts'][0] == oldest()
+        assert problems(fresh(tmp_path)) == []
+        if done:
+            check_starts(tmp_path, logger._saved_end())
+    write(logger)
+    check_starts(tmp_path, logger._saved_end())
+    assert broken > 20 and problems(fresh(tmp_path)) == []
 
 
 def test_a_log_that_cannot_be_read_still_takes_records(tmp_path):

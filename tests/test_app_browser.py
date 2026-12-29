@@ -405,9 +405,12 @@ GAPS = """() => [...document.querySelectorAll('.map-gate')].length - 1"""
 async def test_the_map_shows_what_agents_may_do_and_opens_waiting_requests(tmp_path):
     async with opened_app(tmp_path) as app:
         page, card = app.page, app.page.locator('#approval-card')
-        # local-agent may read everything without asking: one gap in the gate, and a line to each service.
+        # local-agent may read everything without asking, but only the sample mail is connected:
+        # one gap in the gate, and one line through it.
         await expect(page.locator('.map-agent')).to_have_text('local-agent')
-        await expect(page.locator('.map-line')).to_have_count(5)
+        await expect(page.locator('.map-line')).to_have_count(3)
+        name = await page.locator('.map-agent').get_attribute('aria-label')
+        assert name == 'local-agent. May use without asking: Gmail. Asks first: Gmail.'
         assert await page.evaluate(GAPS) == 1
         first = asyncio.create_task(app.broker.approvals.submit('local-agent', 'gmail:send', 30))
         second = asyncio.create_task(app.broker.approvals.submit('local-agent', 'a-key', 30))
@@ -425,8 +428,9 @@ async def test_the_map_shows_what_agents_may_do_and_opens_waiting_requests(tmp_p
         await card.get_by_role('button', name='Approve access').click()
         assert await asyncio.wait_for(second, 8) is True
         await expect(labels).to_have_count(1)
-        # Asking every time closes the gate.
+        # Asking every time closes the gate at once, even when the access cannot be loaded again.
         await page.click('[data-view=agents]')
+        await page.route('**/api/access', lambda route: route.abort())
         await page.click('#mode-button')
         assert await asyncio.wait_for(first, 8) is False
         await expect(page.locator('.map-caption')).to_have_text('Asking you every time')
@@ -453,3 +457,16 @@ async def test_a_phone_shows_the_request_without_scrolling_sideways(tmp_path):
         assert await app.page.evaluate('document.documentElement.scrollWidth') == 375
         assert (await app.page.get_by_role('button', name='Approve access').bounding_box())['y'] < 900
         waiting.cancel()
+
+
+async def test_every_waiting_request_can_be_chosen_on_the_map(tmp_path):
+    async with opened_app(tmp_path) as app:
+        for number in range(7):
+            app.broker.agent_registry.register(f'agent-{number}')
+        waiting = [asyncio.create_task(app.broker.approvals.submit(f'agent-{number}', f'key-{number}', 30)) for number in range(7)]
+        await expect(app.page.locator('.map-request')).to_have_count(7)
+        await expect(app.page.locator('.map-more')).to_have_text('1 more agent')  # the one that is not waiting
+        await app.page.locator('.map-request', has_text='key-6').click()
+        await expect(app.page.locator('#approval-card')).to_contain_text('key-6')
+        for task in waiting:
+            task.cancel()

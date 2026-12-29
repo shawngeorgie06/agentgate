@@ -61,7 +61,8 @@ export function createMap(target, {onRequest, onAgent, onMore}) {
     const all = rows.length;
     if (onlyWaiting) rows = rows.filter(row => asking.has(row.id));
     else if (rows.length > MOST_AGENTS) {
-      const first = new Set([...rows].sort((a, b) => asking.has(b.id) - asking.has(a.id)).slice(0, MOST_AGENTS));
+      // Everyone who is waiting is always here: this is where the operator chooses a request.
+      const first = new Set([...rows].sort((a, b) => asking.has(b.id) - asking.has(a.id)).slice(0, Math.max(MOST_AGENTS, asking.size)));
       rows = rows.filter(row => first.has(row));
     }
     const ends = services.map(service => ({...service}));
@@ -73,7 +74,9 @@ export function createMap(target, {onRequest, onAgent, onMore}) {
       return other;
     };
     for (const row of rows) {
-      const having = wanted => services.filter(service => Object.entries(row.access).some(([resource, access]) => resource.startsWith(service.id + ':') && access === wanted)).map(service => service.id);
+      // The mode comes with every status check, so it may be newer than the access. Nothing leads to a service that is not connected.
+      const now = access => access === 'allow' && data.mode === 'manual' ? 'ask' : access;
+      const having = wanted => services.filter(service => service.connected && Object.entries(row.access).some(([resource, access]) => resource.startsWith(service.id + ':') && now(access) === wanted)).map(service => service.id);
       row.held = waiting.filter(item => item.agent === row.id).map(item => ({...item, end: end(item)}));
       row.passes = having('allow'); row.asks = having('ask');
     }

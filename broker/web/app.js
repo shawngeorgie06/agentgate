@@ -4,7 +4,7 @@ import {errorText, renderIMessage} from './imessage.js';
 import {renderApiKeys} from './apikeys.js';
 import {node, detail, preview, shown} from './message.js';
 import {renderPermissions} from './permissions.js';
-import {SHORT, inFull} from './words.js';
+import {OUTCOMES, SHORT, happened, inFull} from './words.js';
 import {colorOf, createMap, isRule, timeLeft} from './map.js';
 const $ = id => document.getElementById(id);
 const link = new URLSearchParams(location.hash.slice(1));
@@ -287,12 +287,16 @@ function renderApproval(pending, waiting = []) {
   card.append(actions); target.append(card);
 }
 async function loadActivity() {
-  const data = await api('activity'); const list = $('activity-list'); list.replaceChildren();
-  if (!data.activity.length) { empty(list, 'Activity will appear as you and your agents work.'); return; }
+  const data = await api('activity'), target = $('activity-list'); target.replaceChildren();
+  if (!data.activity.length) { empty(target, 'What your agents do will appear here.'); return; }
+  let day = null;
   for (const row of data.activity) {
-    const item = node('div', undefined, 'activity-row'); item.append(node('time', new Date(row.timestamp).toLocaleString()));
-    const description = node('div', row.credential_requested); description.append(node('small', row.agent + (row.policy_matched ? ' · ' + row.policy_matched : '')));
-    item.append(description, node('b', row.decision)); list.append(item);
+    const at = new Date(row.timestamp), date = at.toLocaleDateString(undefined, {weekday: 'long', month: 'long', day: 'numeric'});
+    if (date !== day) { day = date; target.append(node('h3', date === new Date().toLocaleDateString(undefined, {weekday: 'long', month: 'long', day: 'numeric'}) ? 'Today' : date, 'day')); }
+    const own = row.agent === 'operator', item = node('div', undefined, 'activity-row'), what = node('div', shown(happened(row.agent, row.credential_requested))), who = node('small');
+    who.append(node('b', own ? 'You' : row.agent, 'agent-' + (own ? 'own' : colorOf(access.agents, row.agent))), row.policy_matched ? ' · ' + shown(row.policy_matched) : '');
+    const time = node('time', at.toLocaleTimeString(undefined, {hour: 'numeric', minute: '2-digit'})); time.dateTime = row.timestamp; time.title = at.toLocaleString();
+    what.append(who); item.append(what, time, node('b', OUTCOMES[row.decision] || row.decision, 'is-' + row.decision)); target.append(item);
   }
 }
 const list = words => words.length ? words.join(', ').replace(/^./, first => first.toUpperCase()) : 'Nothing';

@@ -100,7 +100,7 @@ button.map-agent:hover { text-decoration: underline; text-underline-offset: 3px;
 .map-request.faded { visibility: hidden; }
 .map-service { display: flex; align-items: center; gap: 9px; font-weight: 600; line-height: 18px; transform: translateY(-50%); }
 .map-service.faded { opacity: .6; }
-.map-service svg { flex: none; width: 24px; height: 24px; fill: var(--ink); }
+.map-service svg { width: 24px; height: 24px; margin: 0; }
 .map-service small { display: block; font-size: 13px; font-weight: 400; }
 .small .map-agent { font-size: 15px; }
 .small .map-request { gap: 7px; font-size: 14px; padding-right: 10px; }
@@ -155,6 +155,9 @@ button.map-agent:hover { text-decoration: underline; text-underline-offset: 3px;
 #notify-button, #queue-next { min-height: 32px; padding: 0; border: 0; background: none; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
 
 /* Agents */
+.logo { flex: none; width: 20px; height: 20px; margin-right: 10px; vertical-align: -3px; fill: var(--ink); }
+.connection-card > form { margin-top: 14px; } .connection-card details { margin-top: 12px; }
+.connection-card > .quiet { margin: 8px 0 0 -6px; }
 .quiet, .quiet:hover { min-height: 44px; padding: 0 6px; border: 0; background: none; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
 #agent-list .past > .card { border-top: 1px solid var(--rule); }
 .past { margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--rule); }
@@ -192,9 +195,13 @@ button.map-agent:hover { text-decoration: underline; text-underline-offset: 3px;
 .activity-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; align-items: baseline; padding: 12px 0; border-top: 1px solid var(--rule); }
 .activity-row > div { font-weight: 600; overflow-wrap: anywhere; }
 .activity-row small { display: block; color: var(--soft); font-size: 14px; font-weight: 400; }
-.activity-row time { grid-area: 2 / 1; color: var(--soft); font-size: 14px; }
-.activity-row b { font-size: 14px; font-weight: 650; }
-.activity-row b::first-letter { text-transform: uppercase; }
+.activity-row > time { grid-area: 2 / 1; color: var(--soft); font-size: 14px; }
+#activity-list .activity-row { grid-template-columns: 74px minmax(0, 1fr) auto; } #activity-list .activity-row > time { grid-area: 1 / 1; white-space: nowrap; }
+#activity-list .activity-row > div { grid-area: 1 / 2; } #activity-list small b { color: var(--agent); font-weight: 600; }
+.day { margin: 22px 0 8px; } .day + .activity-row { border-top: 0; }
+.activity-row > :is(.is-denied, .is-failed, .is-expired) { color: var(--no); } .activity-row > :is(.is-approved, .is-completed) { color: var(--ok); }
+.activity-row > b { font-size: 14px; font-weight: 650; }
+.activity-row > b::first-letter { text-transform: uppercase; }
 
 /* Mail */
 .toolbar { display: flex; justify-content: space-between; gap: 12px; }

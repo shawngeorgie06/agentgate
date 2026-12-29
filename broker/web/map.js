@@ -24,6 +24,7 @@ const svg = (tag, attributes) => {
   for (const [name, value] of Object.entries(attributes)) item.setAttribute(name, value);
   return item;
 };
+export const logo = id => { const item = svg('svg', {class: 'logo', viewBox: '0 0 24 24', 'aria-hidden': 'true'}); item.append(svg('path', {d: LOGOS[id]})); return item; };
 const ease = (from, to, x) => { const t = Math.max(0, Math.min(1, (x - from) / (to - from))); return t * t * (3 - 2 * t); };
 export const isRule = credential => credential.startsWith('policy.add:');
 export const colorOf = (agents, id) => { const at = agents.findIndex(agent => agent.id === id); return at < 0 ? 'own' : String(at % COLORS); };
@@ -160,7 +161,7 @@ export function createMap(target, {onRequest, onAgent}) {
     }
     for (const service of ends) {
       const item = node('div', undefined, 'map-service' + (service.connected ? '' : ' faded'));
-      if (LOGOS[service.id]) { const logo = svg('svg', {viewBox: '0 0 24 24', 'aria-hidden': 'true'}); logo.append(svg('path', {d: LOGOS[service.id]})); item.append(logo); }
+      if (LOGOS[service.id]) item.append(logo(service.id));
       const label = node('span', small ? service.label.replace('Google ', '') : service.label); if (!service.connected) label.append(node('small', small ? 'Off' : 'Not connected')); item.append(label);
       item.style.top = endY[service.id] + 'px'; item.style.left = right + (small ? 6 : 0) + 'px'; target.append(item);
     }

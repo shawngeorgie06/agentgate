@@ -680,3 +680,41 @@ async def test_a_service_that_could_not_be_checked_is_not_called_connected(tmp_p
         card = app.page.locator('.connection-card')
         await expect(card).to_contain_text(error + ' The saved account is octocat.')
         await expect(card).not_to_contain_text('Connected as')
+
+
+async def test_changing_a_connected_account_needs_a_tick_and_connecting_the_first_does_not(tmp_path):
+    async with opened_app(tmp_path) as app:
+        service = {'agents': [{'name': 'reader', 'permissions': {'gmail:read': 'allow'}, 'temporary_grants': []},
+                              {'name': 'nobody', 'permissions': {'gmail:read': 'deny'}, 'temporary_grants': []}], 'reconnecting': False}
+        await app.page.route('**/api/connections', lambda route: route.fulfill(json={'ok': True, 'data': {'services': [
+            {**service, 'service': 'gmail', 'status': 'connected', 'account': {'email': 'me@example.test'}},
+            {**service, 'service': 'calendar', 'status': 'disconnected', 'account': None}]}}))
+        await app.page.click('[data-view=agents]')
+        await app.page.click('[data-view=connections]')
+        gmail, calendar = app.page.locator('.connection-card').first, app.page.locator('.connection-card').last
+        await expect(gmail).to_contain_text('Connected as me@example.test')
+        await expect(gmail).to_contain_text('Agents that may use it or ask to: reader.')
+        await gmail.get_by_text('Sign in again or change the account').click()
+        connect = gmail.get_by_role('button', name='Connect Gmail', exact=True)
+        await expect(connect).to_be_disabled()
+        await gmail.get_by_role('checkbox').check()
+        await expect(connect).to_be_enabled()
+        await expect(calendar.get_by_role('button', name='Connect Google Calendar')).to_be_enabled()
+        await expect(calendar.get_by_role('button', name='Disconnect')).to_have_count(0)
+
+
+async def test_activity_is_in_plain_words_that_an_agent_cannot_borrow(tmp_path):
+    async with opened_app(tmp_path) as app:
+        audit = app.tools.audit
+        audit('local-agent', 'gmail:send', 'rule', 'auto', 'escalated')
+        audit('operator', 'agent:revoke', 'old-agent', 'auto', 'completed')
+        audit('local-agent', 'agent:revoke', 'rule', 'auto', 'denied')  # a key an agent asked for by this name
+        await app.page.click('[data-view=activity]')
+        rows = app.page.locator('#activity-list .activity-row')
+        await expect(rows).to_have_count(3)
+        await expect(app.page.locator('.day')).to_have_text('Today')
+        await expect(rows.nth(0)).to_contain_text('agent:revoke')
+        await expect(rows.nth(0)).to_contain_text('Refused')
+        await expect(rows.nth(1)).to_contain_text('Removed an agent')
+        await expect(rows.nth(2)).to_contain_text('Gmail: Send email')
+        await expect(rows.nth(2)).to_contain_text('Asked you')

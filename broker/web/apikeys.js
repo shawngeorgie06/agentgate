@@ -115,7 +115,7 @@ export async function renderApiKeys(container, api) {
     const data = await api('api-keys');
     withheld = withholdInput.checked = data.withhold_all;
     list.replaceChildren(...data.keys.map(card));
-    if (!data.keys.length) list.append(make('p', 'No API keys are stored. Stop the broker and add one with "python -m cli.commands cred-store NAME".', 'empty'));
+    if (!data.keys.length) list.append(make('p', 'No API keys yet. To add one, stop AgentGate and run this in its folder:', 'empty'), make('pre', 'python -m cli.commands cred-store NAME', 'command-example'));
   }
   await refresh();
 }

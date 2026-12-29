@@ -269,6 +269,9 @@ async def test_access_shows_what_each_agent_may_do_now_without_contacting_a_serv
         broker.temporary_grants.create(reader, 'github:read', 'allow', 5)
         broker.store.store(GITHUB_TOKEN, 'private-token')
         assert (await tools.execute(reader, 'gmail:read', 'search', query='x'))['ok']
+        assert (await tools.execute(reader, 'gmail:read', 'search', query='x'))['ok']
+        used = (await client.get('/api/access')).json()['data']['used']
+        assert len(used) == 2 and used[0]['at'] > used[1]['at']  # newest first, and never the same moment
         # An approved read is not a use of standing access, whatever the permission is by the time the map asks.
         lease = broker.temporary_grants.create(reader, 'gmail:read', 'ask', 5)
         asked = asyncio.create_task(tools.execute(reader, 'gmail:read', 'search', query='x'))
@@ -290,7 +293,7 @@ async def test_access_shows_what_each_agent_may_do_now_without_contacting_a_serv
         assert data['agents'][0]['access'] == {
             'gmail:read': 'allow', 'gmail:draft': 'allow', 'gmail:send': 'ask',
             'github:read': 'allow', 'github:write': 'deny', 'calendar:read': 'deny', 'calendar:write': 'deny'}
-        assert [(item['agent'], item['resource']) for item in data['used']] == [(reader, 'gmail:read')]
+        assert [(item['agent'], item['resource']) for item in data['used']] == [(reader, 'gmail:read')] * 2
         # The sample mailbox counts as connected.
         assert [(service['id'], service['connected']) for service in data['services']] == [
             ('gmail', True), ('github', True), ('calendar', False)]

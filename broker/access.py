@@ -7,7 +7,6 @@ from typing import Any, Callable
 
 from broker import state
 from broker.approval import ApprovalQueueFull
-from broker.audit import utc_text
 from broker.services import RESOURCES, SERVICES, WRITE_RESOURCES
 
 
@@ -119,7 +118,8 @@ class AccessController:
         if not manual:
             self._audit(agent, resource, policy, mode, "approved")
             self.broker.passed.append({"agent": agent, "resource": resource,
-                                       "at": utc_text(datetime.datetime.now(datetime.timezone.utc))})
+                                       # Precise, so that uses within one second stay apart.
+                                       "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")})
             return True
 
         self.broker.escalated_requests += 1

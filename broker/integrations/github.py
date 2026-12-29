@@ -149,21 +149,32 @@ class GitHub(SignInState):
             self.refused = False
             return account
 
+    def _note_account(self, account: dict) -> None:
+        """Approvals show the saved login, so follow a rename as soon as any call sees it."""
+        known = self._saved_account()
+        if account == known:
+            return
+        self.store.store(ACCOUNT_NAME, json.dumps(account, separators=(",", ":")))
+        if known is not None and account["login"] != known["login"]:
+            self._connection_generation += 1  # a request approved under the old login must not be sent
+
+    def _saved_account(self) -> dict | None:
+        try:
+            return _account(json.loads(self.store.retrieve(ACCOUNT_NAME)))
+        except (KeyError, ValueError, TypeError, GitHubError):
+            return None
+
     def check(self) -> dict:
         """Ask GitHub whether the saved token still works, then return `info`."""
-        with self._lock:  # the account belongs to the token that was asked about
+        with self._lock:
+            answered = True
             try:
-                account = self.call("account")
+                self.call("account")
             except (GitHubError, CredentialDecryptionError):
-                account = None  # `call` remembers a refusal; anything else says nothing about the token
+                answered = False  # `call` remembers a refusal; anything else says nothing about the token
             info = self.info()
-            if account is not None and account != info["account"]:
-                # Approvals show this login, so a renamed account must not keep its old one.
-                self.store.store(ACCOUNT_NAME, json.dumps(account, separators=(",", ":")))
-                self._connection_generation += 1  # nor may a request that is waiting with it be sent
-                info = self.info()
             self.refused = self.refused or info["status"] == "needs_reconnect"
-            if account is None and info["status"] == "connected":
+            if not answered and info["status"] == "connected":
                 return {**info, "status": "unavailable", "error": "GitHub account status could not be checked."}
             return info
 
@@ -179,10 +190,7 @@ class GitHub(SignInState):
             except CredentialDecryptionError:
                 return {"service": "github", "status": "unavailable", "account": None,
                         "error": "GitHub account status could not be checked."}
-            try:
-                account = _account(json.loads(self.store.retrieve(ACCOUNT_NAME)))
-            except (KeyError, ValueError, TypeError, GitHubError):
-                account = None
+            account = self._saved_account()
             if not token or self.refused or account is None:
                 return {"service": "github", "status": "needs_reconnect", "account": account,
                         "error": "GitHub authorization needs renewal. Reconnect GitHub."}
@@ -210,7 +218,9 @@ class GitHub(SignInState):
             if operation == "account":
                 if before_dispatch is not None:
                     before_dispatch()
-                return self._fetch_account(token)
+                account = self._fetch_account(token)
+                self._note_account(account)
+                return account
             if operation == "repos":
                 per_page = arguments.get("per_page", 30)
                 if isinstance(per_page, bool) or not isinstance(per_page, int) or not 1 <= per_page <= 100:

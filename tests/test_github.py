@@ -365,10 +365,13 @@ async def test_access_change_during_ledger_write_never_dispatches(tmp_path):
     assert tools._attempts
 
 
-def test_a_renamed_account_is_noticed_by_a_check():
-    github, store, _ = provider([Response(data={"login": "new-name", "id": 7})])
+@pytest.mark.parametrize("notice", [GitHub.check, lambda github: github.call("account")])
+def test_a_renamed_account_is_noticed(notice):
+    renamed = {"login": "new-name", "id": 7}
+    github, store, _ = provider([Response(data=renamed), Response(data=renamed)])
     store.store(ACCOUNT_NAME, json.dumps({"login": "old-name", "id": 7}))
-    assert github.check()["account"]["login"] == "new-name"
+    notice(github)
+    notice(github)
     assert github.info()["account"]["login"] == "new-name"  # what a comment approval shows
     # Approvals that still show the old login fail their check before anything is sent.
     assert github._connection_generation == 1

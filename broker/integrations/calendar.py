@@ -233,6 +233,8 @@ def _event(item: object) -> dict:
     if isinstance(item.get('description'), str):
         event['description'] = item['description'][:2000]
     event['start'], event['end'] = _when(item.get('start')), _when(item.get('end'))
+    if item.get('endTimeUnspecified') is True:
+        event['end_time_unspecified'] = True  # the end above is only a placeholder
     organizer = item.get('organizer')
     if isinstance(organizer, dict) and isinstance(organizer.get('email'), str):
         event['organizer'] = organizer['email']

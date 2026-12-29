@@ -115,6 +115,17 @@ async def test_a_time_without_an_offset_uses_the_zone_the_event_names():
     assert (await ask(CalendarStub([event]), 'my calendar tomorrow'))[0] == CALENDAR_FAILED_MESSAGE
 
 
+async def test_an_event_without_an_end_time_says_so():
+    class Service:
+        def events(self): return self
+        def list(self, **arguments): return self
+        def execute(self): return {'items': [{**timed('Contractor', '2026-12-30T09:00:00-05:00', '2026-12-30T10:00:00-05:00'),
+                                              'endTimeUnspecified': True}]}
+    events = Calendar(None)._events(Service(), time_min='2026-12-30T00:00:00Z', time_max='2026-12-31T00:00:00Z')()['events']
+    reply, _ = await ask(CalendarStub(events), 'my calendar')
+    assert reply.splitlines()[1] == '- 9:00 AM (no end time): Contractor'
+
+
 async def test_titles_carry_no_links_or_hidden_formatting():
     title = 'Pay \u202enow\u202c\u200b https://evil.example/x?y=1 or WWW.evil.example \U0001f469\u200d\U0001f4bb \u2764\ufe0f'
     reply, _ = await ask(CalendarStub([all_day(title, '2026-12-30', '2026-12-31')]), 'my calendar')
@@ -163,7 +174,7 @@ async def test_later_pages_are_read_and_an_endless_list_fails():
     assert 'Second page' in reply
     endless = CalendarStub([event], more='next')
     reply, _ = await ask(endless, 'my calendar')
-    assert reply == CALENDAR_FAILED_MESSAGE and len(endless.calls) == 3
+    assert reply == CALENDAR_FAILED_MESSAGE and len(endless.calls) == 10
 
 
 async def test_a_long_day_fits_one_text_and_shows_it_was_cut():

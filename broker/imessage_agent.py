@@ -25,7 +25,7 @@ ISSUE_LIMIT = 10
 REPO_LIMIT = 20
 EVENT_LIMIT = 20
 EVENT_PAGE = 100
-EVENT_PAGES = 3
+EVENT_PAGES = 10
 BODY_LIMIT = 1200
 HTML_SOURCE_LIMIT = 100000
 FILE_LIMIT = 4000
@@ -283,7 +283,8 @@ def _event_line(event, first, after_last, zone):
                 return None
             through = f' (through {_day_name(ends - dt.timedelta(days=1))})' if (ends - begins).days > 1 else ''
             return (max(begins, first), 0, 0), max(begins, first), f'- All day: {title}{through}'
-        begins, ends = (_moment(value).astimezone(zone) for value in (start, end))
+        open_ended = event.get('end_time_unspecified') is True  # Google then sends a placeholder end
+        begins, ends = (_moment(value).astimezone(zone) for value in (start, start if open_ended else end))
         opens = _day_start(first, zone)
         if begins.date() >= after_last or (ends.timestamp() <= opens and begins.timestamp() < opens):
             return None
@@ -293,7 +294,7 @@ def _event_line(event, first, after_last, zone):
     until, since = _clock_time(ends, zone), _clock_time(begins, zone)
     until = until if ends.date() == begins.date() else f'{_day_name(ends.date())} {until}'
     since = since if begins.date() == day else f'{_day_name(begins.date())} {since}'
-    return (day, 1, begins.timestamp()), day, f'- {since} to {until}: {title}'
+    return (day, 1, begins.timestamp()), day, f'- {since} (no end time): {title}' if open_ended else f'- {since} to {until}: {title}'
 
 
 class _Malformed(Exception):

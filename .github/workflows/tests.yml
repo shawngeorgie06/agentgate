@@ -15,7 +15,7 @@ jobs:
       matrix:
         include:
           - {os: ubuntu-latest, python: '3.11'}  # the Docker image's version
-          - {os: ubuntu-latest, python: '3.12'}
+          - {os: ubuntu-latest, python: '3.12', browser: true}
           - {os: macos-latest, python: '3.12'}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -27,6 +27,11 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - run: python -m pip install -r requirements-dev.txt
+      - name: Install Chromium for the app's browser tests
+        if: matrix.browser
+        run: python -m playwright install --with-deps chromium
       - run: python -m pytest -q
+        env:
+          AGENTGATE_REQUIRE_BROWSER: ${{ matrix.browser && '1' || '' }}
       - name: Check the app's JavaScript
         run: for file in broker/web/*.js; do node --check "$file"; done

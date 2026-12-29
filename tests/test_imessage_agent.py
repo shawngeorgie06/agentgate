@@ -1,6 +1,8 @@
 import json
 import pytest
-from broker.imessage_agent import FALLBACK_MESSAGE, MessageAgent, _clean_reply, _github_plan, _message_data
+from broker.imessage_agent import FALLBACK_MESSAGE, MessageAgent, _clean_reply
+from broker.imessage_understand import github_plan
+from broker.imessage_wording import message_data
 
 class Model:
     def __init__(self, action='gmail_unread', **args):
@@ -149,7 +151,7 @@ def test_clean_reply_keeps_ordinary_text_that_mentions_approval():
 
 
 def test_html_email_keeps_the_actual_request_without_scripts_or_styles():
-    message = _message_data({
+    message = message_data({
         'from': ['Taylor Nguyen <taylor@example.com>'],
         'subject': 'Interview availability',
         'parts': [{'type': 'text/html', 'content': '<html><head><style>PRIVATE_STYLE</style></head>'
@@ -165,7 +167,7 @@ def test_html_email_keeps_the_actual_request_without_scripts_or_styles():
 
 
 def test_empty_plain_part_falls_back_to_html():
-    message = _message_data({'parts': [
+    message = message_data({'parts': [
         {'type': 'text/plain', 'content': '   '},
         {'type': 'text/html', 'content': '<p>Please confirm your appointment.</p>'},
     ]})
@@ -177,19 +179,19 @@ def test_empty_plain_part_falls_back_to_html():
     ('<head><title>Notice</title><body><p>Please confirm Tuesday.</p>', 'Please confirm Tuesday.'),
 ])
 def test_email_html_preserves_table_cells_and_recovers_omitted_head_end(html, expected):
-    message = _message_data({'parts': [{'type': 'text/html', 'content': html}]})
+    message = message_data({'parts': [{'type': 'text/html', 'content': html}]})
     assert expected in message['body']
 
 
 def test_missing_and_truncated_email_bodies_are_explicit():
-    assert _message_data({'subject': 'Meeting'})['complete'] is False
-    message = _message_data({'text': 'A long body. ' * 500})
+    assert message_data({'subject': 'Meeting'})['complete'] is False
+    message = message_data({'text': 'A long body. ' * 500})
     assert message['complete'] is False
     assert len(message['body']) <= 1200
 
 
 def test_control_characters_cannot_overflow_the_email_metadata_budget():
-    message = _message_data({'from': ['\x00' * 200], 'subject': '\x01' * 200,
+    message = message_data({'from': ['\x00' * 200], 'subject': '\x01' * 200,
                              'date': '\x02' * 100, 'text': '\x00Please confirm.\x7f'})
     assert not any(ord(character) < 32 or ord(character) == 127
                    for field in message.values() if isinstance(field, str) for character in field)
@@ -199,7 +201,7 @@ def test_control_characters_cannot_overflow_the_email_metadata_budget():
 def test_invisible_preview_padding_does_not_hide_the_email_request():
     html = '<div>' + '\u200b\u200c\u034f\u2060\ufeff&nbsp;' * 400 + '</div>'
     html += '<p>Interview request: please reply by Friday with your availability.</p>'
-    message = _message_data({'parts': [{'type': 'text/html', 'content': html}]})
+    message = message_data({'parts': [{'type': 'text/html', 'content': html}]})
     assert message['body'] == 'Interview request: please reply by Friday with your availability.'
     assert message['complete'] is True
 
@@ -230,16 +232,16 @@ async def test_email_context_budget_preserves_json_and_marks_clipped_bodies():
 
 
 def test_notification_source_and_display_name_are_preserved_without_address_clutter():
-    message = _message_data({'from': ['"coderabbitai[bot]" <notifications@github.com>'],
+    message = message_data({'from': ['"coderabbitai[bot]" <notifications@github.com>'],
                              'subject': 'Review of PR #14', 'text': 'Fix review comments.'})
     assert message['sender'] == 'coderabbitai[bot]'
     assert message['source'] == 'github'
-    personal = _message_data({'from': ['Taylor Nguyen <taylor@example.com>'], 'text': 'Please reply.'})
+    personal = message_data({'from': ['Taylor Nguyen <taylor@example.com>'], 'text': 'Please reply.'})
     assert personal['sender'] == 'Taylor Nguyen'
     assert personal['source'] is None
-    bare = _message_data({'from': ['taylor@example.com'], 'text': 'Hello'})
+    bare = message_data({'from': ['taylor@example.com'], 'text': 'Hello'})
     assert bare['sender'] == 'taylor@example.com'
-    assert _message_data({'from': ['Taylor Nguyen']})['sender'] == 'Taylor Nguyen'
+    assert message_data({'from': ['Taylor Nguyen']})['sender'] == 'Taylor Nguyen'
 
 
 REFUSED = {'action': 'unsupported', 'query': '', 'message_id': '', 'owner': '', 'repo': '', 'path': '', 'ref': ''}
@@ -281,7 +283,7 @@ AGENTGATE = {'owner': 'shawngeorgie06', 'repo': 'agentgate'}
     ('list my repos on GitHub', {'action': 'github_repos'}),
 ])
 def test_github_read_the_model_refused_is_recognised_from_the_text(prompt, expected):
-    assert _github_plan(prompt, REFUSED) == {**REFUSED, **expected}
+    assert github_plan(prompt, REFUSED) == {**REFUSED, **expected}
 
 
 @pytest.mark.parametrize('prompt', [
@@ -300,24 +302,24 @@ def test_github_read_the_model_refused_is_recognised_from_the_text(prompt, expec
     'list issues', 'read docs/x.md', 'what is 1/2 of 10 issues', 'hello', 'check my unread email',
 ])
 def test_text_that_is_not_a_plain_github_read_keeps_the_model_plan(prompt):
-    assert _github_plan(prompt, REFUSED) == REFUSED
+    assert github_plan(prompt, REFUSED) == REFUSED
 
 
 def test_repository_the_model_split_wrongly_is_taken_from_the_text():
     plan = {**REFUSED, 'action': 'github_issues', 'owner': 'shawngeorgie06', 'repo': 'shawngeorgie06/agentgate'}
-    assert _github_plan('issues of shawngeorgie06/agentgate please', plan) == {**plan, **AGENTGATE}
+    assert github_plan('issues of shawngeorgie06/agentgate please', plan) == {**plan, **AGENTGATE}
     plan = {**REFUSED, 'action': 'github_file', 'owner': 'shawngeorgie06', 'repo': 'shawngeorgie06'}
-    assert _github_plan('the readme of shawngeorgie06/agentgate', plan) == {**REFUSED, 'action': 'github_file', **AGENTGATE,
+    assert github_plan('the readme of shawngeorgie06/agentgate', plan) == {**REFUSED, 'action': 'github_file', **AGENTGATE,
                                                                             'path': 'README.md'}
     # Only the repository is corrected: the path stays the model's, and a full stop is not part of the name.
     hello = {'owner': 'octocat', 'repo': 'hello-world'}
     plan = {**REFUSED, 'action': 'github_file', 'owner': 'octocat', 'repo': 'octocat', 'path': ''}
-    assert _github_plan('Read docs/config.yaml in octocat/hello-world, not README.', plan) == {**plan, **hello}
+    assert github_plan('Read docs/config.yaml in octocat/hello-world, not README.', plan) == {**plan, **hello}
     plan = {**REFUSED, 'action': 'github_file', **hello, 'path': 'README.md'}
-    assert _github_plan('Read README in octocat/hello-world. Please summarize it.', plan) == plan
+    assert github_plan('Read README in octocat/hello-world. Please summarize it.', plan) == plan
     # A repository named only earlier in the conversation is the model's to resolve.
     plan = {**REFUSED, 'action': 'github_issues', **AGENTGATE}
-    assert _github_plan('list its open issues', plan) == plan
+    assert github_plan('list its open issues', plan) == plan
 
 
 @pytest.mark.asyncio

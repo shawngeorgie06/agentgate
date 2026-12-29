@@ -52,8 +52,9 @@ async def opened_app(tmp_path, *, key=KEY, width=1280):
             async with async_playwright() as playwright:
                 try:
                     browser = await playwright.chromium.launch()
-                except BrowserError:
-                    if REQUIRED:
+                except BrowserError as error:
+                    # Any other failure to start is a real problem, not a missing browser.
+                    if REQUIRED or "Executable doesn't exist" not in str(error):
                         raise
                     pytest.skip('Chromium is not installed: run "playwright install chromium"')
                 page = await browser.new_page(viewport={'width': width, 'height': 900})
@@ -106,7 +107,8 @@ async def test_comment_approval_shows_the_whole_text_and_names_hidden_characters
         assert await asyncio.wait_for(request, 8) is True
 
 
-async def test_a_click_cannot_land_on_a_request_that_just_replaced_another(tmp_path):
+@pytest.mark.parametrize('answered_in', ['another place', 'this page', 'this page during a status check'])
+async def test_a_click_cannot_land_on_a_request_that_just_replaced_another(tmp_path, answered_in):
     async with opened_app(tmp_path) as app:
         first = asyncio.create_task(app.broker.approvals.submit('local-agent', 'first-key', 30))
         second = asyncio.create_task(app.broker.approvals.submit('local-agent', 'second-key', 30))
@@ -122,7 +124,23 @@ async def test_a_click_cannot_land_on_a_request_that_just_replaced_another(tmp_p
             observer.disconnect();
           }).observe(document.getElementById('approval-card'), {childList: true});
         }''')
-        app.broker.approvals.resolve(app.broker.approvals.get_pending(), False)
+        if answered_in == 'another place':
+            app.broker.approvals.resolve(app.broker.approvals.get_pending(), False)
+        elif answered_in == 'this page':
+            await card.get_by_role('button', name='Reject').click()
+        else:
+            # Hold one status check open while the first request is answered, then let it report the second.
+            held, release = asyncio.Event(), asyncio.Event()
+
+            async def hold(route):
+                held.set()
+                await release.wait()
+                await route.continue_()
+            await app.page.route('**/api/status*', hold)
+            await asyncio.wait_for(held.wait(), 8)
+            await card.get_by_role('button', name='Reject').click()
+            await expect(app.page.locator('#notice')).to_contain_text('Request rejected')
+            release.set()
         await expect(card).to_contain_text('second-key')
         assert await app.page.evaluate('window.disabledAtFirst') == [True, True]
         await card.get_by_role('button', name='Approve access').click()  # waits until it is enabled
@@ -131,9 +149,10 @@ async def test_a_click_cannot_land_on_a_request_that_just_replaced_another(tmp_p
 
 async def test_an_expired_request_leaves_the_screen(tmp_path):
     async with opened_app(tmp_path) as app:
-        request = asyncio.create_task(app.broker.approvals.submit('local-agent', 'short-lived', 4))
         await app.page.click('[data-view=approvals]')
         card = app.page.locator('#approval-card')
+        await expect(card).to_contain_text('All clear')
+        request = asyncio.create_task(app.broker.approvals.submit('local-agent', 'short-lived', 6))
         await expect(card).to_contain_text('Expires if unanswered')
         with pytest.raises(asyncio.TimeoutError):
             await request

@@ -496,3 +496,14 @@ async def test_a_revoked_agent_leaves_the_map(tmp_path):
         await app.page.click('#confirm-revoke')
         await expect(app.page.locator('.map-agent')).to_have_count(0, timeout=3000)
         await expect(app.page.locator('.map-empty')).to_contain_text('No agents yet')
+
+
+async def test_out_of_reach_the_map_shows_no_access(tmp_path):
+    async with opened_app(tmp_path) as app:
+        gate = app.page.locator('.map-gate')
+        await expect(gate).to_have_count(2)
+        await app.page.route('**/api/*', lambda route: route.abort())
+        await expect(gate).to_have_count(1)
+        await expect(app.page.locator('#connection-label')).to_contain_text('Not connected')
+        await app.page.unroute_all(behavior='wait')
+        await expect(gate).to_have_count(2)

@@ -358,10 +358,11 @@ async function pollStatus() {
     currentMode = status.mode; $('mode-button').disabled = false;
     $('mode-label').textContent = status.mode === 'auto' ? 'Agents follow your saved permissions' : 'Agents ask you every time'; $('mode-button').textContent = status.mode === 'auto' ? 'Ask me every time' : 'Use my permissions';
     waitingNow = status.waiting; notifications.update(status.waiting, status.mac_notifications, changes); renderApproval(status.pending, status.waiting); updateMap();
-    if (++polls % 4 === 0 || waitingNow.some(item => item.agent !== 'operator' && !access.agents.some(agent => agent.id === item.agent))) loadAccess();
+    if (++polls % 4 === 0 || !access.known || waitingNow.some(item => item.agent !== 'operator' && !access.agents.some(agent => agent.id === item.agent))) loadAccess();
   } catch (e) {
     $('layout').classList.add('offline'); $('connection-label').textContent = 'Not connected to AgentGate.';
     disconnected = true; currentMode = null; $('mode-button').disabled = true;
+    accessGeneration++; access = {agents: [], services: [], known: false}; updateMap();  // it may change while out of reach
     document.title = 'AgentGate (disconnected)'; notice(e.message + ' Keep the app broker running.', true);
   } finally { polling = false; }
 }
@@ -475,7 +476,7 @@ if (!token) { notice('Open AgentGate using the operator launcher to unlock this 
 else {
   showView('approvals'); pollStatus();
   // Asks the services once whether the saved sign-ins still work. The map leads only to those that do.
-  api('connections').then(loadAccess).catch(() => {});
+  api('connections?check=1').then(loadAccess).catch(() => {});
   document.addEventListener('visibilitychange', loadAccess);
   notifications.label(); new Worker('/app/timer.js').onmessage = pollStatus;
 }

@@ -13,6 +13,7 @@ import requests
 
 from broker.credential_store import CredentialDecryptionError, CredentialStore
 from broker.integrations.http_headers import own_auth
+from broker.integrations.sign_in import SignInState, remembers_refusal
 
 INTERNAL_PREFIX = "__agentgate:"
 TOKEN_NAME = INTERNAL_PREFIX + "github-token"
@@ -89,7 +90,7 @@ def _account(data: object) -> dict:
     return account
 
 
-class GitHub:
+class GitHub(SignInState):
     """Serialize API use; fetch the current encrypted token for every call."""
 
     def __init__(self, store: CredentialStore, request_session=None):
@@ -147,6 +148,14 @@ class GitHub:
             self._suspended = False
             return account
 
+    def check(self) -> dict:
+        """Ask GitHub whether the saved token still works, then return `info`."""
+        try:
+            self.call("account")
+        except (GitHubError, CredentialDecryptionError):
+            pass  # `call` remembers a refusal; anything else says nothing about the token
+        return self.info()
+
     def info(self) -> dict:
         """Return cached safe account metadata and local connection health."""
         with self._lock:
@@ -159,7 +168,7 @@ class GitHub:
             except CredentialDecryptionError:
                 return {"service": "github", "status": "unavailable", "account": None,
                         "error": "GitHub account status could not be checked."}
-            if not token:
+            if not token or self.refused:
                 return {"service": "github", "status": "needs_reconnect", "account": None}
             try:
                 account = json.loads(self.store.retrieve(ACCOUNT_NAME))
@@ -175,6 +184,7 @@ class GitHub:
             self._connection_generation += 1
             self.store.update({}, delete=(TOKEN_NAME, ACCOUNT_NAME))
 
+    @remembers_refusal
     def call(self, operation: str, *, before_dispatch: Callable[[], None] | None = None, **arguments) -> dict | list:
         with self._lock:
             if self._suspended:

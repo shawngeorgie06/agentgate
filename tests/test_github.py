@@ -4,11 +4,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import dataclasses
+import importlib
 import json
 import threading
 
 import pytest
 from fastmcp import Client, FastMCP
+from google.auth.exceptions import RefreshError
 
 from broker.github_tools import GitHubTools, register_github_tools
 from broker.integrations.github import (
@@ -359,3 +361,33 @@ async def test_access_change_during_ledger_write_never_dispatches(tmp_path):
     # The attempt stays recorded, so a retry is refused rather than duplicated.
     assert "request-1234567890" not in json.dumps(sorted(tools._attempts))
     assert tools._attempts
+
+
+def test_a_refused_token_is_remembered_until_one_works():
+    account = {"login": "octocat", "id": 7}
+    github, store, _ = provider([Response(status=401), Response(status=500), Response(data=account), Response(status=401), Response(data=account)])
+    store.store(ACCOUNT_NAME, json.dumps(account))
+    assert github.check()["status"] == "needs_reconnect" and github.refused
+    # A failure that says nothing about the token changes nothing.
+    assert github.check()["status"] == "needs_reconnect" and github.refused
+    assert github.check()["status"] == "connected" and not github.refused
+    with pytest.raises(GitHubError):
+        github.call("account")
+    assert github.refused
+    github.connect("new-fine-grained-token")
+    assert not github.refused
+
+
+@pytest.mark.parametrize("module, name", [("gmail", "Gmail"), ("calendar", "Calendar")])
+def test_google_refusals_are_remembered_until_the_sign_in_changes(module, name):
+    integration = importlib.import_module(f"broker.integrations.{module}")
+
+    def refused():
+        raise RefreshError("no")
+    service = getattr(integration, name)(MemoryStore(), service_factory=refused)
+    assert not service.refused
+    with pytest.raises(Exception, match="needs renewal"):
+        service.call("account")
+    assert service.refused
+    service._connection_generation += 1
+    assert not service.refused

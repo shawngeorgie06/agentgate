@@ -87,7 +87,6 @@ async def _settled_to_thread(function, *args):
 def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *, github=None, calendar=None):
     permissions = Permissions(broker)
     open_requests = {}  # code -> when it expires
-    checked = {}  # service -> its connection status when it was last asked
     gmail_mutation_lock = asyncio.Lock()
     github_mutation_lock = asyncio.Lock()
     calendar_mutation_lock = asyncio.Lock()
@@ -99,6 +98,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
     github = github or GitHub(broker.store)
     # Calendar has its own Google sign-in and token; the OAuth client file is shared with Gmail.
     calendar_connection = CalendarConnection(broker, calendar or Calendar(broker.store), client_file)
+    providers = {'gmail': tools.gmail, 'github': github, 'calendar': calendar_connection.provider}
     google_connections = {'gmail': (gmail_connection, gmail_mutation_lock),
                           'calendar': (calendar_connection, calendar_mutation_lock)}
 
@@ -191,7 +191,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                 data = {'agents': overview(broker), 'used': used,
                         'services': [{'id': service.id, 'label': service.label,
                                       'connected': SERVICE_TOKENS[service.id] in stored
-                                      and checked.get(service.id) != 'needs_reconnect'} for service in SERVICES.values()]}
+                                      and not getattr(providers[service.id], 'refused', False)} for service in SERVICES.values()]}
             elif request.method == 'GET' and action == 'agents':
                 registry = getattr(broker, 'agent_registry', None)
                 data = {'agents': registry.list_agents() if registry is not None else [],
@@ -199,14 +199,14 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
             elif request.method == 'GET' and action == 'connections':
                 gmail_info, github_info, calendar_info = await asyncio.gather(
                     asyncio.to_thread(gmail_connection.info),
-                    asyncio.to_thread(github.info),
+                    # The other two always ask their service.
+                    asyncio.to_thread(github.check if request.query_params.get('check') == '1' else github.info),
                     asyncio.to_thread(calendar_connection.info),
                 )
                 registry = getattr(broker, 'agent_registry', None)
                 active_agents = [agent for agent in registry.list_agents()
                                  if agent.get('status') == 'active'] if registry is not None else []
                 grants_store = getattr(broker, 'temporary_grants', None)
-                checked.update({info['service']: info['status'] for info in (gmail_info, github_info, calendar_info)})
                 live_grants = grants_store.list_grants() if grants_store is not None else []
                 for service_info in (gmail_info, github_info, calendar_info):
                     service = service_info['service']

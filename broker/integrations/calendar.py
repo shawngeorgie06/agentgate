@@ -24,6 +24,7 @@ from googleapiclient.errors import HttpError
 from broker.credential_store import CredentialStore
 from broker.integrations.http_headers import own_auth
 from broker.integrations.oauth_logging import quiet_oauth_logs
+from broker.integrations.sign_in import SignInState, remembers_refusal
 
 INTERNAL_PREFIX = '__agentgate:'
 TOKEN_NAME = INTERNAL_PREFIX + 'calendar-oauth'
@@ -252,7 +253,7 @@ def _event(item: object) -> dict:
     return event
 
 
-class Calendar:
+class Calendar(SignInState):
     def __init__(self, store: CredentialStore, service_factory: Callable | None = None, session=None):
         self.store = store
         self._factory = service_factory
@@ -304,6 +305,7 @@ class Calendar:
             raise CalendarError(NOT_CONNECTED)
         self.store.store(TOKEN_NAME, self._credentials.to_json())
 
+    @remembers_refusal
     def call(self, operation: str, *, before_dispatch: Callable[[], None] | None = None, **arguments):
         # googleapiclient's HTTP transport is not thread-safe; serialize calls.
         with self._lock:

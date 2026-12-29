@@ -5,6 +5,7 @@ Skipped when Playwright's Chromium is not installed. CI sets AGENTGATE_REQUIRE_B
 from __future__ import annotations
 
 import asyncio
+import datetime
 import hashlib
 import hmac
 import json
@@ -187,23 +188,67 @@ async def test_permissions_change_only_after_the_review_is_confirmed(tmp_path):
         before = open(policies, 'rb').read()
         await page.click('[data-view=agents]')
         await page.click('[data-view=permissions]')
-        await page.select_option('#permission-service', 'github')
-        await expect(page.locator('#permission-read-label')).to_contain_text('pull requests')
-        await expect(page.locator('#permissions-save')).to_be_enabled()
-        await page.select_option('#permission-read', 'allow')
-        await page.select_option('#permission-send', 'deny')
-        await page.click('#permissions-save')
-        review = page.locator('#permissions-review')
-        await expect(review).to_contain_text('Read repositories, issues and pull requests: Allow without asking')
-        await expect(review).to_contain_text('Create issues and comments: Deny')
-        await page.click('#permissions-cancel')
+        view = page.locator('#permissions-view')
+        await view.get_by_role('radio', name='GitHub').check()
+        read = view.get_by_role('group', name='Read repositories, files, issues and pull requests')
+        write = view.get_by_role('group', name='Create issues and comments')
+        # Writes can never be allowed without asking.
+        await expect(write.get_by_role('radio')).to_have_count(2)
+        await read.get_by_role('radio', name='Allow').check()
+        await write.get_by_role('radio', name='Never').check()
+        save, dialog = view.get_by_role('button', name='Review changes'), view.locator('dialog')
+        await save.click()
+        await expect(dialog).to_contain_text('local-agent and GitHub, at all times')
+        await expect(dialog).to_contain_text('come before every earlier rule for local-agent and GitHub, even one that says never')
+        assert await dialog.locator('dt, dd').all_text_contents() == [
+            'Read repositories, files, issues and pull requests', 'Allow', 'Create issues and comments', 'Never']
+        await dialog.get_by_role('button', name='Cancel').click()
         assert open(policies, 'rb').read() == before
-        await page.click('#permissions-save')
-        await page.click('#permissions-confirm')
+        await save.click()
+        await dialog.get_by_role('button', name='Save permissions').click()
         await expect(page.locator('#notice')).to_contain_text('Permissions saved')
         assert app.broker.engine.evaluate('local-agent', 'github:read').auto_approve is True
         write = app.broker.engine.evaluate('local-agent', 'github:write')
         assert not write.auto_approve and not write.escalate
+
+
+async def test_an_agent_is_added_and_described_in_plain_words(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page = app.page
+        await page.click('[data-view=agents]')
+        first = page.locator('.agent-card', has_text='local-agent')
+        await expect(first).to_contain_text('Read Gmail, work on Gmail drafts')
+        await page.click('#agent-register summary')
+        await page.fill('#agent-form [name=name]', 'research-helper')
+        await page.select_option('#agent-form [name=ttl_hours]', '24')
+        await page.get_by_role('button', name='Add agent').click()
+        await expect(page.locator('#registration-result')).to_contain_text('research-helper')
+        card = page.locator('.agent-card', has_text='research-helper')
+        await expect(card).to_be_visible()
+        agent = next(row for row in app.broker.agent_registry.list_agents() if row['name'] == 'research-helper')
+        assert (datetime.datetime.fromisoformat(agent['expires_at']) - datetime.datetime.fromisoformat(agent['created_at'])).days == 1
+        # Its button opens the permissions of that agent, not of the first one.
+        await card.get_by_role('button', name='Permissions').press('Enter')
+        await expect(page.locator('#permissions-view select')).to_have_value(agent['id'])
+        await expect(page.locator('#permissions-view h2').first).to_be_focused()
+        await page.click('[data-view=agents]')
+        await card.get_by_role('button', name='Remove access').click()
+        await page.click('#confirm-revoke')
+        await page.get_by_text('1 without access').click()
+        await expect(page.locator('.past .agent-card')).to_contain_text('Removed')
+        await expect(page.locator('.past .agent-card').get_by_role('button')).to_have_count(0)
+
+
+async def test_the_agents_page_follows_a_change_of_mode(tmp_path):
+    async with opened_app(tmp_path) as app:
+        await app.page.click('[data-view=agents]')
+        card = app.page.locator('.agent-card')
+        await expect(card.locator('.detail-value').first).to_contain_text('Read Gmail')
+        await app.page.click('#mode-button')
+        await expect(card.locator('.detail-value').first).to_have_text('Nothing')
+        await expect(card.locator('.detail-value').nth(1)).to_contain_text('Read Gmail')
+        await app.page.click('#mode-button')
+        await expect(card.locator('.detail-value').first).to_contain_text('Read Gmail')
 
 
 async def test_temporary_access_is_granted_and_revoked(tmp_path):
@@ -217,14 +262,16 @@ async def test_temporary_access_is_granted_and_revoked(tmp_path):
         assert await view.locator('[name=permission] option').all_text_contents() == ['Ask me each time']
         await view.locator('[name=resource]').select_option('github:read')
         await view.locator('[name=permission]').select_option('allow')
-        await view.get_by_role('button', name='Review grant').click()
+        await expect(view).to_contain_text('still asks while you have agents ask you every time')
+        await view.get_by_role('button', name='Review').click()
+        await expect(view.locator('dialog')).to_contain_text('Without asking, unless agents ask you every time')
         assert app.broker.temporary_grants.active_grant(agent_id, 'github:read') is None
         await view.locator('dialog .primary').click()
-        revoke = view.get_by_role('button', name='Revoke', exact=True)
+        revoke = view.get_by_role('button', name='End now')
         await expect(revoke).to_be_visible()
         assert app.broker.temporary_grants.active_grant(agent_id, 'github:read') is not None
         await revoke.click()
-        await view.get_by_role('button', name='Revoke grant').click()
+        await view.get_by_role('button', name='End access').click()
         await expect(revoke).to_have_count(0)
         assert app.broker.temporary_grants.active_grant(agent_id, 'github:read') is None
 
@@ -498,7 +545,7 @@ async def test_a_revoked_agent_leaves_the_map(tmp_path):
     async with opened_app(tmp_path) as app:
         await expect(app.page.locator('.map-agent')).to_have_count(1)
         await app.page.click('[data-view=agents]')
-        await app.page.get_by_role('button', name='Revoke access').click()
+        await app.page.get_by_role('button', name='Remove access').click()
         await app.page.click('#confirm-revoke')
         await expect(app.page.locator('.map-agent')).to_have_count(0, timeout=3000)
         await expect(app.page.locator('.map-empty')).to_contain_text('No agents yet')
@@ -669,10 +716,85 @@ async def test_a_waiting_key_does_not_hide_what_else_the_agent_asks_for(tmp_path
 async def test_a_service_that_could_not_be_checked_is_not_called_connected(tmp_path, status, error):
     async with opened_app(tmp_path) as app:
         await app.page.route('**/api/connections', lambda route: route.fulfill(json={'ok': True, 'data': {'services': [
-            {'service': 'github', 'status': status, 'account': {'login': 'octocat'}, 'agents': [], 'reconnecting': False,
+            {'service': 'github', 'status': status, 'account': {'login': 'octocat'},
+             'agents': [{'name': 'reader', 'permissions': {'github:read': 'allow'}, 'temporary_grants': []}], 'reconnecting': False,
              'error': error}]}}))
         await app.page.click('[data-view=agents]')
         await app.page.click('[data-view=connections]')
         card = app.page.locator('.connection-card')
         await expect(card).to_contain_text(error + ' The saved account is octocat.')
         await expect(card).not_to_contain_text('Connected as')
+        await expect(card).to_contain_text('Once it works again, these agents may use it or ask to: reader.')
+
+
+async def test_changing_a_connected_account_needs_a_tick_and_connecting_the_first_does_not(tmp_path):
+    async with opened_app(tmp_path) as app:
+        service = {'agents': [{'name': 'reader', 'permissions': {'gmail:read': 'allow'}, 'temporary_grants': []},
+                              {'name': 'sender', 'permissions': {'gmail:draft': 'deny', 'gmail:send': 'ask'}, 'temporary_grants': []},
+                              {'name': 'nobody', 'permissions': {'gmail:read': 'deny'}, 'temporary_grants': []}], 'reconnecting': False}
+        await app.page.route('**/api/connections', lambda route: route.fulfill(json={'ok': True, 'data': {'services': [
+            {**service, 'service': 'gmail', 'status': 'connected', 'account': {'email': 'me@example.test'}},
+            {**service, 'service': 'calendar', 'status': 'disconnected', 'account': None}]}}))
+        await app.page.click('[data-view=agents]')
+        await app.page.click('[data-view=connections]')
+        gmail, calendar = app.page.locator('.connection-card').first, app.page.locator('.connection-card').last
+        await expect(gmail).to_contain_text('Connected as me@example.test')
+        await expect(gmail).to_contain_text('Agents that may use it or ask to: reader.')
+        await gmail.get_by_text('Sign in again or change the account').click()
+        connect = gmail.get_by_role('button', name='Connect Gmail', exact=True)
+        await expect(connect).to_be_disabled()
+        await gmail.get_by_role('checkbox').check()
+        await expect(connect).to_be_enabled()
+        async with app.page.expect_request('**/api/gmail-reconnect') as sent:
+            await app.page.route('**/api/gmail-reconnect', lambda route: route.fulfill(status=400, json={'ok': False, 'reason': 'Stopped here'}))
+            await connect.click()
+        assert (await sent.value).post_data_json == {'replace': True}
+        await expect(calendar.get_by_role('button', name='Connect Google Calendar')).to_be_enabled()
+        await expect(calendar.get_by_role('button', name='Disconnect')).to_have_count(0)
+
+
+async def test_activity_is_in_plain_words_that_an_agent_cannot_borrow(tmp_path):
+    async with opened_app(tmp_path) as app:
+        audit = app.tools.audit
+        audit('local-agent', 'gmail:send', 'rule', 'auto', 'escalated')
+        audit('operator', 'agent:revoke', 'old-agent', 'auto', 'completed')
+        audit('local-agent', 'agent:revoke', 'rule', 'auto', 'denied')  # a key an agent asked for by this name
+        await app.page.click('[data-view=activity]')
+        rows = app.page.locator('#activity-list .activity-row')
+        await expect(rows).to_have_count(3)
+        await expect(app.page.locator('.day')).to_have_text('Today')
+        await expect(rows.nth(0)).to_contain_text('agent:revoke')
+        await expect(rows.nth(0)).to_contain_text('Refused')
+        await expect(rows.nth(1)).to_contain_text('Removed an agent')
+        await expect(rows.nth(2)).to_contain_text('Gmail: Send email')
+        await expect(rows.nth(2)).to_contain_text('Asked you')
+
+
+async def test_activity_from_another_year_is_not_called_today(tmp_path):
+    async with opened_app(tmp_path) as app:
+        now = datetime.datetime.now().astimezone()
+        old = now - datetime.timedelta(days=4 * 365 + 1)  # the same day of the month, four years ago
+        rows = [{'timestamp': at.isoformat(), 'agent': 'local-agent', 'credential_requested': 'gmail:read', 'decision': 'approved',
+                 'policy_matched': 'rule'} for at in (now, old)]
+        await app.page.route('**/api/activity', lambda route: route.fulfill(json={'ok': True, 'data': {'activity': rows}}))
+        await app.page.click('[data-view=activity]')
+        days = app.page.locator('.day')
+        await expect(days.first).to_have_text('Today')
+        await expect(app.page.get_by_role('heading', name='Today')).to_have_count(1)
+        await expect(days.last).to_contain_text(str(old.year))
+
+
+async def test_the_inbox_names_senders_and_the_open_email_shows_the_address(tmp_path):
+    async with opened_app(tmp_path) as app:
+        email = {'id': 'm1', 'subject': 'Lunch', 'snippet': 'Hi', 'date': 'Tue, 29 Dec 2026 10:00:00 +0000', 'to': ['me@example.test'],
+                 'parts': [{'type': 'text/plain', 'content': 'Hi'}]}
+        senders = ['"Bank of Money" <thief@evil.test>', 'plain@example.test']
+        await app.page.route('**/api/inbox*', lambda route: route.fulfill(json={'ok': True, 'data': {
+            'messages': [{**email, 'from': [sender]} for sender in senders], 'next_page_token': None}}))
+        await app.page.route('**/api/read*', lambda route: route.fulfill(json={'ok': True, 'data': {**email, 'from': senders[:1]}}))
+        await app.page.click('[data-view=inbox]')
+        await expect(app.page.locator('.mail-row')).to_have_count(2)
+        assert await app.page.locator('.sender span').all_text_contents() == ['Bank of Money', 'plain@example.test']
+        await app.page.locator('.mail-row').first.click()
+        await expect(app.page.locator('#message-detail')).to_contain_text('thief@evil.test')
+        await expect(app.page.locator('#message-detail')).to_contain_text('2026')

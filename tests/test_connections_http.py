@@ -159,13 +159,29 @@ async def test_failed_github_candidate_keeps_existing_connection_usable(tmp_path
     async with dashboard(tmp_path) as (client, broker, github, tools):
         broker.store.store(GITHUB_TOKEN, 'working-private-token')
         broker.store.store(GITHUB_ACCOUNT, '{"login":"old-user","id":7}')
-        result = await client.post('/api/github-connect', json={'token':'rejected-candidate'})
+        result = await client.post('/api/github-connect', json={'token':'rejected-candidate', 'replace': True})
         assert result.status_code == 400
         assert broker.store.retrieve(GITHUB_TOKEN) == 'working-private-token'
         assert github._suspended is False
         assert (await client.get('/api/connections')).json()['data']['services'][1]['account'] == {
             'login':'old-user','id':7,
         }
+
+
+@pytest.mark.asyncio
+async def test_a_page_that_is_out_of_date_cannot_replace_an_account(tmp_path):
+    async with dashboard(tmp_path) as (client, broker, github, tools):
+        assert (await client.post('/api/github-connect', json={'token': 'first', 'replace': False})).status_code == 200
+        broker.store.store(GMAIL_TOKEN, 'gmail-private')
+        before = broker.policy_revision
+        for action, body in (('github-connect', {'token': 'second'}), ('github-connect', {'token': 'second', 'replace': 'yes'}),
+                             ('gmail-reconnect', {'replace': False})):
+            refused = await client.post('/api/' + action, json=body)
+            assert refused.status_code == 409 and 'already connected' in refused.json()['reason']
+        assert broker.store.retrieve(GITHUB_TOKEN) == 'first' and broker.policy_revision == before
+        assert (await client.get('/api/reconnect-status')).json()['data']['active'] is False
+        assert (await client.post('/api/github-connect', json={'token': 'second', 'replace': True})).status_code == 200
+        assert broker.store.retrieve(GITHUB_TOKEN) == 'second'
 
 
 @pytest.mark.asyncio

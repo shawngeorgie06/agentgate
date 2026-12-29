@@ -151,7 +151,7 @@ After pairing in the app, text yourself in Messages:
 /agent what's on my calendar tomorrow?
 ```
 
-The assistant plans one read-only action per request. It can check unread email, search or read an email, list repositories or issues, read a file, list calendar events, or save a new Gmail reply draft. Then it answers with Apple's on-device model. It can't send email, create issues, comments or calendar events, read pull requests, edit existing drafts or delete anything. It can also announce pending approvals and accept your reply by text. Sending a threaded reply draft still needs approval in the app.
+The assistant does one thing per request. It can check unread email, search or read an email, list repositories or issues, read a file, list calendar events, or save a new Gmail reply draft. Apple's on-device model writes most answers; calendar events and GitHub lists are sent without it. It can't send email, create issues, comments or calendar events, read pull requests, edit existing drafts or delete anything. It can also announce pending approvals and accept your reply by text. Sending a threaded reply draft still needs approval in the app.
 
 It needs a Mac with Apple Intelligence, Full Disk Access and Automation permission for Messages, and two helpers (`bin/imsg` and `bin/agentgate-model`). See [docs/imessage.md](docs/imessage.md) for setup, rate limits and privacy.
 

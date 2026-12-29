@@ -380,6 +380,8 @@ class Calendar:
         def run():
             result = service.events().list(**arguments).execute()
             items = result.get('items') if isinstance(result, dict) else None
+            if items is None and isinstance(result, dict) and result.get('kind') == 'calendar#events' and 'items' not in result:
+                items = []  # Google's own event list, with nothing in it
             # Leaving out what cannot be read would show a busy time as free.
             if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
                 raise CalendarError('Google Calendar returned an unexpected response.')

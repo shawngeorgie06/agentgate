@@ -262,7 +262,11 @@ def _clock_time(moment, zone) -> str:
 def _moment(value):
     """When a timed event starts or ends. Google may give the UTC offset or only name the event's time zone."""
     moment = dt.datetime.fromisoformat(value['dateTime'].replace('Z', '+00:00'))
-    return moment if moment.tzinfo is not None else moment.replace(tzinfo=ZoneInfo(value['timeZone']))
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=ZoneInfo(value['timeZone']))
+        if moment.utcoffset() != moment.replace(fold=1).utcoffset():
+            raise ValueError('a clock change makes this time ambiguous')
+    return moment
 
 
 def _event_line(event, first, after_last, zone):

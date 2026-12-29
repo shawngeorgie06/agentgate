@@ -176,6 +176,8 @@ async def test_a_long_day_fits_one_text_and_shows_it_was_cut():
     CalendarStub(ok=False), None,
     CalendarStub([timed('Fine', '2026-12-30T09:00:00-05:00', '2026-12-30T10:00:00-05:00'), {'id': 'x', 'start': {}, 'end': {}}]),
     CalendarStub([timed('No zone', '2026-12-30T09:00:00', '2026-12-30T10:00:00')]),
+    CalendarStub([{'summary': 'Either 1:45', **{side: {'dateTime': '2026-11-01T01:45:00', 'timeZone': 'America/New_York'}
+                                                for side in ('start', 'end')}}]),
     CalendarStub([timed('Bad', 'soon', 'later')]), CalendarStub([None]),
 ])
 async def test_a_failed_or_unreadable_lookup_never_looks_like_a_free_day(calendar):
@@ -199,7 +201,8 @@ async def test_a_text_too_long_to_see_whole_is_not_taken_as_a_plain_request(requ
     assert reply == 'Summary' and calendar.calls == [] and agent._github.calls == []
 
 
-@pytest.mark.parametrize('response', [{'items': [None]}, {}, {'items': None}, None])
+@pytest.mark.parametrize('response', [{'items': [None]}, {}, {'items': None}, None,
+                                      {'kind': 'calendar#events', 'items': None}, {'kind': 'other'}])
 def test_the_provider_reports_a_response_it_cannot_read(response):
     class Service:
         def events(self): return self
@@ -208,6 +211,15 @@ def test_the_provider_reports_a_response_it_cannot_read(response):
     run = Calendar(None)._events(Service(), time_min='2026-12-30T00:00:00Z', time_max='2026-12-31T00:00:00Z')
     with pytest.raises(CalendarError):
         run()
+
+
+def test_the_provider_accepts_an_empty_event_list_that_google_left_out():
+    class Service:
+        def events(self): return self
+        def list(self, **arguments): return self
+        def execute(self): return {'kind': 'calendar#events', 'timeZone': 'UTC'}
+    run = Calendar(None)._events(Service(), time_min='2026-12-30T00:00:00Z', time_max='2026-12-31T00:00:00Z')
+    assert run()['events'] == []
 
 
 async def test_the_model_is_neither_needed_nor_shown_events():

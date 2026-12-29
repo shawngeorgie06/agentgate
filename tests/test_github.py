@@ -291,6 +291,21 @@ async def test_issue_attempt_id_is_persisted_before_dispatch_and_duplicate_is_bl
 
 
 @pytest.mark.asyncio
+async def test_issue_request_ids_belong_to_one_agent_and_older_records_still_count(tmp_path):
+    broker, github, tools = broker_tools(tmp_path, [Response(data={"number": 9}), Response(data={"number": 10})])
+    issue = {"owner": "octocat", "repo": "demo", "title": "T", "body": "B", "request_id": "request-1234567890"}
+    for agent in ("agent-a", "agent-b"):
+        task = asyncio.create_task(tools.create_issue(agent, **issue))
+        broker.approvals.resolve(await pending(broker), True)
+        assert (await task)["ok"] is True
+    # Saved before request IDs included the agent.
+    tools._attempts.add(tools.attempt_key("request-older-version"))
+    refused = await tools.create_issue("agent-a", **{**issue, "request_id": "request-older-version"})
+    assert refused["ok"] is False and "already has an attempt" in refused["reason"]
+    assert len(github._session.calls) == 2
+
+
+@pytest.mark.asyncio
 async def test_registration_requires_trusted_identity_resolver(tmp_path):
     broker, github, _ = broker_tools(tmp_path, [])
     mcp = FastMCP("GitHub identity test")

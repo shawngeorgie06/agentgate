@@ -21,6 +21,8 @@ MESSAGE_LIMIT = 3
 ISSUE_LIMIT = 10
 REPO_LIMIT = 20
 EVENT_LIMIT = 20
+EVENT_PAGE = 100
+EVENT_PAGES = 3
 BODY_LIMIT = 1200
 HTML_SOURCE_LIMIT = 100000
 FILE_LIMIT = 4000
@@ -82,6 +84,9 @@ CAPABILITIES_MESSAGE = ('I can read accounts and draft email replies, such as ch
 MALFORMED_MESSAGE = 'I could not understand that request. Please rephrase it with more detail.'
 INACTIVE_MESSAGE = 'This agent identity is inactive, so I can\'t access accounts for this request.'
 UNABLE_MESSAGE = 'I was unable to complete that read request, so there is nothing to summarize.'
+CALENDAR_FAILED_MESSAGE = ('I could not read your Google calendar, so I can’t say what is on it. Check that Google Calendar is '
+                           'connected in AgentGate and that this agent may read it.')
+CALENDAR_HISTORY = 'I listed your calendar events.'
 MODEL_FAILED_MESSAGE = 'The local model could not complete this request.'
 FALLBACK_MESSAGE = 'I could not produce a reply for that request.'
 NO_RESULTS = 'No matching items were found.'
@@ -200,6 +205,7 @@ def _github_plan(prompt, plan):
 
 # Calendar reads are recognised only from the user's own words, never planned by the model. Like the GitHub forms, the
 # whole text must match, so a text that also asks to change something is left to the model, which refuses it.
+_LINK = re.compile(r'(?:\b[a-z][a-z0-9+.-]*://|\bwww\.)\S+', re.IGNORECASE)
 _CAL_WHEN = rf'(?:today|tomorrow|this\s+week|next\s+week|{"|".join(_WEEKDAYS)})'
 _CAL_DAY = rf'(?:\s+(?:(?:on|for)\s+)?(?P<when>{_CAL_WHEN}))'
 _CAL_MINE = r'my\s+(?:google\s+)?(?:calendar|schedule|agenda)'
@@ -215,12 +221,12 @@ _CALENDAR_ASKED = _github_form(
     _CAL_MINE + _CAL_DAY + '?')
 
 
-def _calendar_plan(prompt, plan):
-    """A calendar read for a text that is exactly a plain question about the user's own calendar, else the plan."""
+def _calendar_plan(prompt):
+    """A calendar read for a text that is exactly a plain question about the user's own calendar, else None."""
     text = prompt.strip().rstrip('.!?').rstrip()
     match = next(filter(None, (form.fullmatch(text) for form in _CALENDAR_ASKED)), None)
     if match is None:
-        return plan
+        return None
     when = ' '.join((match['when'] or 'today').lower().split())
     return {**dict.fromkeys(PLAN_FIELDS, ''), 'action': 'calendar_events', 'query': when}
 
@@ -242,14 +248,19 @@ def _day_name(day) -> str:
     return f'{day:%a}, {day:%b} {day.day}'
 
 
-def _clock_time(moment) -> str:
-    return f'{moment.hour % 12 or 12}:{moment.minute:02d} {"AM" if moment.hour < 12 else "PM"}'
+def _clock_time(moment, zone) -> str:
+    text = f'{moment.hour % 12 or 12}:{moment.minute:02d} {"AM" if moment.hour < 12 else "PM"}'
+    # When the clocks go back, an hour happens twice; its zone name (EDT or EST) says which one is meant.
+    local = moment.replace(tzinfo=zone)
+    twice = local.replace(fold=0).timestamp() != local.replace(fold=1).timestamp()
+    return f'{text} {moment.tzname()}' if twice else text
 
 
 def _event_line(event, first, after_last, zone):
     """(sort key, day, line) for one event in the user's own time zone, or None when it is not on these days."""
     start, end = event.get('start'), event.get('end')
-    title = _line(event.get('summary'), 120) or '(no title)'
+    # Anyone can put an invitation on the calendar, so its title may not carry a link into this chat.
+    title = _line(_LINK.sub('(link)', _text(event.get('summary'), 480)), 120) or '(no title)'
     try:
         if isinstance(start, dict) and isinstance(start.get('date'), str):
             begins, ends = dt.date.fromisoformat(start['date']), dt.date.fromisoformat(end['date'])
@@ -260,11 +271,15 @@ def _event_line(event, first, after_last, zone):
             return (max(begins, first), 0, 0), max(begins, first), f'- All day: {title}{through}'
         begins, ends = (dt.datetime.fromisoformat(value['dateTime'].replace('Z', '+00:00')).astimezone(zone)
                         for value in (start, end))
+        opens = _day_start(first, zone)
+        if begins.date() >= after_last or (ends.timestamp() <= opens and begins.timestamp() < opens):
+            return None
     except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
         raise _Malformed('event') from None
     day = max(begins.date(), first)
-    until = _clock_time(ends) if ends.date() == begins.date() else f'{_day_name(ends.date())} {_clock_time(ends)}'
-    since = _clock_time(begins) if begins.date() == day else f'{_day_name(begins.date())} {_clock_time(begins)}'
+    until, since = _clock_time(ends, zone), _clock_time(begins, zone)
+    until = until if ends.date() == begins.date() else f'{_day_name(ends.date())} {until}'
+    since = since if begins.date() == day else f'{_day_name(begins.date())} {since}'
     return (day, 1, begins.timestamp()), day, f'- {since} to {until}: {title}'
 
 
@@ -590,9 +605,11 @@ class _PendingDraft:
 
 
 def _line(value, limit: int) -> str:
-    """Untrusted text as one sendable line: control characters and line breaks become single spaces, and a cut
-    falls between words with an ellipsis."""
-    text = ' '.join(re.sub(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]', ' ', _text(value, limit * 4)).split())
+    """Untrusted text as one sendable line: control characters and line breaks become single spaces, invisible
+    formatting such as text-direction overrides is removed, and a cut falls between words with an ellipsis."""
+    text = re.sub(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]', ' ', _text(value, limit * 4))
+    # The zero-width joiner stays: it holds emoji and some scripts together.
+    text = ' '.join(''.join(c for c in text if c == '\u200d' or unicodedata.category(c) != 'Cf').split())
     if len(text) <= limit:
         return text
     cut = text[:limit - 1]
@@ -608,6 +625,15 @@ def _listing(header, lines) -> str:
             return text + '\n…'
         text += '\n' + line
     return text
+
+
+def _with_waiting(text) -> str:
+    """A reply that also says the draft is still open, cut at a line where possible to stay within one reply."""
+    room = REPLY_LIMIT - len(DRAFT_WAITING)
+    if len(text) > room:
+        cut = text[:room - 2]
+        text = (cut.rsplit('\n', 1)[0] if '\n' in cut else cut).rstrip() + '\n…'
+    return text + DRAFT_WAITING
 
 
 def _clean_reply(answer) -> str:
@@ -629,6 +655,8 @@ class MessageAgent:
         # Days such as "yesterday" are the user's days: this zone, or the Mac's own when None.
         self._zone = zone
         self._draft = None
+        # What later turns may see of the last reply instead of its text, or None when they may see the reply.
+        self.history_note = None
 
     def forget(self):
         """Drop a draft request that is still being gathered."""
@@ -636,7 +664,10 @@ class MessageAgent:
 
     async def reply(self, agent_name: str, identity_guard, prompt: str, history: str = '',
                     style: str = '') -> str:
+        self.history_note = None
         text, decision, action = await self._run(agent_name, identity_guard, prompt, history, style)
+        if action == 'calendar_events' and decision == 'completed':
+            self.history_note = CALENDAR_HISTORY  # event titles never reach the model
         if not _active(identity_guard):
             self._draft = None
         if self._audit is not None:
@@ -663,8 +694,9 @@ class MessageAgent:
         if draft is not None and DRAFT_CANCEL.fullmatch(prompt):
             self._draft = None
             return DRAFT_CANCELLED, 'completed', 'gmail_reply_draft'
+        calendar = _calendar_plan(prompt)
         try:
-            plan = await self._model.plan(prompt, history)
+            plan = calendar or await self._model.plan(prompt, history)
         except Exception:
             return MODEL_FAILED_MESSAGE, 'failed', None
         if not _active(identity_guard):
@@ -672,7 +704,7 @@ class MessageAgent:
             return INACTIVE_MESSAGE, 'denied', None
         if not isinstance(plan, dict) or not isinstance(plan.get('action'), str):
             return MALFORMED_MESSAGE, 'denied', None
-        plan = _calendar_plan(prompt, _github_plan(prompt, plan))
+        plan = calendar or _github_plan(prompt, plan)
         action = plan['action']
         # While a draft is being gathered, the next text continues it unless it is clearly another request.
         if draft is not None:
@@ -681,7 +713,7 @@ class MessageAgent:
             text, decision, action = await self._answer(agent_name, identity_guard, prompt, history, style, plan)
             # The draft stepped aside for this text, so say that it is still waiting.
             waiting = self._draft is draft and self._clock() < draft.expires and _active(identity_guard)
-            return text + DRAFT_WAITING if waiting else text, decision, action
+            return _with_waiting(text) if waiting else text, decision, action
         return await self._answer(agent_name, identity_guard, prompt, history, style, plan)
 
     async def _answer(self, agent_name, identity_guard, prompt, history, style, plan):
@@ -706,6 +738,9 @@ class MessageAgent:
         except Exception:
             if not _active(identity_guard):
                 return INACTIVE_MESSAGE, 'denied', action
+            if action == 'calendar_events':
+                # Fixed text: the model could word a failed lookup as a free day.
+                return CALENDAR_FAILED_MESSAGE, 'failed', action
             return await self._say(prompt, FAILURE_NOTE, history, style, UNABLE_MESSAGE), 'failed', action
 
         if not _active(identity_guard):
@@ -972,19 +1007,29 @@ class MessageAgent:
     async def _events(self, when, agent_name, guard) -> str:
         first, after_last = _calendar_days(when, self._clock().astimezone(self._zone).date())
         time_min, time_max = (dt.datetime.fromtimestamp(_day_start(day, self._zone), dt.timezone.utc).isoformat()
-                              for day in (first, after_last))
-        data = await self._call(self._calendar, agent_name, 'calendar:read', 'events', guard,
-                                time_min=time_min, time_max=time_max, limit=EVENT_LIMIT)
-        if not isinstance(data, dict) or not isinstance(data.get('events'), list):
-            raise _ToolFailed()
+                              # Google places all-day events in the calendar's own zone, up to 26 hours from this one.
+                              for day in (first - dt.timedelta(days=2), after_last + dt.timedelta(days=2)))
+        events, token = [], None
+        for _ in range(EVENT_PAGES):
+            data = await self._call(self._calendar, agent_name, 'calendar:read', 'events', guard, time_min=time_min,
+                                    time_max=time_max, limit=EVENT_PAGE, **({'page_token': token} if token else {}))
+            if not isinstance(data, dict) or not isinstance(data.get('events'), list):
+                raise _ToolFailed()
+            events += data['events']
+            token = data.get('next_page_token')
+            if not token:
+                break
+        else:
+            raise _ToolFailed()  # too many to be sure that none was left out
         # Anything unreadable fails the whole answer: leaving an event out would show a busy day as free.
-        found = [_event_line(event, first, after_last, self._zone) for event in data['events']]
+        found = [_event_line(event, first, after_last, self._zone) for event in events]
         found = sorted((item for item in found if item is not None), key=lambda item: item[0])
         one_day = (after_last - first).days == 1
         last = after_last - dt.timedelta(days=1)
         period = _day_name(first) if first == last else f'{_day_name(first)} to {_day_name(last)}'
-        more = bool(data.get('next_page_token'))
-        if not found and not more:
+        more = len(found) > EVENT_LIMIT
+        found = found[:EVENT_LIMIT]
+        if not found:
             return f'Nothing on your main Google calendar for {period}.'
         lines, shown = [], None
         for _, day, line in found:

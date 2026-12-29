@@ -379,9 +379,12 @@ class Calendar:
 
         def run():
             result = service.events().list(**arguments).execute()
-            items = result.get('items', []) if isinstance(result, dict) else []
+            items = result.get('items') if isinstance(result, dict) else None
+            # Leaving out what cannot be read would show a busy time as free.
+            if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+                raise CalendarError('Google Calendar returned an unexpected response.')
             return {'calendar_id': arguments['calendarId'], 'time_zone': result.get('timeZone'),
-                    'events': [_event(item) for item in items if isinstance(item, dict) and item.get('status') != 'cancelled'],
+                    'events': [_event(item) for item in items if item.get('status') != 'cancelled'],
                     'next_page_token': result.get('nextPageToken')}
         return run
 

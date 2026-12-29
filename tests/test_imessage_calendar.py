@@ -5,14 +5,15 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from broker.calendar_tools import CalendarTools
-from broker.imessage_agent import INACTIVE_MESSAGE, MessageAgent, _calendar_plan
+from broker.imessage_agent import CALENDAR_FAILED_MESSAGE, INACTIVE_MESSAGE, MessageAgent, _calendar_plan
+from broker.integrations.calendar import Calendar, CalendarError
 from broker.policy_engine import PolicyEngine
 from tests.test_gmail import make_tools
 from tests.test_imessage_agent import Model, Tools
 
 ZONE = ZoneInfo('America/New_York')
 NOW = dt.datetime(2026, 12, 30, 23, 30, tzinfo=ZONE)  # a Wednesday, already Thursday in UTC
-REFUSED = {'action': 'unsupported', 'query': '', 'message_id': '', 'owner': '', 'repo': '', 'path': '', 'ref': ''}
+PLAN = {'action': 'calendar_events', 'query': '', 'message_id': '', 'owner': '', 'repo': '', 'path': '', 'ref': ''}
 
 
 def timed(title, start, end):
@@ -55,8 +56,7 @@ async def ask(calendar, text, **kwargs):
     ('what does my schedule look like next week?', 'next week'), ('my google calendar today', 'today'),
 ])
 def test_plain_calendar_questions_are_recognised_from_the_text(prompt, when):
-    plan = _calendar_plan(prompt, REFUSED)
-    assert plan == (REFUSED if when is None else {**REFUSED, 'action': 'calendar_events', 'query': when})
+    assert _calendar_plan(prompt) == (None if when is None else {**PLAN, 'query': when})
 
 
 @pytest.mark.parametrize('prompt', [
@@ -65,8 +65,8 @@ def test_plain_calendar_questions_are_recognised_from_the_text(prompt, when):
     'what do I have', 'my meetings', 'the calendar', 'search my email for my calendar', 'today', 'tell me about Monday',
     "what's on my calendar on January 4", 'move my Friday meeting to Monday', 'what is on my mind today',
 ])
-def test_anything_else_keeps_the_model_plan(prompt):
-    assert _calendar_plan(prompt, REFUSED) is REFUSED
+def test_anything_else_is_left_to_the_model(prompt):
+    assert _calendar_plan(prompt) is None
 
 
 @pytest.mark.parametrize('when, first, last', [
@@ -79,16 +79,36 @@ async def test_the_days_asked_for_are_local_days(when, first, last):
     reply, _ = await ask(calendar, f"what's on my calendar {when}?")
     (agent, resource, operation, arguments), = calendar.calls
     assert (agent, resource, operation) == ('reader', 'calendar:read', 'events')
-    bounds = [dt.datetime.fromisoformat(arguments[key]).astimezone(ZONE).isoformat() for key in ('time_min', 'time_max')]
-    assert bounds == [f'{first}T00:00:00-05:00', f'{last}T00:00:00-05:00'] and arguments['limit'] == 20
+    # Two days more on each side are read, then left out, so no all-day event of a calendar in another zone is missed.
+    bounds = [dt.datetime.fromisoformat(arguments[key]).astimezone(ZONE) for key in ('time_min', 'time_max')]
+    assert [bound.date() + dt.timedelta(days=shift) for bound, shift in zip(bounds, (2, -2))] == [
+        dt.date.fromisoformat(first), dt.date.fromisoformat(last)] and arguments['limit'] == 100
     assert reply.startswith('Nothing on your main Google calendar for ')
 
 
-async def test_a_day_that_is_not_24_hours_long():
-    calendar = CalendarStub()
-    await ask(calendar, 'my calendar today', now=dt.datetime(2026, 11, 1, 12, tzinfo=ZONE))
-    start, end = (dt.datetime.fromisoformat(calendar.calls[0][3][key]) for key in ('time_min', 'time_max'))
-    assert end - start == dt.timedelta(hours=25)
+@pytest.mark.parametrize('event, shown', [
+    (timed('x', '2026-12-30T22:00:00-05:00', '2026-12-31T00:00:00-05:00'), False),
+    (timed('x', '2026-12-31T00:00:00-05:00', '2026-12-31T00:00:00-05:00'), True),
+    (timed('x', '2026-12-31T23:59:00-05:00', '2027-01-01T00:00:00-05:00'), True),
+    (timed('x', '2027-01-01T00:00:00-05:00', '2027-01-01T01:00:00-05:00'), False),
+    (all_day('x', '2026-12-31', '2027-01-01'), True), (all_day('x', '2027-01-01', '2027-01-02'), False),
+])
+async def test_only_events_on_the_day_are_listed(event, shown):
+    reply, _ = await ask(CalendarStub([event]), 'my calendar tomorrow')
+    assert reply.startswith('Nothing') is not shown
+
+
+async def test_the_hour_that_happens_twice_names_its_zone():
+    calendar = CalendarStub([timed('Swap', '2026-11-01T01:45:00-04:00', '2026-11-01T01:15:00-05:00'),
+                             timed('Late', '2026-11-01T23:00:00-05:00', '2026-11-01T23:30:00-05:00')])
+    reply, _ = await ask(calendar, 'my calendar today', now=dt.datetime(2026, 11, 1, 12, tzinfo=ZONE))
+    assert reply.splitlines()[1:] == ['- 1:45 AM EDT to 1:15 AM EST: Swap', '- 11:00 PM to 11:30 PM: Late']
+
+
+async def test_titles_carry_no_links_or_hidden_formatting():
+    title = 'Pay \u202enow\u202c\u200b https://evil.example/x?y=1 or WWW.evil.example \U0001f469\u200d\U0001f4bb'
+    reply, _ = await ask(CalendarStub([all_day(title, '2026-12-30', '2026-12-31')]), 'my calendar')
+    assert reply.splitlines()[1] == '- All day: Pay now (link) or (link) \U0001f469\u200d\U0001f4bb'
 
 
 async def test_events_are_listed_in_local_time_without_the_model():
@@ -112,12 +132,28 @@ async def test_events_are_listed_in_local_time_without_the_model():
 
 
 async def test_a_week_is_grouped_by_day_and_says_when_there_is_more():
-    reply, _ = await ask(CalendarStub([timed('B', '2027-01-05T09:00:00-05:00', '2027-01-05T10:00:00-05:00'),
-                                       timed('A', '2027-01-04T09:00:00-05:00', '2027-01-04T10:00:00-05:00')], more='next'),
+    later = [timed('B', '2027-01-05T09:00:00-05:00', '2027-01-05T10:00:00-05:00')] * 20
+    reply, _ = await ask(CalendarStub([*later, timed('A', '2027-01-04T09:00:00-05:00', '2027-01-04T10:00:00-05:00')]),
                          'show my schedule next week')
     assert reply.splitlines() == [
-        'Your main Google calendar for Mon, Jan 4 to Sun, Jan 10 (first 2 only, there are more):',
-        'Mon, Jan 4', '- 9:00 AM to 10:00 AM: A', 'Tue, Jan 5', '- 9:00 AM to 10:00 AM: B']
+        'Your main Google calendar for Mon, Jan 4 to Sun, Jan 10 (first 20 only, there are more):',
+        'Mon, Jan 4', '- 9:00 AM to 10:00 AM: A', 'Tue, Jan 5', *['- 9:00 AM to 10:00 AM: B'] * 19]
+
+
+async def test_later_pages_are_read_and_an_endless_list_fails():
+    class Paged(CalendarStub):
+        async def execute(self, *args, **kwargs):
+            result = await super().execute(*args, **kwargs)
+            last = kwargs.get('page_token') == 'next'
+            return {'ok': True, 'data': {'events': self.events, 'next_page_token': None}} if last else {
+                'ok': True, 'data': {**result['data'], 'events': []}}
+
+    event = timed('Second page', '2026-12-30T09:00:00-05:00', '2026-12-30T10:00:00-05:00')
+    reply, _ = await ask(Paged([event], more='next'), 'my calendar')
+    assert 'Second page' in reply
+    endless = CalendarStub([event], more='next')
+    reply, _ = await ask(endless, 'my calendar')
+    assert reply == CALENDAR_FAILED_MESSAGE and len(endless.calls) == 3
 
 
 async def test_a_long_day_fits_one_text_and_shows_it_was_cut():
@@ -133,7 +169,30 @@ async def test_a_long_day_fits_one_text_and_shows_it_was_cut():
 ])
 async def test_a_failed_or_unreadable_lookup_never_looks_like_a_free_day(calendar):
     reply, model = await ask(calendar, "what's on my calendar today")
-    assert reply == 'Summary' and 'did not succeed' in model.contexts[0]
+    assert reply == CALENDAR_FAILED_MESSAGE and model.contexts == []
+
+
+@pytest.mark.parametrize('response', [{'items': [None]}, {}, {'items': None}, None])
+def test_the_provider_reports_a_response_it_cannot_read(response):
+    class Service:
+        def events(self): return self
+        def list(self, **arguments): return self
+        def execute(self): return response
+    run = Calendar(None)._events(Service(), time_min='2026-12-30T00:00:00Z', time_max='2026-12-31T00:00:00Z')
+    with pytest.raises(CalendarError):
+        run()
+
+
+async def test_the_model_is_neither_needed_nor_shown_events():
+    class Broken(Model):
+        async def plan(self, prompt, history=''):
+            raise RuntimeError('timed out')
+
+    agent, _ = assistant(CalendarStub([all_day('Oncology consult', '2026-12-30', '2026-12-31')]), Broken())
+    assert 'Oncology' in await agent.reply('reader', lambda: True, 'my calendar today')
+    assert agent.history_note == 'I listed your calendar events.'
+    await agent.reply('reader', lambda: True, 'hello')
+    assert agent.history_note is None
 
 
 async def test_no_lookup_for_an_inactive_agent():
@@ -149,6 +208,9 @@ async def test_a_calendar_question_steps_aside_from_an_open_draft():
     await agent.reply('reader', lambda: True, 'Draft a reply')
     reply = await agent.reply('reader', lambda: True, "what's on my calendar today?")
     assert reply.startswith('Nothing on your main Google calendar') and 'draft is still open' in reply
+    calendar.events = [timed('Meeting ' + 'x' * 90, '2026-12-30T09:00:00-05:00', '2026-12-30T10:00:00-05:00')] * 20
+    reply = await agent.reply('reader', lambda: True, "what's on my calendar today?")
+    assert len(reply) <= 1200 and '\n…\n\nYour reply draft is still open.' in reply
 
 
 @pytest.mark.parametrize('allowed', [True, False])

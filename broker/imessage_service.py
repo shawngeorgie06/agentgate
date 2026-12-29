@@ -934,7 +934,7 @@ class IMessageService:
                 raise _Restart()
             return
         self._ledger.mark_result(message_id, 'sent')
-        self._conversation.add(request, reply, self._clock())
+        self._conversation.add(request, self._agent.history_note or reply, self._clock())
 
     async def _announce(self, bridge):
         while True:

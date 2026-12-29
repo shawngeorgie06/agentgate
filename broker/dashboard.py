@@ -21,14 +21,15 @@ from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Mount, Route
 
 from broker import agent_credentials, state
+from broker.access import overview
 from broker.agent_registry import AgentRegistryError
 from broker.connections import CalendarConnection, GmailConnection
 from broker.credential_store import CredentialDecryptionError
 from broker.gmail_tools import GmailTools
 from broker.integrations.api_proxy import ApiError
 from broker.integrations.gmail import INTERNAL_PREFIX, GmailError, TOKEN_NAME
-from broker.integrations.calendar import Calendar, CalendarError
-from broker.integrations.github import GitHub, GitHubError
+from broker.integrations.calendar import Calendar, CalendarError, TOKEN_NAME as CALENDAR_TOKEN
+from broker.integrations.github import GitHub, GitHubError, TOKEN_NAME as GITHUB_TOKEN
 from broker.imessage_style import MIN_MESSAGES
 from broker.notifier import NotifierError
 from broker.grants_dashboard import create_grant, get_grants, revoke_grant
@@ -38,6 +39,9 @@ from broker.policy_engine import PolicyError
 from broker.services import SERVICES
 
 ASSETS = Path(__file__).with_name('web')
+ASSET_TYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
+               '.webp': 'image/webp', '.woff2': 'font/woff2', '.txt': 'text/plain'}
+SERVICE_TOKENS = {'gmail': TOKEN_NAME, 'github': GITHUB_TOKEN, 'calendar': CALENDAR_TOKEN}
 # POST action -> broker.imessage_service method. 'imessage-pair' takes an agent_id instead.
 IMESSAGE_MUTATIONS = {
     'imessage-pair': 'start_pairing',
@@ -105,12 +109,12 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
         audit_applied(f'connection:{service}', change, decision)
 
     async def asset(request):
-        names = {'app': 'index.html', 'app.js': 'app.js', 'app.css': 'app.css',
-                 'connections.js': 'connections.js', 'message.js': 'message.js', 'timer.js': 'timer.js', 'apikeys.js': 'apikeys.js', 'grants.js': 'grants.js', 'imessage.js': 'imessage.js'}
-        name = names.get(request.path_params.get('asset', 'app'))
-        if not name:
+        name = request.path_params.get('asset', 'index.html')
+        # Named here, because Python does not know every one of these types on every system.
+        kind = ASSET_TYPES.get(Path(name).suffix)
+        if not re.fullmatch(r'[a-z-]+\.[a-z0-9]+', name) or kind is None or not (ASSETS / name).is_file():
             return JSONResponse({'ok': False}, status_code=404)
-        return FileResponse(ASSETS / name, headers={
+        return FileResponse(ASSETS / name, media_type=kind, headers={
             'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
             'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
             'X-Content-Type-Options': 'nosniff',
@@ -174,6 +178,16 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
                         'pending': {'id': pending.request_id, 'agent': pending.agent,
                                     'credential': pending.credential, 'expires_at': pending.expires_at,
                                     'preview': details} if pending else None}
+            elif request.method == 'GET' and action == 'access':
+                stored = broker.store.list_names()
+                if tools.gmail._factory is not None:
+                    stored = [*stored, TOKEN_NAME]  # sample mail
+                # Only that access was used, and when: the map shows it as movement.
+                used = [{'agent': row.get('agent'), 'resource': row.get('credential_requested'), 'at': row.get('timestamp')}
+                        for row in await asyncio.to_thread(broker.audit.recent, 20) if row.get('decision') == 'completed']
+                data = {'agents': await asyncio.to_thread(overview, broker), 'used': used,
+                        'services': [{'id': service.id, 'label': service.label,
+                                      'connected': SERVICE_TOKENS[service.id] in stored} for service in SERVICES.values()]}
             elif request.method == 'GET' and action == 'agents':
                 registry = getattr(broker, 'agent_registry', None)
                 data = {'agents': registry.list_agents() if registry is not None else [],

@@ -12,10 +12,23 @@ The operator app is where someone decides whether an agent may act. It should be
 
 ## Look
 
-- System font, soft off-white page, white panels, thin borders, and one dark green for the main action.
-- Reuse the existing cards, pills, rows and dialogs.
-- Red is only for errors and destructive actions, always with words.
-- Load no fonts, scripts or images from other sites.
+- One sky behind everything, and one sheet of paper on it for the page you are using. Dawn in light mode, night in dark mode, following the system setting.
+- Inside a sheet, separate things with a thin rule and space, not with more boxes. No glass, glows or gradients on controls.
+- Schibsted Grotesk for all text; a fixed-width font only for commands, paths and raw data. Ink for the main action.
+- Reuse the existing sheets, rows and dialogs, and the colours at the top of `app.css`.
+- Each agent has its own colour, the same on the map and beside its name. Colour is never the only sign of anything.
+- Red is only for errors, refusing and destructive actions, always with words.
+- Load no fonts, scripts or images from other sites. The font, the sky and the logos are files in [`broker/web`](../broker/web).
+
+## The map
+
+[`map.js`](../broker/web/map.js) draws the live map beside Approvals, Activity and the agent pages. Everything on it must be true:
+
+- The gate is you. A line has a gap in the gate only where that agent may act without asking right now. In "ask every time" mode there are no gaps.
+- A waiting request swells its line up against the gate. Its label opens the request, and never answers it.
+- Something moves only when something happened: you answered a request, or an agent used access it already had.
+- Nothing is only on the map. The request, its details and its buttons are always on the sheet, and on a narrow screen the map shows only the agents that are waiting.
+- It covers Gmail, GitHub and Google Calendar. API keys appear only while a request for one is waiting.
 
 ## Checking
 

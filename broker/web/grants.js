@@ -17,7 +17,7 @@ export async function renderGrants(container, api) {
 
   container.replaceChildren();
   const heading = make('div', undefined, 'section-heading');
-  heading.append(make('h2', 'Temporary access'), make('button', '↻ Refresh'));
+  heading.append(make('h2', 'Temporary access'), make('button', 'Refresh'));
   const refresh = heading.querySelector('button');
   refresh.type = 'button';
   const intro = make('p', 'A temporary grant overrides the matching baseline permission until it expires or you revoke it. After expiry, the saved policy applies again.', 'hint');

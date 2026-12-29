@@ -14,6 +14,7 @@ from broker.integrations.github import GitHubError
 from broker.connections import ACCOUNT_NAME as GMAIL_ACCOUNT
 from broker.integrations.gmail import TOKEN_NAME as GMAIL_TOKEN
 from broker.mcp_server import build_mcp
+from broker.policy_engine import PolicyEngine
 from tests.test_gmail import make_tools
 
 
@@ -249,3 +250,52 @@ async def test_calendar_disconnect_and_reconnect_status_are_separate_from_gmail(
         assert CALENDAR_ACCOUNT not in broker.store.list_names()
         assert GMAIL_TOKEN in broker.store.list_names()
         assert 'calendar-private' not in json.dumps((await client.get('/api/activity')).json())
+
+
+@pytest.mark.asyncio
+async def test_access_shows_what_each_agent_may_do_now_without_contacting_a_service(tmp_path):
+    async with dashboard(tmp_path) as (client, broker, github, tools):
+        registry = broker.agent_registry = AgentRegistry(tmp_path / 'agents.sqlite3')
+        broker.temporary_grants = TemporaryGrants(registry)
+        reader = registry.register('reader')['agent']['id']
+        gone = registry.register('gone')['agent']['id']
+        registry.revoke(gone)
+        broker.engine = PolicyEngine([
+            *({'name': name, 'agent': reader, 'credential': name, 'auto_approve': True, 'escalate': False}
+              for name in ('gmail:read', 'gmail:draft', 'gmail:send')),
+            {'name': 'rest', 'agent': reader, 'credential': '*', 'auto_approve': False, 'escalate': False}])
+        broker.temporary_grants.create(reader, 'github:read', 'allow', 5)
+        broker.store.store(GITHUB_TOKEN, 'private-token')
+        tools.audit(reader, 'gmail:read', 'search', 'auto', 'completed')
+        tools.audit(reader, 'gmail:send', 'send', 'auto', 'denied')
+
+        def contacted(*_, **__):
+            raise AssertionError('a service was contacted')
+        tools.gmail.call = github.info = contacted
+        assert (await client.get('/api/access', headers={'Authorization': ''})).status_code == 401
+        response = await client.get('/api/access')
+        assert 'private-token' not in response.text
+        data = response.json()['data']
+        assert [agent['id'] for agent in data['agents']] == [reader]
+        # Sending always asks, whatever the policy says; a temporary grant overrides Deny.
+        assert data['agents'][0]['access'] == {
+            'gmail:read': 'allow', 'gmail:draft': 'allow', 'gmail:send': 'ask',
+            'github:read': 'allow', 'github:write': 'deny', 'calendar:read': 'deny', 'calendar:write': 'deny'}
+        assert [(item['agent'], item['resource']) for item in data['used']] == [(reader, 'gmail:read')]
+        # The sample mailbox counts as connected.
+        assert [(service['id'], service['connected']) for service in data['services']] == [
+            ('gmail', True), ('github', True), ('calendar', False)]
+        broker.set_mode('manual')
+        access = (await client.get('/api/access')).json()['data']['agents'][0]['access']
+        assert set(access.values()) == {'ask', 'deny'}
+
+
+@pytest.mark.asyncio
+async def test_app_files_are_served_with_their_type_and_nothing_else_is(tmp_path):
+    async with dashboard(tmp_path) as (client, *_):
+        for name, kind in [('', 'text/html'), ('/map.js', 'text/javascript'), ('/app.css', 'text/css'),
+                           ('/sky-day.webp', 'image/webp'), ('/schibsted-grotesk.woff2', 'font/woff2')]:
+            response = await client.get('/app' + name)
+            assert response.status_code == 200 and response.headers['content-type'].startswith(kind)
+        for name in ('missing.js', '..%2Fdashboard.py', '%2e%2e%2fstate.py', '.js', 'app'):
+            assert (await client.get('/app/' + name)).status_code == 404

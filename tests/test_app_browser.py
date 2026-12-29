@@ -171,11 +171,12 @@ async def test_an_expired_request_leaves_the_screen(tmp_path):
 async def test_mode_button_switches_and_cancels_waiting_requests(tmp_path):
     async with opened_app(tmp_path) as app:
         label = app.page.locator('#mode-label')
-        await expect(label).to_have_text('Trusted policies')
+        await expect(label).to_have_text('Agents follow your saved permissions')
         waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'some-key', 30))
         await expect(app.page.locator('#approval-badge')).to_have_text('1')
+        await app.page.click('[data-view=agents]')
         await app.page.click('#mode-button')
-        await expect(label).to_have_text('Ask every time')
+        await expect(label).to_have_text('Agents ask you every time')
         assert await asyncio.wait_for(waiting, 8) is False
         assert state.read_mode(app.broker.config.state_path) == 'manual'
 
@@ -184,6 +185,7 @@ async def test_permissions_change_only_after_the_review_is_confirmed(tmp_path):
     async with opened_app(tmp_path) as app:
         page, policies = app.page, app.broker.config.policies_path
         before = open(policies, 'rb').read()
+        await page.click('[data-view=agents]')
         await page.click('[data-view=permissions]')
         await page.select_option('#permission-service', 'github')
         await expect(page.locator('#permission-read-label')).to_contain_text('pull requests')
@@ -208,6 +210,7 @@ async def test_temporary_access_is_granted_and_revoked(tmp_path):
     async with opened_app(tmp_path) as app:
         page, view = app.page, app.page.locator('#grants-view')
         agent_id = app.broker.agent_registry.list_agents()[0]['id']
+        await page.click('[data-view=agents]')
         await page.click('[data-view=grants]')
         await view.locator('[name=resource]').select_option('github:write')
         # Writes can never be granted without asking.
@@ -394,3 +397,59 @@ async def test_an_old_status_does_not_undo_a_click_on_mac_notifications(tmp_path
         await asyncio.sleep(0.5)
         assert await app.page.evaluate('labels') == []
         await app.page.unroute_all(behavior='wait')
+
+
+GAPS = """() => [...document.querySelectorAll('.map-gate')].length - 1"""
+
+
+async def test_the_map_shows_what_agents_may_do_and_opens_waiting_requests(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, card = app.page, app.page.locator('#approval-card')
+        # local-agent may read everything without asking: one gap in the gate, and a line to each service.
+        await expect(page.locator('.map-agent')).to_have_text('local-agent')
+        await expect(page.locator('.map-line')).to_have_count(5)
+        assert await page.evaluate(GAPS) == 1
+        first = asyncio.create_task(app.broker.approvals.submit('local-agent', 'gmail:send', 30))
+        second = asyncio.create_task(app.broker.approvals.submit('local-agent', 'a-key', 30))
+        labels = page.locator('.map-request')
+        await expect(labels).to_have_count(2)
+        await expect(labels.nth(1)).to_contain_text('a-key')
+        await expect(page.locator('.map-service', has_text='API keys')).to_be_visible()
+        # A label opens its request from any page, and answers nothing.
+        await page.click('[data-view=activity]')
+        await labels.nth(1).click()
+        await expect(page.locator('#approvals-view')).to_be_visible()
+        await expect(card).to_contain_text('a-key')
+        await expect(labels.nth(1)).to_have_attribute('aria-pressed', 'true')
+        assert not first.done() and not second.done()
+        await card.get_by_role('button', name='Approve access').click()
+        assert await asyncio.wait_for(second, 8) is True
+        await expect(labels).to_have_count(1)
+        # Asking every time closes the gate.
+        await page.click('[data-view=agents]')
+        await page.click('#mode-button')
+        assert await asyncio.wait_for(first, 8) is False
+        await expect(page.locator('.map-caption')).to_have_text('Asking you every time')
+        await expect(page.locator('.map-gate')).to_have_count(1)
+
+
+async def test_the_map_moves_when_an_agent_uses_its_access(tmp_path):
+    async with opened_app(tmp_path) as app:
+        line = app.page.locator('.map-line').nth(1)
+        await expect(line).to_be_attached()
+        await app.page.wait_for_function("() => performance.getEntriesByType('resource').some(e => e.name.endsWith('/api/access'))")
+        before = await line.get_attribute('d')
+        app.tools.audit('local-agent', 'gmail:read', 'search', 'auto', 'completed')
+        await expect(line).not_to_have_attribute('d', before, timeout=12000)
+        await expect(line).to_have_attribute('d', before)
+
+
+async def test_a_phone_shows_the_request_without_scrolling_sideways(tmp_path):
+    async with opened_app(tmp_path, width=375) as app:
+        app.broker.agent_registry.register('other-agent')
+        waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'some-key', 30))
+        await expect(app.page.locator('.map-request')).to_have_count(1)
+        await expect(app.page.locator('.map-agent')).to_have_text('local-agent')  # only who is waiting
+        assert await app.page.evaluate('document.documentElement.scrollWidth') == 375
+        assert (await app.page.get_by_role('button', name='Approve access').bounding_box())['y'] < 900
+        waiting.cancel()

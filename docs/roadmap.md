@@ -18,12 +18,6 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 | More than one account per service | Personal and work accounts cannot be connected together. Touches permissions, storage and every connector | L |
 | Slack | The [shared connector layer](connectors.md) is ready for it. Posting a message needs approval, like Gmail send | M |
 
-## Security hardening
-
-| Item | Why | Size |
-|---|---|---|
-| Run the Docker image as a non-root user | Limits the damage from a flaw in the broker. Existing volumes need an ownership change | S |
-
 ## Code health
 
 - Split the `api` function in `broker/dashboard.py` into one handler per route.

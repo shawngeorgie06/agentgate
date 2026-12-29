@@ -121,6 +121,8 @@ async def test_a_click_cannot_land_on_a_request_that_just_replaced_another(tmp_p
             const card = document.getElementById('approval-card');
             if (!card.textContent.includes('second-key')) return;
             window.disabledAtFirst = [...card.querySelectorAll('.actions button')].map(b => b.disabled);
+            const shownAt = performance.now();
+            card.addEventListener('click', () => { window.answerableAfter = performance.now() - shownAt; }, true);
             observer.disconnect();
           }).observe(document.getElementById('approval-card'), {childList: true});
         }''')
@@ -145,6 +147,7 @@ async def test_a_click_cannot_land_on_a_request_that_just_replaced_another(tmp_p
         assert await app.page.evaluate('window.disabledAtFirst') == [True, True]
         await card.get_by_role('button', name='Approve access').click()  # waits until it is enabled
         assert await asyncio.wait_for(asyncio.gather(first, second), 8) == [False, True]
+        assert await app.page.evaluate('window.answerableAfter') >= 950
 
 
 async def test_an_expired_request_leaves_the_screen(tmp_path):

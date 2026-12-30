@@ -164,7 +164,7 @@ async def test_the_owner_sets_permissions_for_each_account(tmp_path):
         main = (await http.get('/api/permissions', params={'agent_id': agent})).json()['data']['permissions']
         assert main['gmail:read'] != 'allow'  # nothing changed for the main account
         access = (await http.get('/api/access')).json()['data']
-        assert access['accounts'] == [{'service': 'gmail', 'name': 'work', 'connected': False}]
+        assert access['accounts'] == [{'service': 'gmail', 'name': 'work', 'id': broker.accounts.identity('gmail', 'work'), 'connected': False}]
         # A draft that is denied also stops sending, for this account only.
         assert access['agents'][0]['access']['gmail.work:send'] == 'deny' != access['agents'][0]['access']['gmail:send']
         cards = (await http.get('/api/connections')).json()['data']['services']
@@ -180,14 +180,15 @@ async def test_a_name_used_again_starts_without_the_old_access(tmp_path):
         view = (await http.get('/api/permissions', params={'agent_id': agent, 'account': 'work'})).json()['data']
         await http.post('/api/permissions', json={'agent_id': agent, 'account': 'work', 'revision': view['revision'], 'permissions': {
             'gmail.work:read': 'allow', 'gmail.work:draft': 'allow', 'gmail.work:send': 'ask'}})
-        assert (await http.post('/api/grant-create', json={'agent_id': agent, 'resource': 'gmail.work:read', 'permission': 'allow', 'minutes': 60})).json()['ok']
+        grant = {'agent_id': agent, 'resource': 'gmail.work:read', 'permission': 'allow', 'minutes': 60, 'account_id': broker.accounts.identity('gmail', 'work')}
+        assert (await http.post('/api/grant-create', json=grant)).json()['ok']
         provider = broker.accounts.tools('gmail', 'work').provider
         broker.store.store(provider.token_name, '{"refresh_token":"hidden"}')
         broker.store.store(provider.account_name, '{"email":"work@example.test"}')
         assert (await http.post('/api/account-remove', json={'service': 'gmail', 'account': 'work'})).json()['ok']
         assert not {provider.token_name, provider.account_name} & set(broker.store.list_names())
         # No grant can wait for an account that does not exist.
-        refused = await http.post('/api/grant-create', json={'agent_id': agent, 'resource': 'gmail.work:read', 'permission': 'allow', 'minutes': 60})
+        refused = await http.post('/api/grant-create', json=grant)
         assert refused.status_code == 400
         # A rule can: the owner or an earlier version may have written it.
         broker.engine = None
@@ -391,3 +392,20 @@ def test_the_offline_command_saves_the_address_and_refuses_a_mailbox_in_use(tmp_
     address = 'me@example.test'
     assert commands.run(['gmail-connect', '--client-file', 'x.json'], **arguments) == 0
     assert broker.accounts.address('gmail', '') == 'me@example.test'
+
+
+async def test_a_page_opened_before_an_account_was_replaced_cannot_give_access_to_the_new_one(tmp_path):
+    broker, mcp, _, _ = setup(tmp_path)
+    async with app(broker, mcp) as (http, (registry, agent)):
+        broker.agent_registry, broker.temporary_grants = registry, TemporaryGrants(registry)
+        # No rule names the account yet, so replacing it leaves the policy file as it was.
+        view = (await http.get('/api/permissions', params={'agent_id': agent, 'account': 'work'})).json()['data']
+        save = {'agent_id': agent, 'account': 'work', 'revision': view['revision'],
+                'permissions': {'gmail.work:read': 'allow', 'gmail.work:draft': 'allow', 'gmail.work:send': 'ask'}}
+        grant = {'agent_id': agent, 'resource': 'gmail.work:read', 'permission': 'allow', 'minutes': 60,
+                 'account_id': (await http.get('/api/access')).json()['data']['accounts'][0]['id']}
+        assert (await http.post('/api/account-remove', json={'service': 'gmail', 'account': 'work'})).json()['ok']
+        assert (await http.post('/api/account-add', json={'service': 'gmail', 'name': 'work'})).json()['ok']
+        assert (await http.post('/api/permissions', json=save)).status_code == 409
+        assert (await http.post('/api/grant-create', json=grant)).status_code == 400
+        assert not broker.engine.evaluate(agent, 'gmail.work:read').auto_approve and not broker.temporary_grants.list_grants()

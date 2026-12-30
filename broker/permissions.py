@@ -47,6 +47,10 @@ class Permissions:
             raise ValueError('That account no longer exists. Reload and choose another.')
         return tuple(for_account(resource, account) for resource in SERVICES[service].resources)
 
+    def _revision(self, raw, service, account):
+        identity = self.broker.accounts.identity(service, account) if account else ''
+        return hashlib.sha256(raw + identity.encode()).hexdigest()
+
     @staticmethod
     def _time_windows(doc, agent_id, resources):
         windows = []
@@ -68,7 +72,7 @@ class Permissions:
             decision = engine.evaluate(agent_id, resource)
             write = is_write(resource)
             permissions[resource] = ('ask' if write else 'allow') if decision.auto_approve else ('ask' if decision.escalate else 'deny')
-        return {'agent': agent, 'connection': service, 'permissions': permissions, 'revision': hashlib.sha256(raw).hexdigest(),
+        return {'agent': agent, 'connection': service, 'permissions': permissions, 'revision': self._revision(raw, service, account),
                 'time_windows': self._time_windows(doc, agent_id, resources)}
 
     def save(self, agent_id, permissions, revision, *, service='gmail', account='', acknowledge_time_windows=False):
@@ -83,7 +87,7 @@ class Permissions:
                 message = 'Sending must require approval or be denied.' if base_and_account(resource)[0] == 'gmail:send' else 'Write operations must require approval or be denied.'
                 raise ValueError('Invalid permission selection. ' + message)
         raw, doc = self._snapshot()
-        if not isinstance(revision, str) or revision != hashlib.sha256(raw).hexdigest():
+        if not isinstance(revision, str) or revision != self._revision(raw, service, account):
             raise PermissionConflict('Permissions changed elsewhere. Reload and review before saving.')
         if self._time_windows(doc, agent_id, resources) and acknowledge_time_windows is not True:
             raise ValueError('Explicitly acknowledge replacing existing time windows with all-time rules.')

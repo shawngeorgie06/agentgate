@@ -1,4 +1,4 @@
-import {SERVICES, alwaysAsks, inFull, serviceLabel} from './words.js';
+import {SERVICES, alwaysAsks, inFull, parse, serviceLabel} from './words.js';
 
 const WORDS = {allow: 'Without asking, unless agents ask you every time', ask: 'Ask me each time'};
 const OPTIONS = {allow: 'Without asking', ask: WORDS.ask};  // short enough for a phone; the line below has the rest
@@ -34,7 +34,7 @@ export async function renderGrants(container, api) {
   const agent = document.createElement('select'); agent.required = true; agent.name = 'agent_id';
   const resource = document.createElement('select'); resource.required = true; resource.name = 'resource';
   // Each account the owner added follows the main one of its service.
-  const resourceChoices = accounts => {
+  const resourceChoices = () => {
     const chosen = resource.value; resource.replaceChildren();
     for (const [service, {actions}] of Object.entries(SERVICES)) {
       for (const name of ['', ...accounts.filter(row => row.service === service).map(row => row.name)]) {
@@ -44,7 +44,6 @@ export async function renderGrants(container, api) {
     }
     if ([...resource.options].some(option => option.value === chosen)) resource.value = chosen;
   };
-  resourceChoices([]);
   const permission = document.createElement('select'); permission.required = true; permission.name = 'permission';
   const minutes = document.createElement('input'); minutes.type = 'number'; minutes.min = '1'; minutes.max = '1440'; minutes.step = '1'; minutes.value = '60'; minutes.required = true; minutes.name = 'minutes';
   const reason = document.createElement('input'); reason.type = 'text'; reason.maxLength = 500; reason.name = 'reason'; reason.placeholder = 'Optional';
@@ -58,7 +57,6 @@ export async function renderGrants(container, api) {
     limit.hidden = alwaysAsks(resource.value);
   };
   resource.addEventListener('change', permissionChoices);
-  permissionChoices();
   form.append(
     field('Agent', agent), field('What', resource), field('How', permission), limit,
     field('For how many minutes', minutes), field('Why', reason),
@@ -78,7 +76,7 @@ export async function renderGrants(container, api) {
   actions.append(cancel, confirm); dialog.append(dialogTitle, dialogReview, actions);
   container.append(heading, intro, notice, formCard, historyCard, dialog);
 
-  let agents = [];
+  let agents = [], accounts = [];
   let pendingAction = null;
   const showNotice = (message, error = false) => { notice.textContent = message; notice.className = error ? 'error' : 'hint'; };
   const openReview = (title, body, label, action) => {
@@ -101,8 +99,8 @@ export async function renderGrants(container, api) {
 
   const load = async () => {
     showNotice('');
-    const [agentData, grantData, {accounts}] = await Promise.all([api('agents'), api('grants'), api('access')]);
-    resourceChoices(accounts); permissionChoices();
+    const [agentData, grantData, access] = await Promise.all([api('agents'), api('grants'), api('access')]);
+    accounts = access.accounts; resourceChoices(); permissionChoices();
     agents = agentData.agents || [];
     const selected = agent.value;
     agent.replaceChildren();
@@ -145,6 +143,8 @@ export async function renderGrants(container, api) {
     const ttl = Number(minutes.value);
     if (!Number.isInteger(ttl) || ttl < 1 || ttl > 1440) { showNotice('Choose a whole number of minutes, from 1 to 1440 (one day).', true); return; }
     const values = {agent_id: agent.value, resource: resource.value, permission: permission.value, minutes: ttl, reason: reason.value};
+    const {service, account} = parse(values.resource);  // the account reviewed now, not a later one with its name
+    if (account) values.account_id = accounts.find(row => row.service === service && row.name === account)?.id;
     const agentInfo = agents.find(item => item.id === values.agent_id);
     if (!agentInfo || agentInfo.status !== 'active') { showNotice('Choose an agent that has access.', true); return; }
     const expiry = new Date(Date.now() + ttl * 60000).toLocaleString();

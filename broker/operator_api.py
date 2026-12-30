@@ -238,7 +238,8 @@ class OperatorApi:
                 'used': list(self.broker.passed)[::-1],  # newest first; the map shows it as movement
                 'services': [{'id': service.id, 'label': service.label,
                               'connected': self.works(self.connected[service.id, ''], stored)} for service in SERVICES.values()],
-                'accounts': [{'service': account.service, 'name': account.name, 'connected': self.works(account, stored)}
+                'accounts': [{'service': account.service, 'name': account.name, 'id': self.accounts.identity(account.service, account.name),
+                              'connected': self.works(account, stored)}
                              for account in self.connected.values() if account.name]}
 
     async def agents(self, query):

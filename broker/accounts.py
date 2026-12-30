@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import threading
+import uuid
 
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.integrations.sign_in import saved_as
@@ -69,12 +70,18 @@ class Accounts:
         # Held while a new sign-in is compared with the others and saved, so two cannot save the same account at once.
         self.lock = threading.RLock()
         self._tools = {(service, ''): made for service, made in tools.items()}
+        self._ids: dict[tuple[str, str], str] = {}
         for service, name in _saved_names(broker.store):
             self._make(service, name)
 
     def _make(self, service: str, name: str):
         main = self._tools[(service, '')]
         self._tools = {**self._tools, (service, name): type(main)(self.broker, type(main.provider)(self.broker.store, account=name))}
+        self._ids[(service, name)] = uuid.uuid4().hex
+
+    def identity(self, service: str, name: str) -> str:
+        """Differs once a name is removed and added again, so that a page opened before cannot change the new account."""
+        return self._ids[(service, name)] if name else ''
 
     def added(self) -> list[tuple[str, str]]:
         return [(service, name) for service, name in self._tools if name]

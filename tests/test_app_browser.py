@@ -603,7 +603,7 @@ async def test_every_waiting_request_can_be_chosen_on_the_map(tmp_path):
         await expect(app.page.locator('.map-agent')).to_have_count(8)
         await expect(app.page.locator('#map')).to_be_focused()
         # Read aloud, each button also says who asks.
-        await app.page.get_by_role('button', name='agent-6: key-6').click()
+        await app.page.get_by_role('button', name='agent-6: “key-6”').click()
         await expect(app.page.locator('#approval-card')).to_contain_text('key-6')
         for task in waiting:
             task.cancel()
@@ -957,9 +957,10 @@ async def test_an_account_is_added_given_permissions_and_removed(tmp_path):
         await expect(grants).to_contain_text('local-agent · Gmail (work): Send email')
 
         await page.click('[data-view=connections]')
-        await card.get_by_role('button', name='Remove Gmail (work)').click()
+        await card.get_by_role('button', name='Remove Gmail (work)').press('Enter')
         await expect(card).to_have_count(0)
         await expect(view.locator('.connection-message')).to_have_text('Gmail (work) removed.')
+        await expect(view.locator('h2').first).to_be_focused()
         assert not app.broker.accounts.exists('gmail', 'work') and 'gmail.work' not in open(policies).read()
         await page.click('[data-view=activity]')
         await expect(page.locator('#activity-list .activity-row').first).to_contain_text('Gmail (work) connection')
@@ -988,6 +989,15 @@ async def test_a_request_for_an_added_account_is_reviewed_like_any_other_and_nam
         end = page.locator('.map-service', has=page.locator('.map-account'))
         await expect(end).to_have_text('Gmail work')
         assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        # A key may have any name, but not one that reads the same.
+        for name in ('Send an email (work)', 'Gmail (work): Send email'):
+            mimic = asyncio.create_task(app.broker.approvals.submit('local-agent', name, 30))
+            label = page.locator('.map-request', has_text=f'“{name}”')
+            await label.click()
+            await expect(card.locator('.detail-value').first).to_have_text(f'“{name}”')
+            await card.get_by_role('button', name='Reject').click()
+            assert await asyncio.wait_for(mimic, 8) is False
+            await expect(label).to_have_count(0)
         await card.get_by_role('button', name='Approve send').click()
         assert (await asyncio.wait_for(asked, 8))['ok'] and len(sends(mailbox)) == 1 and not sends(app.gmail)
 

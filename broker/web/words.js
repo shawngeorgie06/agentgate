@@ -25,9 +25,11 @@ export const inShort = resource => { const {base, account} = parse(resource); re
 const ALWAYS_ASKS = new Set(['gmail:send', 'github:write', 'calendar:write']);  // the broker refuses any other setting
 export const alwaysAsks = resource => ALWAYS_ASKS.has(parse(resource).base);
 export const CHOICES = {deny: 'Never', ask: 'Ask me', allow: 'Allow'};
+// An agent writes the name of a key it asks for. In quotes, it cannot pass for the app's own words.
+export const quoted = name => `“${name}”`;
 export const inFull = resource => {
   const {service, account} = parse(resource);
-  return service ? `${serviceLabel(service, account)}: ${actionOf(resource)}` : resource;
+  return service ? `${serviceLabel(service, account)}: ${actionOf(resource)}` : quoted(resource);
 };
 
 // The activity list.
@@ -36,6 +38,7 @@ const OPERATOR = {
   __proto__: null,
   'agent:register': 'Added an agent', 'agent:reissue': 'Made a new sign-in file', 'agent:revoke': 'Removed an agent', 'permissions:update': 'Changed permissions',
   'mode:auto': 'Agents follow your saved permissions', 'mode:manual': 'Agents ask you every time', 'api-key:all': 'Changed who may receive API keys',
+  'temporary-access': 'Changed temporary access',
   'connection:gmail': 'Gmail connection', 'connection:github': 'GitHub connection', 'connection:calendar': 'Google Calendar connection',
   'imessage:approvals-enable': 'Turned on approving by text', 'imessage:approvals-disable': 'Turned off approving by text',
 };

@@ -130,6 +130,7 @@ export async function renderConnections(container, api) {
       await post(action, about(account, {service}));
       setMessage(`${label} ${account ? 'removed' : 'disconnected'}.`);
       await refresh();
+      const title = heading.querySelector('h2'); title.tabIndex = -1; title.focus({preventScroll: true});  // the button is gone
     } catch (error) {
       setMessage(error.message, true);
       control.disabled = false;

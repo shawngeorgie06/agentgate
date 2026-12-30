@@ -311,7 +311,7 @@ function renderApproval(pending, waiting = []) {
   const head = node('div', undefined, 'card-head'); head.append(node('h2', shown(title)));
   if (pending.expires_at) { const left = node('p', undefined, 'left'), time = node('b', timeLeft(pending.expires_at)); time.id = 'time-left'; left.append(time, ' left'); head.append(left); }
   const own = pending.agent === 'operator', asker = node('p', undefined, 'asker'); asker.append(node('b', own ? 'You' : pending.agent, 'agent-own'), own ? ' asked for this' : ' is asking you'); card.append(head, asker);
-  detail(card, 'Access', inFull(pending.credential)); if (inFull(pending.credential) !== pending.credential) detail(card, 'Name in your rules', pending.credential);
+  detail(card, 'Access', inFull(pending.credential)); if (parse(pending.credential).service) detail(card, 'Name in your rules', pending.credential);
   if (pending.account && !alters) detail(card, 'Account', shown(pending.account.address || 'Address not known'));  // a changed event names its own
   if (pending.expires_at) detail(card, 'Expires if unanswered', formatDate(pending.expires_at));
   if (isSend && pending.preview) {

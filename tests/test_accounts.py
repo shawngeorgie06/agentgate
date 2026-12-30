@@ -1,6 +1,7 @@
 """More than one account of a service: each has its own sign-in, permissions and record of what was sent."""
 import asyncio
 import json
+import os
 import threading
 from contextlib import asynccontextmanager, nullcontext
 from types import SimpleNamespace
@@ -20,8 +21,8 @@ from broker.integrations.github import GitHub
 from broker.main import build_broker
 from broker.mcp_server import build_mcp
 from broker.notifier import describe
-from broker.operator_api import OperatorApi
-from broker.policy_engine import PolicyEngine
+from broker.operator_api import OperatorApi, Refused
+from broker.policy_engine import PolicyEngine, PolicyError
 from broker.services import base_and_account, choices, for_account, is_resource, is_write, reserved_for_actions, valid_account
 from cli import agent as agent_cli, commands
 from tests.test_gmail import FakeService, make_tools, pending
@@ -436,3 +437,55 @@ async def test_a_refresh_during_a_replacement_never_shows_the_old_sign_in_as_the
     go.set()
     assert 'old@example.test' not in json.dumps(await refresh)
     assert next(card for card in (await api.connections({}))['services'] if card.get('name'))['id'] == broker.accounts.identity('gmail', 'work')
+
+
+async def test_changes_to_one_name_that_overlap_never_touch_the_later_account(tmp_path):
+    broker, mcp, _, _ = setup(tmp_path)
+    api = OperatorApi(broker, broker.accounts.tools('gmail', ''))
+    old, started, go, real = api.connected['gmail', 'work'], threading.Event(), threading.Event(), broker.accounts.remove
+    def slow(*args):
+        real(*args); started.set(); go.wait(5)
+    broker.accounts.remove = slow
+    removal = asyncio.create_task(api.remove_account(remove_work(broker)))
+    await asyncio.to_thread(started.wait, 5)
+    # Both arrive while the removal is not finished: the first is for the old account, the second makes a new one.
+    disconnect = asyncio.create_task(api.disconnect({'service': 'gmail', 'account': 'work'}))
+    addition = asyncio.create_task(api.add_account({'service': 'gmail', 'name': 'work'}))
+    await asyncio.sleep(0.05)
+    waited = not addition.done()
+    go.set()
+    async with asyncio.timeout(5):
+        results = await asyncio.gather(removal, addition, disconnect, return_exceptions=True)
+    assert waited and isinstance(results[2], Refused) and not any(isinstance(result, Exception) for result in results[:2])
+    new = api.connected['gmail', 'work']
+    assert new is not old and new.id == broker.accounts.identity('gmail', 'work') and not new.provider._suspended
+
+
+async def test_a_removal_that_could_not_clear_the_rules_can_be_tried_again(tmp_path):
+    broker, mcp, _, _ = setup(tmp_path)
+    api = OperatorApi(broker, broker.accounts.tools('gmail', ''))
+    with open(broker.config.policies_path) as file:
+        good = file.read()
+    with open(broker.config.policies_path, 'w') as file:
+        file.write('policies: [')
+    with pytest.raises(PolicyError):
+        await api.remove_account(remove_work(broker))
+    assert broker.accounts.exists('gmail', 'work') and not os.path.exists(broker.config.logs_path)  # nothing is called done
+    with open(broker.config.policies_path, 'w') as file:
+        file.write(good)
+    await api.remove_account(remove_work(broker))
+    assert not broker.accounts.exists('gmail', 'work') and ('connection:gmail.work', 'completed') in decisions(broker)
+
+
+def test_a_new_account_can_never_be_found_under_the_id_of_the_one_before(tmp_path):
+    broker, _, _, _ = setup(tmp_path)
+    accounts = broker.accounts
+    before, seen = accounts.identity('gmail', 'work'), []
+    accounts.remove('gmail', 'work')
+
+    class Watched(dict):
+        def __setitem__(self, key, value):
+            seen.append(accounts.exists(*key)); super().__setitem__(key, value)
+    accounts._ids = Watched(accounts._ids)
+    accounts.add('gmail', 'work')
+    assert seen == [False] and accounts.identity('gmail', 'work') != before

@@ -76,8 +76,8 @@ class Accounts:
 
     def _make(self, service: str, name: str):
         main = self._tools[(service, '')]
+        self._ids[(service, name)] = uuid.uuid4().hex  # first: once the account can be found, an older page must not match it
         self._tools = {**self._tools, (service, name): type(main)(self.broker, type(main.provider)(self.broker.store, account=name))}
-        self._ids[(service, name)] = uuid.uuid4().hex
 
     def identity(self, service: str, name: str) -> str:
         """Differs once a name is removed and added again, so that a page opened before cannot change the new account."""

@@ -115,6 +115,8 @@ class OperatorApi:
         )
         self.client_file = client_file
         self.connected: dict[tuple[str, str], Connected] = {}
+        # One account is added or removed at a time, so a removal cannot clean up after a new account with the same name.
+        self.changing = asyncio.Lock()
         for service, provider in (('gmail', tools.gmail), ('github', github or GitHub(broker.store)),
                                   ('calendar', calendar or Calendar(broker.store))):
             self._keep(service, '', provider)
@@ -345,6 +347,8 @@ class OperatorApi:
     async def disconnect(self, payload):
         account = self.chosen(payload, payload.get('service'))
         async with account.lock:
+            if self.connected.get((account.service, account.name)) is not account:
+                raise Refused(404, 'That account no longer exists. Reload and choose another.')
             await self._disconnect(account)
         self.audit_applied(account.resource, 'disconnect', 'completed')
         return {'service': account.service, 'status': 'disconnected'}
@@ -359,7 +363,8 @@ class OperatorApi:
             self.broker.invalidate_agent_requests()
 
     async def add_account(self, payload):
-        return await _settled(self._add_account(payload))
+        async with self.changing:
+            return await _settled(self._add_account(payload))
 
     async def _add_account(self, payload):
         service, name = payload.get('service'), payload.get('name')
@@ -374,7 +379,8 @@ class OperatorApi:
         return {'service': service, 'name': name}
 
     async def remove_account(self, payload):
-        return await _settled(self._remove_account(payload))
+        async with self.changing:
+            return await _settled(self._remove_account(payload))
 
     async def _remove_account(self, payload):
         account = self.chosen(payload, payload.get('service'))
@@ -386,11 +392,11 @@ class OperatorApi:
             if self.connected.get((account.service, account.name)) is not account:
                 raise Refused(404, 'That account no longer exists. Reload and choose another.')
             await self._disconnect(account)
+            # Before the account goes: if the policy file cannot be changed, the owner can repair it and remove again.
+            self._forget_access(account.service, account.name)
             await asyncio.to_thread(self.accounts.remove, account.service, account.name)
             del self.connected[account.service, account.name]
         self.audit_applied(account.resource, 'remove', 'completed')
-        # After the sign-in is gone: a failure here leaves rules that name nothing, and adding the name again clears them.
-        self._forget_access(account.service, account.name)
         return {'service': account.service, 'name': account.name}
 
     def _forget_access(self, service, name):

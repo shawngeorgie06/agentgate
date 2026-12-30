@@ -1,6 +1,6 @@
 # Agent permissions in the app
 
-Open **Permissions**, or click **Permissions** on an agent. Choose the agent and Gmail, GitHub or Google Calendar. Each thing the agent could do there has its own choice: **Never**, **Ask me** or **Allow**. **Allow** works without asking in AUTO mode. This version manages one account per service; it does not edit legacy API-key access or provide multiple-account selection.
+Open **Permissions**, or click **Permissions** on an agent. Choose the agent and Gmail, GitHub or Google Calendar. Each thing the agent could do there has its own choice: **Never**, **Ask me** or **Allow**. **Allow** works without asking in AUTO mode. If you [added an account](accounts.md) to a service, choose the account too: each one has its own permissions. This page does not edit legacy API-key access.
 
 - **Read and search email**, and **Create and open drafts:** all three choices.
 - **Send email:** **Never** or **Ask me**. Automatic sending is unavailable. Sending also needs drafts, so **Never** for drafts prevents sending.

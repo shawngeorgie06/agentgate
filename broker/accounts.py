@@ -9,6 +9,7 @@ import json
 import threading
 
 from broker.integrations.gmail import INTERNAL_PREFIX
+from broker.integrations.sign_in import saved_as
 from broker.services import MAIN, SERVICES, account_label, valid_account
 
 NAMES = INTERNAL_PREFIX + 'accounts'
@@ -19,6 +20,48 @@ class AccountError(ValueError):
     """A fixed message for the owner."""
 
 
+def _saved_names(store) -> list[tuple[str, str]]:
+    try:
+        saved = json.loads(store.retrieve(NAMES))
+    except KeyError:
+        saved = []
+    except (ValueError, TypeError):
+        saved = None
+    # The entry is sealed, so this means a newer version wrote it. Dropping names would orphan their sign-ins.
+    if not isinstance(saved, list) or not all(
+            isinstance(pair, list) and len(pair) == 2 and pair[0] in SERVICES and valid_account(pair[1]) for pair in saved):
+        raise ValueError('The saved list of accounts is not readable by this version of AgentGate.')
+    return [(service, name) for service, name in saved]
+
+
+def _saved_address(store, account_name: str) -> str | None:
+    try:
+        saved = json.loads(store.retrieve(account_name))
+    except (KeyError, ValueError, TypeError):
+        return None
+    found = (saved.get('email') or saved.get('login')) if isinstance(saved, dict) else None
+    return found if isinstance(found, str) and found else None
+
+
+def clash(store, service: str, token_name: str, account_name: str, address: str, *, account: str) -> str | None:
+    """Why a Google sign-in for ``address`` must not be saved for ``account``, or None. Takes the main account's saved names.
+
+    The same mailbox under two names would let a draft go out twice, and an agent that may not
+    use it under one name could use it under the other.
+    """
+    stored = store.list_names()
+    for name in ['', *(added for saved_service, added in _saved_names(store) if saved_service == service)]:
+        if name == account or saved_as(token_name, name) not in stored:
+            continue
+        label = account_label(service, name) if name else f'the main {SERVICES[service].label} account'
+        known = _saved_address(store, saved_as(account_name, name))
+        if known is None:  # a sign-in made with an older version, not looked at since
+            return f'AgentGate does not know yet which address {label} uses. Press Refresh under Connections, then try again.'
+        if known.casefold() == address.casefold():
+            return f'You signed in to the account that {label} already uses. Choose another one.'
+    return None
+
+
 class Accounts:
     def __init__(self, broker, tools: dict):
         """``tools`` holds the main account's tools for each service."""
@@ -26,17 +69,7 @@ class Accounts:
         # Held while a new sign-in is compared with the others and saved, so two cannot save the same account at once.
         self.lock = threading.RLock()
         self._tools = {(service, ''): made for service, made in tools.items()}
-        try:
-            saved = json.loads(broker.store.retrieve(NAMES))
-        except KeyError:
-            saved = []
-        except (ValueError, TypeError):
-            saved = None
-        # The entry is sealed, so this means a newer version wrote it. Dropping names would orphan their sign-ins.
-        if not isinstance(saved, list) or not all(
-                isinstance(pair, list) and len(pair) == 2 and pair[0] in SERVICES and valid_account(pair[1]) for pair in saved):
-            raise ValueError('The saved list of accounts is not readable by this version of AgentGate.')
-        for service, name in saved:
+        for service, name in _saved_names(broker.store):
             self._make(service, name)
 
     def _make(self, service: str, name: str):
@@ -61,24 +94,7 @@ class Accounts:
 
     def address(self, service: str, name: str) -> str | None:
         """The email address or GitHub login saved for an account."""
-        try:
-            saved = json.loads(self.broker.store.retrieve(self._tools[(service, name)].provider.account_name))
-        except (KeyError, ValueError, TypeError):
-            return None
-        found = (saved.get('email') or saved.get('login')) if isinstance(saved, dict) else None
-        return found if isinstance(found, str) and found else None
-
-    def holder(self, service: str, address: str, *, other_than: str) -> str | None:
-        """The label of another account that already uses this address.
-
-        The same mailbox under two names would let a draft go out twice, and an agent that may not
-        use it under one name could use it under the other.
-        """
-        for saved_service, name in self._tools:
-            if (saved_service == service and name != other_than
-                    and (self.address(service, name) or '').casefold() == address.casefold()):
-                return account_label(service, name) if name else f'the main {SERVICES[service].label} account'
-        return None
+        return _saved_address(self.broker.store, self._tools[(service, name)].provider.account_name)
 
     def check_new(self, service: object, name: object) -> None:
         """Raise unless an account can be added under this name."""

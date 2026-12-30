@@ -28,7 +28,7 @@ The operator app is where someone decides whether an agent may act. It should be
 - A waiting request swells its line up against the gate. Its label opens the request, brings it into view and moves the focus there, and never answers it.
 - Something moves only when something happened: you answered a request, or an agent was let through because it already had access.
 - Nothing is only on the map. The request, its details and its buttons are always on the sheet, which also goes through the waiting requests one by one. On a narrow screen, while anything is waiting, the map beside Approvals shows only the agents that are waiting.
-- It covers Gmail, GitHub and Google Calendar. API keys appear only while a request for one is waiting.
+- It covers Gmail, GitHub and Google Calendar. An account the owner added is an end of its own, with its name. API keys appear only while a request for one is waiting.
 
 ## Checking
 

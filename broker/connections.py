@@ -7,13 +7,14 @@ import os
 from typing import Any
 
 from broker import state
+from broker.accounts import clash
 from broker.integrations import calendar as calendar_provider
 from broker.integrations import gmail as gmail_provider
 from broker.integrations.calendar import Calendar, CalendarError, CalendarSetupError
 from broker.integrations.gmail import ACCOUNT_NAME, Gmail, GmailError, GmailSetupError, TOKEN_NAME
 
 
-class _CaptureStore:
+class CaptureStore:
     """Collect credentials produced by OAuth without touching the live store."""
 
     def __init__(self) -> None:
@@ -55,7 +56,7 @@ class GoogleConnection:
     def gmail(self):
         return self.provider
 
-    def _connect(self, client_file: str, capture: _CaptureStore) -> str:
+    def _connect(self, client_file: str, capture: CaptureStore) -> str:
         # Resolved at call time so tests can replace the provider's OAuth flow.
         return gmail_provider.connect(client_file, capture)
 
@@ -147,7 +148,7 @@ class GoogleConnection:
         return dict(self._job)
 
     async def _reconnect(self, generation: int, job_generation: int) -> None:
-        capture = _CaptureStore()
+        capture = CaptureStore()
         try:
             account_email = await asyncio.to_thread(self._connect, self.client_file, capture)
             if not isinstance(account_email, str) or not account_email:
@@ -223,9 +224,10 @@ class GoogleConnection:
             self.broker.store.update(staged)
             return
         with accounts.lock:
-            holder = accounts.holder(self.service, account_email, other_than=self.account)
-            if holder is not None:
-                raise self.setup_error(f'You signed in to the account that {holder} already uses. Choose another one.')
+            problem = clash(self.broker.store, self.service, type(self).token_name, type(self).account_name,
+                            account_email, account=self.account)
+            if problem is not None:
+                raise self.setup_error(problem)
             if self.account and not accounts.exists(self.service, self.account):
                 raise self.setup_error('This account was removed meanwhile.')
             self.broker.store.update(staged)
@@ -287,5 +289,5 @@ class CalendarConnection(GoogleConnection):
     def __init__(self, broker, calendar: Calendar, client_file: str):
         super().__init__(broker, calendar, client_file)
 
-    def _connect(self, client_file: str, capture: _CaptureStore) -> str:
+    def _connect(self, client_file: str, capture: CaptureStore) -> str:
         return calendar_provider.connect(client_file, capture)

@@ -26,7 +26,8 @@ from broker.grants import TemporaryGrants
 from broker.http_auth import create_token_file, token_verifier
 from broker.mcp_server import build_mcp
 from broker.notifier import NotifierError
-from tests.test_gmail import make_tools, pending
+from broker.policy_engine import PolicyEngine
+from tests.test_gmail import FakeService, make_tools, pending
 
 REQUIRED = bool(os.environ.get('AGENTGATE_REQUIRE_BROWSER'))
 try:
@@ -292,7 +293,7 @@ async def test_an_agent_is_added_and_described_in_plain_words(tmp_path):
         assert (datetime.datetime.fromisoformat(agent['expires_at']) - datetime.datetime.fromisoformat(agent['created_at'])).days == 1
         # Its button opens the permissions of that agent, not of the first one.
         await card.get_by_role('button', name='Permissions').press('Enter')
-        await expect(page.locator('#permissions-view select')).to_have_value(agent['id'])
+        await expect(page.locator('#permissions-view [name=agent]')).to_have_value(agent['id'])
         await expect(page.locator('#permissions-view h2').first).to_be_focused()
         await page.click('[data-view=agents]')
         await card.get_by_role('button', name='Remove access').click()
@@ -898,3 +899,115 @@ async def test_the_inbox_names_senders_and_the_open_email_shows_the_address(tmp_
         await app.page.locator('.mail-row').first.click()
         await expect(app.page.locator('#message-detail')).to_contain_text('thief@evil.test')
         await expect(app.page.locator('#message-detail')).to_contain_text('2026')
+
+
+async def test_an_account_is_added_given_permissions_and_removed(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, view = app.page, app.page.locator('#connections-view')
+        policies = app.broker.config.policies_path
+        page.on('dialog', lambda dialog: asyncio.ensure_future(dialog.accept()))
+        await page.click('[data-view=agents]')
+        await page.click('[data-view=permissions]')
+        # With one account there is nothing to choose.
+        await expect(page.locator('#permissions-view .choices')).to_contain_text('Send email')
+        await expect(page.locator('#permissions-view [name=account]')).to_be_hidden()
+        await page.click('[data-view=connections]')
+        await view.get_by_text('Add another account').click()
+        await view.locator('[name=name]').fill('My mail')
+        await view.get_by_role('button', name='Add account').click()
+        await expect(view.locator('.connection-message')).to_contain_text('lowercase letters, numbers or hyphens')
+        await view.locator('[name=name]').fill('Work')
+        await view.get_by_role('button', name='Add account').click()
+        card = view.locator('[data-account="gmail.work"]')
+        await expect(card.locator('h3')).to_be_focused()
+        await expect(card).to_contain_text('Not connected')
+        await expect(view.locator('.connection-card')).to_have_count(4)
+        # Its sign-in names the account, so it cannot replace the main one.
+        await page.route('**/api/gmail-reconnect', lambda route: route.fulfill(status=400, json={'ok': False, 'reason': 'Stopped here'}))
+        async with page.expect_request('**/api/gmail-reconnect') as sent:
+            await card.get_by_role('button', name='Connect Gmail (work)').click()
+        assert (await sent.value).post_data_json == {'replace': False, 'account': 'work'}
+
+        await page.click('[data-view=permissions]')
+        form = page.locator('#permissions-view')
+        await form.locator('[name=account]').select_option('work')
+        read = form.locator('input[name="gmail.work:read"]')
+        await expect(read).to_have_count(3)
+        await expect(form.locator('input[name="gmail.work:send"]')).to_have_count(2)
+        await read.nth(2).check()
+        await form.get_by_role('button', name='Review changes').click()
+        await expect(form.locator('dialog')).to_contain_text('local-agent and Gmail (work), at all times')
+        await form.get_by_role('button', name='Save permissions').click()
+        await expect(page.locator('#notice')).to_contain_text('Permissions saved')
+        assert app.broker.engine.evaluate('local-agent', 'gmail.work:read').auto_approve is True
+        await expect(form.locator('[name=account]')).to_have_value('work')
+        # A service without another account has no choice, and keeps none from before.
+        await form.get_by_role('radio', name='GitHub').check()
+        await expect(form.locator('[name=account]')).to_be_hidden()
+        await expect(form.locator('input[name="github:read"]')).to_have_count(3)
+
+        await page.click('[data-view=grants]')
+        grants = page.locator('#grants-view')
+        await grants.locator('[name=resource]').select_option('gmail.work:send')
+        # The closed list names the account too.
+        assert await grants.locator('[name=resource] option:checked').text_content() == 'Send email (work)'
+        await expect(grants.locator('[name=permission] option')).to_have_text(['Ask me each time'])
+        await grants.get_by_role('button', name='Review').click()
+        await grants.get_by_role('button', name='Give access').click()
+        await expect(grants).to_contain_text('local-agent · Gmail (work): Send email')
+
+        await page.click('[data-view=connections]')
+        await card.get_by_role('button', name='Remove Gmail (work)').click()
+        await expect(card).to_have_count(0)
+        await expect(view.locator('.connection-message')).to_have_text('Gmail (work) removed.')
+        assert not app.broker.accounts.exists('gmail', 'work') and 'gmail.work' not in open(policies).read()
+        await page.click('[data-view=activity]')
+        await expect(page.locator('#activity-list .activity-row').first).to_contain_text('Gmail (work) connection')
+
+
+async def add_account(app, service, name):
+    """Through the app's own address, as the button does, so that the page knows it too."""
+    assert await app.page.evaluate("""async account => (await (await fetch('/api/account-add', {method: 'POST', body: JSON.stringify(account),
+        headers: {Authorization: 'Bearer ' + sessionStorage.getItem('agentgate-operator'), 'Content-Type': 'application/json'}})).json()).ok""",
+                                   {'service': service, 'name': name})
+
+
+@pytest.mark.parametrize('width', [1280, 390])
+async def test_a_request_for_an_added_account_is_reviewed_like_any_other_and_names_it(tmp_path, width):
+    async with opened_app(tmp_path, width=width) as app:
+        page, card = app.page, app.page.locator('#approval-card')
+        await add_account(app, 'gmail', 'work')
+        work, mailbox = app.broker.accounts.tools('gmail', 'work'), FakeService()
+        work.provider._factory = lambda: mailbox
+        app.broker.store.update({work.provider.token_name: '{}', work.provider.account_name: json.dumps({'email': 'me@work.test'})})
+        asked = asyncio.create_task(work.send_draft('local-agent', 'draft-1'))
+        await expect(card.locator('h2')).to_have_text('Test subject')
+        for text in ('Gmail (work): Send email', 'me@work.test', 'gmail.work:send', 'Hello!'):
+            await expect(card).to_contain_text(text)
+        await expect(page.locator('.map-request')).to_contain_text('Send an email (work)')
+        end = page.locator('.map-service', has=page.locator('.map-account'))
+        await expect(end).to_have_text('Gmail work')
+        assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        await card.get_by_role('button', name='Approve send').click()
+        assert (await asyncio.wait_for(asked, 8))['ok'] and len(sends(mailbox)) == 1 and not sends(app.gmail)
+
+        for service, preview, button in (
+                ('github', {'comment': {'account': 'octo-work', 'owner': 'o', 'repo': 'r', 'number': 1, 'url': 'https://github.com/o/r/issues/1', 'body': 'Hi'}}, 'Approve comment'),
+                ('calendar', {'account': 'me@work.test', 'calendar_id': 'primary', 'event_id': 'e1', 'cancel_event': {'summary': 'Lunch', 'start': {'date': '2026-11-21'}, 'end': {'date': '2026-11-22'}}}, 'Approve cancelling')):
+            asked = asyncio.create_task(app.broker.approvals.submit('local-agent', f'{service}.work:write', 30, json.dumps(preview), True))
+            await card.get_by_role('button', name=button).click()
+            assert await asyncio.wait_for(asked, 8) is True
+
+
+async def test_the_map_and_the_agents_page_show_what_may_be_done_with_an_added_account(tmp_path):
+    async with opened_app(tmp_path) as app:
+        await add_account(app, 'gmail', 'work')
+        app.broker.store.store(app.broker.accounts.tools('gmail', 'work').provider.token_name, '{}')
+        await add_account(app, 'github', 'a-very-long-name-for-an-accoun')
+        app.broker.engine = PolicyEngine([{'name': 'w', 'agent': 'local-agent', 'credential': 'gmail.work:read', 'auto_approve': True}])
+        await app.page.click('[data-view=agents]')
+        await expect(app.page.locator('.agent-card')).to_contain_text('Read Gmail (work)')
+        await expect(app.page.locator('.map-agent')).to_have_attribute('aria-label', 'local-agent. May use without asking: Gmail (work). Asks first: Gmail, Gmail (work).')
+        await expect(app.page.locator('.map-service', has_text='a-very-long')).to_contain_text('Not connected')
+        assert await app.page.evaluate(GAPS) == 1
+        await expect(app.page.locator('.map-service')).to_have_count(5)

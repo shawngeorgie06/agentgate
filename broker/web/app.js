@@ -4,7 +4,7 @@ import {errorText, renderIMessage} from './imessage.js';
 import {renderApiKeys} from './apikeys.js';
 import {node, detail, preview, shown} from './message.js';
 import {renderPermissions} from './permissions.js';
-import {OUTCOMES, SHORT, happened, inFull} from './words.js';
+import {OUTCOMES, happened, inFull, inShort, parse, serviceLabel} from './words.js';
 import {colorOf, createMap, isRule, timeLeft} from './map.js';
 const $ = id => document.getElementById(id);
 const link = new URLSearchParams(location.hash.slice(1));
@@ -184,9 +184,13 @@ async function loadAccess() {
   // Counted from the first question without an answer: each page that opens asks again, with a timeout of its own.
   accessTimer ||= setTimeout(forgetAccess, 10000);
   try {
-    const {used, ...rest} = await api('access', {signal: AbortSignal.timeout(10000)});
+    const {used, accounts, ...rest} = await api('access', {signal: AbortSignal.timeout(10000)});
     if (generation !== accessGeneration) return;
-    stopWaiting(); access = {...rest, known: true}; updateMap(); listAccess();
+    stopWaiting();
+    // An account the owner added is a line's end of its own, after the main one of its service.
+    const services = rest.services.flatMap(main => [main, ...accounts.filter(row => row.service === main.id)
+      .map(row => ({id: `${row.service}.${row.name}`, label: serviceLabel(row.service, row.name), connected: row.connected}))]);
+    access = {...rest, services, known: true}; updateMap(); listAccess();
     const fresh = lastUse === null ? [] : used.filter(item => item.at > lastUse);
     lastUse = used[0]?.at || lastUse || '';
     fresh.some(item => map.used(item.agent, item.resource));  // the latest that the map can show
@@ -296,18 +300,19 @@ function renderApproval(pending, waiting = []) {
   pendingId = pending?.id || null;
   const target = $('approval-card'); target.replaceChildren();
   if (!pending) { empty(target, 'All clear. A request that needs your OK will appear here.'); return; }
-  const isSend = pending.credential === 'gmail:send';
+  const base = parse(pending.credential).base, isSend = base === 'gmail:send';
   const isPolicyChange = typeof pending.credential === 'string' && isRule(pending.credential);
   const card = node('article', undefined, 'card');
-  const isEvent = pending.credential === 'calendar:write' && typeof pending.preview?.event?.summary === 'string';
-  const cancels = pending.credential === 'calendar:write' && pending.preview?.cancel_event, alters = cancels || (pending.credential === 'calendar:write' && pending.preview?.change_event);
-  const comment = pending.credential === 'github:write' && typeof pending.preview?.comment?.body === 'string' ? pending.preview.comment : null;
+  const isEvent = base === 'calendar:write' && typeof pending.preview?.event?.summary === 'string';
+  const cancels = base === 'calendar:write' && pending.preview?.cancel_event, alters = cancels || (base === 'calendar:write' && pending.preview?.change_event);
+  const comment = base === 'github:write' && typeof pending.preview?.comment?.body === 'string' ? pending.preview.comment : null;
   const isApi = !isPolicyChange && typeof pending.preview?.method === 'string' && typeof pending.preview?.url === 'string';
   const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? 'New event: ' + pending.preview.event.summary : alters ? `${cancels ? 'Cancel' : 'Change'} event: ${(cancels || alters.now).summary || '(No title)'}` : comment ? `Comment on ${comment.owner}/${comment.repo} #${comment.number}` : (isApi ? `${pending.preview.method} ${pending.preview.url}` : 'Access request')));
   const head = node('div', undefined, 'card-head'); head.append(node('h2', shown(title)));
   if (pending.expires_at) { const left = node('p', undefined, 'left'), time = node('b', timeLeft(pending.expires_at)); time.id = 'time-left'; left.append(time, ' left'); head.append(left); }
   const own = pending.agent === 'operator', asker = node('p', undefined, 'asker'); asker.append(node('b', own ? 'You' : pending.agent, 'agent-own'), own ? ' asked for this' : ' is asking you'); card.append(head, asker);
   detail(card, 'Access', inFull(pending.credential)); if (inFull(pending.credential) !== pending.credential) detail(card, 'Name in your rules', pending.credential);
+  if (pending.account && !alters) detail(card, 'Account', shown(pending.account.address || 'Address not known'));  // a changed event names its own
   if (pending.expires_at) detail(card, 'Expires if unanswered', formatDate(pending.expires_at));
   if (isSend && pending.preview) {
     if (pending.preview.from?.length) detail(card, 'From', shown(pending.preview.from));
@@ -374,7 +379,7 @@ async function checkActivity() {
 function listAccess() {
   for (const box of $('agent-list').querySelectorAll('.may')) {
     const may = access.agents.find(row => row.id === box.parentElement.dataset.agent)?.access;
-    const having = wanted => list(Object.keys(SHORT).filter(resource => may[resource] === wanted).map(resource => SHORT[resource]));
+    const having = wanted => list(Object.keys(may).filter(resource => may[resource] === wanted).map(inShort));
     const lines = may ? [['Without asking', having('allow')], ['Asks you first', having('ask')]] : [], now = JSON.stringify(lines);
     if (box.dataset.now === now) continue;
     box.dataset.now = now; box.replaceChildren(); for (const line of lines) detail(box, ...line);

@@ -1,6 +1,6 @@
 # Gmail integration
 
-AgentGate connects one Gmail account using Google OAuth. You sign in and complete any required MFA during the initial browser consent. Google refresh tokens let the broker renew access without repeated logins until Google revokes or expires authorization. This integration uses the Gmail API, not browser passwords or copied login cookies.
+AgentGate connects Gmail using Google OAuth. This page is about your main account; you can [add others](accounts.md). You sign in and complete any required MFA during the initial browser consent. Google refresh tokens let the broker renew access without repeated logins until Google revokes or expires authorization. This integration uses the Gmail API, not browser passwords or copied login cookies.
 
 The scopes are `gmail.readonly` and `gmail.compose`. The latter includes both draft management and sending, so there is no additional `gmail.send` scope. Tokens, client secrets, and the local send-attempt ledger are stored inside the encrypted credential store. MCP's `credential.request` cannot export reserved `__agentgate:` entries.
 

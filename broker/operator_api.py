@@ -55,9 +55,9 @@ def _imessage_unavailable():
             'connected': False, 'grant_path': None}
 
 
-async def _settled_to_thread(function, *args):
-    """Keep mutation locks until their worker finishes, even if HTTP is canceled."""
-    task = asyncio.create_task(asyncio.to_thread(function, *args))
+async def _settled(work):
+    """Let a change finish as a whole, keeping its locks, even if HTTP is canceled."""
+    task = asyncio.create_task(work)
     canceled = False
     while True:
         try:
@@ -73,6 +73,10 @@ async def _settled_to_thread(function, *args):
     if canceled:
         raise asyncio.CancelledError
     return result
+
+
+async def _settled_to_thread(function, *args):
+    return await _settled(asyncio.to_thread(function, *args))
 
 
 class Refused(Exception):
@@ -310,7 +314,14 @@ class OperatorApi:
     async def activity_check(self, query):
         return await asyncio.to_thread(self.broker.audit.check)
 
+    @staticmethod
+    def _main_mail_only(given):
+        # Never answer about the main mailbox when another was asked for.
+        if given.get('account') not in (None, '', MAIN):
+            raise Refused(400, 'The app shows and sends mail only for the main Gmail account.')
+
     async def mail(self, query, action):
+        self._main_mail_only(query)
         arguments = {}
         if action == 'inbox':
             arguments = {'query': query.get('query', 'in:inbox'), 'page_token': query.get('page_token')}
@@ -342,18 +353,24 @@ class OperatorApi:
             self.broker.invalidate_agent_requests()
 
     async def add_account(self, payload):
+        return await _settled(self._add_account(payload))
+
+    async def _add_account(self, payload):
         service, name = payload.get('service'), payload.get('name')
         if self.accounts is None:
             raise Refused(503, 'Accounts cannot be added on this broker.')
         # Rules and grants left from an earlier account with this name must never apply to the new one.
         self.accounts.check_new(service, name)
         self._forget_access(service, name)
-        await _settled_to_thread(self.accounts.add, service, name)
+        await asyncio.to_thread(self.accounts.add, service, name)
         self._keep(service, name, self.accounts.tools(service, name).provider)
         self.audit_applied(self.connected[service, name].resource, 'add', 'completed')
         return {'service': service, 'name': name}
 
     async def remove_account(self, payload):
+        return await _settled(self._remove_account(payload))
+
+    async def _remove_account(self, payload):
         account = self.chosen(payload, payload.get('service'))
         if not account.name:
             raise Refused(400, 'The main account can be disconnected, not removed.')
@@ -361,7 +378,7 @@ class OperatorApi:
             if self.connected.get((account.service, account.name)) is not account:
                 raise Refused(404, 'That account no longer exists. Reload and choose another.')
             await self._disconnect(account)
-            await _settled_to_thread(self.accounts.remove, account.service, account.name)
+            await asyncio.to_thread(self.accounts.remove, account.service, account.name)
             del self.connected[account.service, account.name]
         self.audit_applied(account.resource, 'remove', 'completed')
         # After the sign-in is gone: a failure here leaves rules that name nothing, and adding the name again clears them.
@@ -623,6 +640,7 @@ class OperatorApi:
         return data
 
     async def save_draft(self, payload):
+        self._main_mail_only(payload)
         allowed = ('to', 'subject', 'body', 'cc', 'bcc')
         if any(not isinstance(payload.get(k, ''), str) for k in allowed):
             raise ValueError()
@@ -631,6 +649,7 @@ class OperatorApi:
         return data
 
     async def send_draft(self, payload):
+        self._main_mail_only(payload)
         if not isinstance(payload.get('draft_id'), str):
             raise ValueError()
         result = await self.tools.send_draft('operator', payload['draft_id'], trusted_operator=True)

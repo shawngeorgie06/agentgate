@@ -1,6 +1,6 @@
 # Google Calendar integration
 
-AgentGate connects one Google Calendar account with Google OAuth. Calendar has its own sign-in, separate from Gmail. You can connect a different Google account for each service, and disconnecting one does not touch the other. Both use the same OAuth client file.
+AgentGate connects Google Calendar with Google OAuth. This page is about your main account; you can [add others](accounts.md). Calendar has its own sign-in, separate from Gmail. You can connect a different Google account for each service, and disconnecting one does not touch the other. Both use the same OAuth client file.
 
 The scopes are `calendar.readonly` and `calendar.events`. Tokens, the connected account, and the event-attempt ledger are stored in the encrypted credential store. MCP's `credential.request` cannot export the reserved `__agentgate:` entries.
 

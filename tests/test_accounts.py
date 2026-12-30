@@ -1,7 +1,8 @@
 """More than one account of a service: each has its own sign-in, permissions and record of what was sent."""
 import asyncio
 import json
-from contextlib import asynccontextmanager
+import threading
+from contextlib import asynccontextmanager, nullcontext
 from types import SimpleNamespace
 
 import httpx2 as httpx
@@ -19,9 +20,10 @@ from broker.integrations.github import GitHub
 from broker.main import build_broker
 from broker.mcp_server import build_mcp
 from broker.notifier import describe
+from broker.operator_api import OperatorApi
 from broker.policy_engine import PolicyEngine
 from broker.services import base_and_account, choices, for_account, is_resource, is_write, reserved_for_actions, valid_account
-from cli import agent as agent_cli
+from cli import agent as agent_cli, commands
 from tests.test_gmail import FakeService, make_tools, pending
 
 AGENT = 'agent-a'
@@ -326,3 +328,66 @@ async def test_the_command_line_passes_the_account_on(tmp_path, monkeypatch):
     assert calls[1][1]['account'] == 'work' and calls[3] == ('accounts.list', {})
     with pytest.raises(SystemExit):
         agent_cli.run(['--account', 'work', 'status'])
+
+
+async def test_a_main_account_without_a_saved_address_is_never_taken_for_another_one(tmp_path, monkeypatch):
+    broker, mcp, _, _ = setup(tmp_path)
+    broker.store.store(gmail_module.TOKEN_NAME, json.dumps({'refresh_token': 'older'}))  # as older versions of the command saved it
+    async with app(broker, mcp) as (http, _):
+        job = await sign_in(http, broker, monkeypatch, 'me@example.test', 'work')
+        assert job['state'] == 'failed' and 'does not know yet which address the main Gmail account uses' in job['error']
+        assert broker.accounts.tools('gmail', 'work').provider.token_name not in broker.store.list_names()
+
+
+async def test_the_mail_pages_refuse_another_account_instead_of_using_the_main_one(tmp_path):
+    broker, mcp, main, work = setup(tmp_path)
+    async with app(broker, mcp) as (http, _):
+        for action in ('inbox', 'drafts', 'read'):
+            assert (await http.get('/api/' + action, params={'account': 'work', 'id': 'message-1'})).status_code == 400
+        draft = {'to': 'a@example.test', 'subject': 'x', 'body': 'y', 'account': 'work'}
+        assert (await http.post('/api/draft', json=draft)).status_code == 400
+        assert (await http.post('/api/send', json={'draft_id': 'draft-1', 'account': 'work'})).status_code == 400
+        assert not main.calls and not work.calls and not broker.approvals.waiting()
+
+
+async def test_a_change_to_the_accounts_finishes_when_the_page_goes_away(tmp_path):
+    broker, mcp, _, _ = setup(tmp_path)
+    api = OperatorApi(broker, broker.accounts.tools('gmail', ''))
+
+    async def interrupted(change, name):
+        started, go = threading.Event(), threading.Event()
+        real = getattr(broker.accounts, change)
+        def slow(*args):
+            real(*args); started.set(); go.wait(5)
+        setattr(broker.accounts, change, slow)
+        payload = {'service': 'gmail', 'name': name} if change == 'add' else {'service': 'gmail', 'account': name}
+        request = asyncio.create_task(getattr(api, f'{change}_account')(payload))
+        await asyncio.to_thread(started.wait, 5)
+        request.cancel()
+        await asyncio.sleep(0)
+        go.set()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+
+    await interrupted('add', 'home')
+    assert ('gmail', 'home') in api.connected and broker.accounts.exists('gmail', 'home')
+    await interrupted('remove', 'home')
+    assert ('gmail', 'home') not in api.connected and not broker.accounts.exists('gmail', 'home')
+
+
+def test_the_offline_command_saves_the_address_and_refuses_a_mailbox_in_use(tmp_path, monkeypatch, capsys):
+    broker, _, _, _ = setup(tmp_path)
+    work = broker.accounts.tools('gmail', 'work').provider
+    broker.store.update({work.token_name: '{}', work.account_name: json.dumps({'email': 'work@example.test'})})
+    address = 'Work@example.test'
+    def connect(client_file, store):
+        store.store(gmail_module.TOKEN_NAME, '{"refresh_token": "new"}')
+        return address
+    monkeypatch.setattr(gmail_module, 'connect', connect)
+    arguments = {'config': broker.config, 'master_password': 'pw'}
+    monkeypatch.setattr(commands, '_editable_store', lambda *_: nullcontext(broker.store))
+    assert commands.run(['gmail-connect', '--client-file', 'x.json'], **arguments) == 1
+    assert 'Gmail (work) already uses' in capsys.readouterr().err and gmail_module.TOKEN_NAME not in broker.store.list_names()
+    address = 'me@example.test'
+    assert commands.run(['gmail-connect', '--client-file', 'x.json'], **arguments) == 0
+    assert broker.accounts.address('gmail', '') == 'me@example.test'

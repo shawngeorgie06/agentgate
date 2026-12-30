@@ -58,7 +58,7 @@ def main():
     fake = DemoService()
     # Override provider creation only in this sample-data process.
     original = module.Gmail.__init__
-    def init(self, store, service_factory=None): original(self, store, service_factory=lambda: fake)
+    def init(self, store, service_factory=None, **options): original(self, store, service_factory=lambda: fake, **options)
     module.Gmail.__init__ = init
     with tempfile.TemporaryDirectory(prefix='agentgate-app-demo-') as directory:
         root = Path(directory)

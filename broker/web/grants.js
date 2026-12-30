@@ -1,4 +1,4 @@
-import {ALWAYS_ASKS, SERVICES, inFull} from './words.js';
+import {SERVICES, alwaysAsks, inFull, serviceLabel} from './words.js';
 
 const WORDS = {allow: 'Without asking, unless agents ask you every time', ask: 'Ask me each time'};
 const OPTIONS = {allow: 'Without asking', ask: WORDS.ask};  // short enough for a phone; the line below has the rest
@@ -33,20 +33,29 @@ export async function renderGrants(container, api) {
   const form = document.createElement('form');
   const agent = document.createElement('select'); agent.required = true; agent.name = 'agent_id';
   const resource = document.createElement('select'); resource.required = true; resource.name = 'resource';
-  for (const {label, actions} of Object.values(SERVICES)) {
-    const group = make('optgroup'); group.label = label; resource.append(group);
-    for (const [value, text] of Object.entries(actions)) { const option = make('option', text); option.value = value; group.append(option); }
-  }
+  // Each account the owner added follows the main one of its service.
+  const resourceChoices = accounts => {
+    const chosen = resource.value; resource.replaceChildren();
+    for (const [service, {actions}] of Object.entries(SERVICES)) {
+      for (const name of ['', ...accounts.filter(row => row.service === service).map(row => row.name)]) {
+        const group = make('optgroup'); group.label = serviceLabel(service, name); resource.append(group);
+        for (const [value, text] of Object.entries(actions)) { const option = make('option', name ? `${text} (${name})` : text); option.value = name ? value.replace(':', `.${name}:`) : value; group.append(option); }
+      }
+    }
+    if ([...resource.options].some(option => option.value === chosen)) resource.value = chosen;
+  };
+  resourceChoices([]);
   const permission = document.createElement('select'); permission.required = true; permission.name = 'permission';
   const minutes = document.createElement('input'); minutes.type = 'number'; minutes.min = '1'; minutes.max = '1440'; minutes.step = '1'; minutes.value = '60'; minutes.required = true; minutes.name = 'minutes';
   const reason = document.createElement('input'); reason.type = 'text'; reason.maxLength = 500; reason.name = 'reason'; reason.placeholder = 'Optional';
   const limit = make('p', '“Without asking” still asks while you have agents ask you every time.', 'hint');
   const permissionChoices = () => {
-    permission.replaceChildren();
-    for (const [value, label] of ALWAYS_ASKS.has(resource.value) ? [['ask', OPTIONS.ask]] : Object.entries(OPTIONS)) {
+    const before = permission.value; permission.replaceChildren();
+    for (const [value, label] of alwaysAsks(resource.value) ? [['ask', OPTIONS.ask]] : Object.entries(OPTIONS)) {
       const option = make('option', label); option.value = value; permission.append(option);
     }
-    limit.hidden = ALWAYS_ASKS.has(resource.value);
+    if ([...permission.options].some(option => option.value === before)) permission.value = before;
+    limit.hidden = alwaysAsks(resource.value);
   };
   resource.addEventListener('change', permissionChoices);
   permissionChoices();
@@ -92,7 +101,8 @@ export async function renderGrants(container, api) {
 
   const load = async () => {
     showNotice('');
-    const [agentData, grantData] = await Promise.all([api('agents'), api('grants')]);
+    const [agentData, grantData, {accounts}] = await Promise.all([api('agents'), api('grants'), api('access')]);
+    resourceChoices(accounts); permissionChoices();
     agents = agentData.agents || [];
     const selected = agent.value;
     agent.replaceChildren();

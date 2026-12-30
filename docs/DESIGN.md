@@ -5,6 +5,7 @@ The operator app is where someone decides whether an agent may act. It should be
 ## Approvals
 
 - Show who is asking, what will happen, where it goes and the content before the buttons.
+- Put a name an agent wrote in quotes, so that it cannot pass for the app's own words.
 - Never shorten the text that will be sent. Everything attached or embedded is listed by name and type, even without a name. Approvals also show Reply-To and every header, including those of a forwarded message. Bytes that are not text appear as `\xNN`, and characters that are invisible or reorder text appear as `[U+NNNN]`. If something will be sent but cannot be shown, list that it is there.
 - Approve and deny look different, and their labels say what they do.
 - If a request has a time limit, show when it expires. An expired one cannot be approved.
@@ -28,7 +29,7 @@ The operator app is where someone decides whether an agent may act. It should be
 - A waiting request swells its line up against the gate. Its label opens the request, brings it into view and moves the focus there, and never answers it.
 - Something moves only when something happened: you answered a request, or an agent was let through because it already had access.
 - Nothing is only on the map. The request, its details and its buttons are always on the sheet, which also goes through the waiting requests one by one. On a narrow screen, while anything is waiting, the map beside Approvals shows only the agents that are waiting.
-- It covers Gmail, GitHub and Google Calendar. API keys appear only while a request for one is waiting.
+- It covers Gmail, GitHub and Google Calendar. An account the owner added is an end of its own, with its name. API keys appear only while a request for one is waiting.
 
 ## Checking
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import getpass
+import json
 import os
 import sys
 
@@ -148,10 +149,17 @@ def _run(args: argparse.Namespace, config: Config, master_password: str | None) 
         return 0
 
     if args.command == "gmail-connect":
+        from broker.accounts import clash
+        from broker.connections import ACCOUNT_NAME, TOKEN_NAME, CaptureStore
         from broker.integrations.gmail import GmailSetupError, connect
         try:
             with _editable_store(config, master_password) as store:
-                account = connect(args.client_file, store)
+                signed_in = CaptureStore()
+                account = connect(args.client_file, signed_in)
+                problem = clash(store, 'gmail', TOKEN_NAME, ACCOUNT_NAME, account, account='')
+                if problem is not None:
+                    raise GmailSetupError(problem)
+                store.update({TOKEN_NAME: signed_in.values[TOKEN_NAME], ACCOUNT_NAME: json.dumps({'email': account})})
         except ConfigError:
             raise
         except GmailSetupError as exc:

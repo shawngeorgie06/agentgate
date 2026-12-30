@@ -102,10 +102,11 @@ button.map-agent:hover { text-decoration: underline; text-underline-offset: 3px;
 .map-service.faded svg { opacity: .55; }
 .map-service svg { width: 24px; height: 24px; margin: 0; }
 .map-service small { display: block; font-size: 13px; font-weight: 400; }
+.map-account { max-width: 122px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .small .map-agent { font-size: 15px; }
 .small .map-request { gap: 7px; font-size: 14px; padding-right: 10px; }
 .small .map-service { flex-direction: column; gap: 3px; font-size: 13px; line-height: 15px; text-align: center; transform: translate(-50%, -12px); }
-.small .map-service small { font-size: 13px; }
+.small .map-service small { font-size: 13px; } .small .map-account { max-width: 60px; }
 .map-more, .map-more:hover { left: 32px; bottom: 0; min-height: 32px; padding: 0; border: 0; background: none; text-decoration: underline; text-underline-offset: 3px; }
 .map-empty { left: 32px; top: 90px; max-width: 45%; }
 
@@ -159,6 +160,7 @@ button.map-agent:hover { text-decoration: underline; text-underline-offset: 3px;
 /* Agents */
 .logo { flex: none; width: 20px; height: 20px; margin-right: 10px; vertical-align: -3px; fill: var(--ink); }
 .connection-card > form { margin-top: 14px; } .connection-card details { margin-top: 12px; }
+.connection-add { margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--rule); } .connection-add form { margin-top: 10px; }
 .connection-card > .quiet { margin: 8px 0 0 -6px; }
 .quiet, .quiet:hover { min-height: 44px; padding: 0 6px; border: 0; background: none; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
 #agent-list .past > .card { border-top: 1px solid var(--rule); }

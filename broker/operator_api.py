@@ -8,9 +8,10 @@ import asyncio
 import json
 import os
 import re
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 from starlette.responses import JSONResponse
 
@@ -27,7 +28,7 @@ from broker.integrations.github import GitHub, GitHubError, TOKEN_NAME as GITHUB
 from broker.integrations.gmail import INTERNAL_PREFIX, TOKEN_NAME
 from broker.notifier import NotifierError
 from broker.permissions import Permissions
-from broker.services import SERVICES
+from broker.services import MAIN, SERVICES, base_and_account, for_account
 
 SERVICE_TOKENS = {'gmail': TOKEN_NAME, 'github': GITHUB_TOKEN, 'calendar': CALENDAR_TOKEN}
 # POST action -> broker.imessage_service method. 'imessage-pair' takes an agent_id instead.
@@ -54,15 +55,17 @@ def _imessage_unavailable():
             'connected': False, 'grant_path': None}
 
 
-async def _settled_to_thread(function, *args):
-    """Keep mutation locks until their worker finishes, even if HTTP is canceled."""
-    task = asyncio.create_task(asyncio.to_thread(function, *args))
+async def _settled(work):
+    """Let a change finish as a whole, keeping its locks, even if HTTP is canceled."""
+    task = asyncio.create_task(work)
     canceled = False
     while True:
         try:
             result = await asyncio.shield(task)
             break
         except asyncio.CancelledError:
+            if task.cancelled():  # the work itself, when the broker stops
+                raise
             canceled = True
             continue
         except BaseException:
@@ -74,6 +77,10 @@ async def _settled_to_thread(function, *args):
     return result
 
 
+async def _settled_to_thread(function, *args):
+    return await _settled(asyncio.to_thread(function, *args))
+
+
 class Refused(Exception):
     """An answer that is not a success, with its HTTP status."""
 
@@ -82,26 +89,41 @@ class Refused(Exception):
         self.status = status
 
 
+@dataclass
+class Connected:
+    """One account of a service, with what connecting and disconnecting it needs."""
+    service: str
+    name: str  # '' for the main account
+    provider: Any
+    google: Any = None  # its Google sign-in; GitHub uses a token
+    id: str = ''  # kept here, so that it always goes with this account and not with a later one of the same name
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    @property
+    def resource(self) -> str:
+        return f'connection:{self.service}' + (f'.{self.name}' if self.name else '')
+
+
 class OperatorApi:
     """Each method gets the query or the JSON body, and gives back the data for the app."""
 
     def __init__(self, broker, tools: GmailTools, *, github=None, calendar=None):
         self.broker, self.tools = broker, tools
         self.permissions = Permissions(broker)
-        self.gmail_mutation_lock = asyncio.Lock()
-        self.github_mutation_lock = asyncio.Lock()
-        self.calendar_mutation_lock = asyncio.Lock()
+        self.accounts = getattr(broker, 'accounts', None)
         client_file = os.environ.get(
             'GMAIL_CLIENT_PATH',
             str(Path(broker.config.credentials_path).expanduser().parent / 'oauth-client.json'),
         )
-        self.gmail_connection = GmailConnection(broker, tools.gmail, client_file)
-        self.github = github or GitHub(broker.store)
-        # Calendar has its own Google sign-in and token; the OAuth client file is shared with Gmail.
-        self.calendar_connection = CalendarConnection(broker, calendar or Calendar(broker.store), client_file)
-        self.providers = {'gmail': tools.gmail, 'github': self.github, 'calendar': self.calendar_connection.provider}
-        self.google_connections = {'gmail': (self.gmail_connection, self.gmail_mutation_lock),
-                                   'calendar': (self.calendar_connection, self.calendar_mutation_lock)}
+        self.client_file = client_file
+        self.connected: dict[tuple[str, str], Connected] = {}
+        # One account is added or removed at a time, so a removal cannot clean up after a new account with the same name.
+        self.changing = asyncio.Lock()
+        for service, provider in (('gmail', tools.gmail), ('github', github or GitHub(broker.store)),
+                                  ('calendar', calendar or Calendar(broker.store))):
+            self._keep(service, '', provider)
+        for service, name in self.accounts.added() if self.accounts is not None else ():
+            self._keep(service, name, self.accounts.tools(service, name).provider)
         self.get = {
             'status': self.status,
             'access': self.access,
@@ -123,6 +145,8 @@ class OperatorApi:
             'gmail-reconnect': partial(self.reconnect, action='gmail-reconnect'),
             'calendar-reconnect': partial(self.reconnect, action='calendar-reconnect'),
             'github-connect': self.connect_github,
+            'account-add': self.add_account,
+            'account-remove': self.remove_account,
             'grant-create': self.create_grant,
             'grant-revoke': self.revoke_grant,
             'approval': self.answer_approval,
@@ -141,8 +165,33 @@ class OperatorApi:
         }
 
     async def close(self):
-        await self.gmail_connection.close()
-        await self.calendar_connection.close()
+        for account in list(self.connected.values()):
+            if account.google is not None:
+                await account.google.close()
+
+    def _keep(self, service, name, provider):
+        # Each Google service has its own sign-in and token; the OAuth client file is shared.
+        kind = {'gmail': GmailConnection, 'calendar': CalendarConnection}.get(service)
+        self.connected[service, name] = Connected(service, name, provider,
+                                                  kind(self.broker, provider, self.client_file) if kind else None,
+                                                  self.accounts.identity(service, name) if name else '')
+
+    def chosen(self, given, service, *, changing=False) -> Connected:
+        """The account a request is about; the main one when it names none.
+
+        To change an added account, a request must also say which one it means: another may have its name now.
+        """
+        name = given.get('account') or ''
+        if not isinstance(service, str) or not isinstance(name, str):
+            raise ValueError()
+        found = self.connected.get((service, '' if name == MAIN else name))
+        if found is None:
+            if service in SERVICES:
+                raise Refused(404, 'That account no longer exists. Reload and choose another.')
+            raise ValueError()
+        if changing and found.name and given.get('account_id') != found.id:
+            raise Refused(409, 'That account was removed, and its name now belongs to another one. Press Refresh.')
+        return found
 
     def mode(self):
         return state.read_mode(self.broker.config.state_path)
@@ -151,13 +200,26 @@ class OperatorApi:
         self.broker.audit.log_applied(agent='operator', credential_requested=resource, policy_matched=change,
                                       decision=decision, mode=self.mode(), token_expiry=None)
 
-    def audit_connection(self, service, change, decision):
-        self.audit_applied(f'connection:{service}', change, decision)
+    def token_name(self, account: Connected) -> str:
+        return getattr(account.provider, 'token_name', SERVICE_TOKENS[account.service])
 
-    def replaces_unasked(self, service, payload):
+    def replaces_unasked(self, account: Connected, payload):
         # The page may be older than the connection, so the owner's tick is checked here too.
-        return (payload.get('replace') is not True and not getattr(self.providers[service], '_suspended', False)
-                and SERVICE_TOKENS[service] in self.broker.store.list_names())
+        return (payload.get('replace') is not True and not getattr(account.provider, '_suspended', False)
+                and self.token_name(account) in self.broker.store.list_names())
+
+    def works(self, account: Connected, stored) -> bool:
+        """A saved sign-in counts until the service refuses it. This asks no service."""
+        return (self.token_name(account) in stored and not getattr(account.provider, 'refused', False)
+                and not account.provider._suspended)
+
+    def account_of(self, pending) -> dict | None:
+        """Which added account a request is about, with its address, so that the owner need not guess."""
+        resource, name = base_and_account(pending.credential)
+        service = resource.partition(':')[0]
+        if not name or not pending.connected or self.accounts is None or not self.accounts.exists(service, name):
+            return None
+        return {'name': name, 'address': self.accounts.address(service, name)}
 
     async def status(self, query):
         waiting = self.broker.approvals.waiting()
@@ -176,10 +238,9 @@ class OperatorApi:
                              'expires_at': item.expires_at} for item in waiting],
                 'pending': {'id': pending.request_id, 'agent': pending.agent,
                             'credential': pending.credential, 'expires_at': pending.expires_at,
-                            'preview': details} if pending else None}
+                            'account': self.account_of(pending), 'preview': details} if pending else None}
 
     async def access(self, query):
-        # A saved sign-in counts until the service refuses it. This asks no service itself.
         stored = self.broker.store.list_names()
         if self.tools.gmail._factory is not None:
             stored = [*stored, TOKEN_NAME]  # sample mail
@@ -187,9 +248,10 @@ class OperatorApi:
         return {'agents': overview(self.broker),
                 'used': list(self.broker.passed)[::-1],  # newest first; the map shows it as movement
                 'services': [{'id': service.id, 'label': service.label,
-                              'connected': SERVICE_TOKENS[service.id] in stored
-                              and not getattr(self.providers[service.id], 'refused', False)
-                              and not self.providers[service.id]._suspended} for service in SERVICES.values()]}
+                              'connected': self.works(self.connected[service.id, ''], stored)} for service in SERVICES.values()],
+                'accounts': [{'service': account.service, 'name': account.name, 'id': account.id,
+                              'connected': self.works(account, stored)}
+                             for account in self.connected.values() if account.name]}
 
     async def agents(self, query):
         registry = getattr(self.broker, 'agent_registry', None)
@@ -197,22 +259,25 @@ class OperatorApi:
                 'available': registry is not None}
 
     async def connections(self, query):
-        gmail_info, github_info, calendar_info = await asyncio.gather(
-            asyncio.to_thread(self.gmail_connection.info),
-            asyncio.to_thread(self.github.check),
-            asyncio.to_thread(self.calendar_connection.info),
-        )
+        shown = [account for service in SERVICES for account in self.connected.values() if account.service == service]
+        infos = await asyncio.gather(*(asyncio.to_thread(account.google.info if account.google is not None else account.provider.check)
+                                       for account in shown))
         registry = getattr(self.broker, 'agent_registry', None)
         active_agents = [agent for agent in registry.list_agents()
                          if agent.get('status') == 'active'] if registry is not None else []
         grants_store = getattr(self.broker, 'temporary_grants', None)
         live_grants = grants_store.list_grants() if grants_store is not None else []
-        for service_info in (gmail_info, github_info, calendar_info):
-            service = service_info['service']
-            prefix = service + ':'
+        for account, service_info in zip(shown, infos):
+            service = account.service
+            if account.name:
+                if self.connected.get((service, account.name)) is not account or not self.accounts.exists(service, account.name):
+                    continue  # removed, and perhaps replaced, while the services were asked
+                service_info['name'] = account.name
+                service_info['id'] = account.id
+            prefix = for_account(SERVICES[service].resources[0], account.name).partition(':')[0] + ':'
             service_agents = []
             for agent in active_agents:
-                view = self.permissions.view(agent['id'], service=service)
+                view = self.permissions.view(agent['id'], service=service, account=account.name)
                 temporary = [
                     {'resource': row['resource'], 'permission': row['permission'],
                      'expires_at': row['expires_at']}
@@ -227,13 +292,13 @@ class OperatorApi:
                     'temporary_grants': temporary,
                 })
             service_info['agents'] = service_agents
-        return {'services': [gmail_info, github_info, calendar_info]}
+        return {'services': [info for info in infos if 'agents' in info]}
 
     async def reconnect_status(self, query):
-        service = query.get('service', 'gmail')
-        if service not in self.google_connections:
+        account = self.chosen(query, query.get('service', 'gmail'))
+        if account.google is None:
             raise ValueError()
-        return self.google_connections[service][0].reconnect_status()
+        return account.google.reconnect_status()
 
     async def grants(self, query):
         return get_grants(self.broker)
@@ -253,7 +318,8 @@ class OperatorApi:
                          for name in sorted({*names, *links})]}
 
     async def read_permissions(self, query):
-        return self.permissions.view(query.get('agent_id', ''), service=query.get('service', 'gmail'))
+        account = self.chosen(query, query.get('service', 'gmail'))
+        return self.permissions.view(query.get('agent_id', ''), service=account.service, account=account.name)
 
     async def activity(self, query):
         return {'activity': await asyncio.to_thread(self.broker.audit.recent, 50)}
@@ -261,7 +327,14 @@ class OperatorApi:
     async def activity_check(self, query):
         return await asyncio.to_thread(self.broker.audit.check)
 
+    @staticmethod
+    def _main_mail_only(given):
+        # Never answer about the main mailbox when another was asked for.
+        if given.get('account') not in (None, '', MAIN):
+            raise Refused(400, 'The app shows and sends mail only for the main Gmail account.')
+
     async def mail(self, query, action):
+        self._main_mail_only(query)
         arguments = {}
         if action == 'inbox':
             arguments = {'query': query.get('query', 'in:inbox'), 'page_token': query.get('page_token')}
@@ -277,39 +350,76 @@ class OperatorApi:
         return data
 
     async def disconnect(self, payload):
-        service = payload.get('service')
-        if service not in SERVICES:
-            raise ValueError()
-        if service in self.google_connections:
-            connection, lock = self.google_connections[service]
-            async with lock:
-                # Gate queued provider calls before canceling approvals
-                # and deleting credentials in a worker.
-                connection.provider._suspended = True
-                self.broker.invalidate_agent_requests()
-                try:
-                    await _settled_to_thread(connection.disconnect)
-                finally:
-                    self.broker.invalidate_agent_requests()
-        else:
-            async with self.github_mutation_lock:
-                self.github._suspended = True
-                self.broker.invalidate_agent_requests()
-                try:
-                    await _settled_to_thread(self.github.disconnect)
-                finally:
-                    self.broker.invalidate_agent_requests()
-        self.audit_connection(service, 'disconnect', 'completed')
-        return {'service': service, 'status': 'disconnected'}
+        account = self.chosen(payload, payload.get('service'), changing=True)
+        async with account.lock:
+            if self.connected.get((account.service, account.name)) is not account:
+                raise Refused(404, 'That account no longer exists. Reload and choose another.')
+            await self._disconnect(account)
+        self.audit_applied(account.resource, 'disconnect', 'completed')
+        return {'service': account.service, 'status': 'disconnected'}
+
+    async def _disconnect(self, account):
+        # Gate queued provider calls before canceling approvals and deleting credentials in a worker.
+        account.provider._suspended = True
+        self.broker.invalidate_agent_requests()
+        try:
+            await _settled_to_thread((account.google or account.provider).disconnect)
+        finally:
+            self.broker.invalidate_agent_requests()
+
+    async def add_account(self, payload):
+        async with self.changing:
+            return await _settled(self._add_account(payload))
+
+    async def _add_account(self, payload):
+        service, name = payload.get('service'), payload.get('name')
+        if self.accounts is None:
+            raise Refused(503, 'Accounts cannot be added on this broker.')
+        # Rules and grants left from an earlier account with this name must never apply to the new one.
+        self.accounts.check_new(service, name)
+        self._forget_access(service, name)
+        await asyncio.to_thread(self.accounts.add, service, name)
+        self._keep(service, name, self.accounts.tools(service, name).provider)
+        self.audit_applied(self.connected[service, name].resource, 'add', 'completed')
+        return {'service': service, 'name': name}
+
+    async def remove_account(self, payload):
+        async with self.changing:
+            return await _settled(self._remove_account(payload))
+
+    async def _remove_account(self, payload):
+        account = self.chosen(payload, payload.get('service'), changing=True)
+        if not account.name:
+            raise Refused(400, 'The main account can be disconnected, not removed.')
+        async with account.lock:
+            if self.connected.get((account.service, account.name)) is not account:
+                raise Refused(404, 'That account no longer exists. Reload and choose another.')
+            await self._disconnect(account)
+            # Before the account goes: if the policy file cannot be changed, the owner can repair it and remove again.
+            self._forget_access(account.service, account.name)
+            await asyncio.to_thread(self.accounts.remove, account.service, account.name)
+            del self.connected[account.service, account.name]
+        self.audit_applied(account.resource, 'remove', 'completed')
+        return {'service': account.service, 'name': account.name}
+
+    def _forget_access(self, service, name):
+        self.permissions.forget(service, name)
+        grants = getattr(self.broker, 'temporary_grants', None)
+        gone = {for_account(resource, name) for resource in SERVICES[service].resources}
+        for grant in grants.list_grants() if grants is not None else ():
+            if grant['resource'] in gone and grant['revoked_at'] is None:
+                grants.revoke(grant['id'])
 
     async def reconnect(self, payload, action):
-        connection, lock = self.google_connections[action.removesuffix('-reconnect')]
-        async with lock:
-            if self.replaces_unasked(action.removesuffix('-reconnect'), payload):
+        account = self.chosen(payload, action.removesuffix('-reconnect'), changing=True)
+        async with account.lock:
+            if self.connected.get((account.service, account.name)) is not account:
+                raise Refused(404, 'That account no longer exists. Reload and choose another.')
+            if self.replaces_unasked(account, payload):
                 raise Refused(409, ALREADY_CONNECTED)
             self.broker.invalidate_agent_requests()
             try:
-                data = connection.begin_reconnect()
+                data = account.google.begin_reconnect()
             finally:
                 self.broker.invalidate_agent_requests()
         return data
@@ -318,25 +428,29 @@ class OperatorApi:
         token = payload.get('token')
         if not isinstance(token, str):
             raise ValueError()
-        async with self.github_mutation_lock:
-            if self.replaces_unasked('github', payload):
+        chosen = self.chosen(payload, 'github', changing=True)
+        github = chosen.provider
+        async with chosen.lock:
+            if self.connected.get(('github', chosen.name)) is not chosen:
+                raise Refused(404, 'That account no longer exists. Reload and choose another.')
+            if self.replaces_unasked(chosen, payload):
                 raise Refused(409, ALREADY_CONNECTED)
-            old_suspended = self.github._suspended
-            self.github._suspended = True
+            old_suspended = github._suspended
+            github._suspended = True
             self.broker.invalidate_agent_requests()
             try:
-                account = await _settled_to_thread(self.github.connect, token)
+                account = await _settled_to_thread(github.connect, token)
             except GitHubError:
-                self.github._suspended = old_suspended
-                self.audit_connection('github', 'connect', 'failed')
+                github._suspended = old_suspended
+                self.audit_applied(chosen.resource, 'connect', 'failed')
                 raise GitHubError('GitHub could not validate the supplied token.') from None
             except asyncio.CancelledError:
-                if self.github._suspended:
-                    self.github._suspended = old_suspended
+                if github._suspended:
+                    github._suspended = old_suspended
                 raise
             except BaseException:
                 # A rejected candidate must leave a working old token usable.
-                self.github._suspended = old_suspended
+                github._suspended = old_suspended
                 raise
             finally:
                 self.broker.invalidate_agent_requests()
@@ -346,7 +460,7 @@ class OperatorApi:
                 safe_account['login'] = account['login']
             if type(account.get('id')) is int:
                 safe_account['id'] = account['id']
-        self.audit_connection('github', 'connect', 'completed')
+        self.audit_applied(chosen.resource, 'connect', 'completed')
         return {'service': 'github', 'status': 'connected', 'account': safe_account}
 
     async def create_grant(self, payload):
@@ -408,10 +522,11 @@ class OperatorApi:
         agent_id = payload.get('agent_id')
         if not isinstance(agent_id, str):
             raise ValueError()
+        account = self.chosen(payload, payload.get('service', 'gmail'))
         try:
             data = self.permissions.save(agent_id, payload.get('permissions'), payload.get('revision'),
                                          acknowledge_time_windows=payload.get('acknowledge_time_windows', False),
-                                         service=payload.get('service', 'gmail'))
+                                         service=account.service, account=account.name)
         except Exception:
             self.tools.audit('operator', 'permissions:update', 'operator-settings', self.mode(), 'failed')
             raise
@@ -542,6 +657,7 @@ class OperatorApi:
         return data
 
     async def save_draft(self, payload):
+        self._main_mail_only(payload)
         allowed = ('to', 'subject', 'body', 'cc', 'bcc')
         if any(not isinstance(payload.get(k, ''), str) for k in allowed):
             raise ValueError()
@@ -550,6 +666,7 @@ class OperatorApi:
         return data
 
     async def send_draft(self, payload):
+        self._main_mail_only(payload)
         if not isinstance(payload.get('draft_id'), str):
             raise ValueError()
         result = await self.tools.send_draft('operator', payload['draft_id'], trusted_operator=True)

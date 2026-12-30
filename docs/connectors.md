@@ -15,6 +15,15 @@ Gmail, GitHub and Google Calendar share the same rules, kept in two places:
 
 A provider has `call(operation, *, before_dispatch, **arguments)`. It must call `before_dispatch()` once, immediately before the network request, and let its exceptions through. It must add one to `_connection_generation` whenever the connected account changes. This cancels work approved for the old account.
 
+## Accounts
+
+A service has a main account and up to five more, each with a name the owner chose. [`broker/accounts.py`](../broker/accounts.py) keeps the list. Each account has its own provider, tools, permissions, sign-in and record of what was sent.
+
+- Permission names carry the account: `gmail:read` is the main one, `gmail.work:read` the one called `work`. Tools pass the plain name, and `AccessController.named` adds the account. Don't add it anywhere else, and test names with `is_resource` and `is_write`, not against `RESOURCES`.
+- A provider takes `account=''` and reads its saved names from `self.token_name` and `self.account_name`.
+- Every MCP tool takes `account` and gets its tools from `account_caller`, which refuses a name that does not exist. It never falls back to the main account.
+- iMessage reads only main accounts.
+
 ## Reads and writes
 
 - **Reads** use `execute(...)`. They follow the agent's Allow, Ask or Deny setting.

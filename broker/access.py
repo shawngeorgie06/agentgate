@@ -7,7 +7,7 @@ from typing import Any, Callable
 
 from broker import state
 from broker.approval import ApprovalQueueFull
-from broker.services import RESOURCES, SERVICES, WRITE_RESOURCES
+from broker.services import SERVICES, for_account, is_resource, is_write
 
 
 ACCESS_CHANGED = "Agent access is no longer active, or permissions changed or expired."
@@ -18,8 +18,17 @@ class AccessError(Exception):
 
 
 class AccessController:
-    def __init__(self, broker):
+    """Every method takes the plain permission name; ``account`` turns it into that account's own.
+
+    Doing it here, and nowhere else, means a check cannot use another account's rule by mistake.
+    """
+
+    def __init__(self, broker, account: str = ""):
         self.broker = broker
+        self.account = account
+
+    def named(self, resource: str) -> str:
+        return for_account(resource, self.account)
 
     def _grant(self, agent: str, resource: str):
         grants = getattr(self.broker, "temporary_grants", None)
@@ -51,6 +60,7 @@ class AccessController:
         return active
 
     def access_guard(self, agent: str, resource: str, identity_guard=None, *, trusted_operator=False) -> Callable[[], bool]:
+        resource = self.named(resource)
         revision = self.broker.policy_revision
         captured_mode = state.read_mode(self.broker.config.state_path)
         initial = self._grant(agent, resource)
@@ -79,17 +89,20 @@ class AccessController:
 
     def hard_denied(self, agent: str, resource: str) -> bool:
         """True when the policy refuses this without asking, and no temporary grant overrides it."""
+        resource = self.named(resource)
         decision = self.broker.engine.evaluate(agent, resource)
         return not decision.auto_approve and not decision.escalate and self._grant(agent, resource) is None
 
     def will_ask(self, agent: str, resource: str) -> bool:
         """True when current settings alone make an agent's request wait for the operator."""
+        resource = self.named(resource)
         grant = self._grant(agent, resource)
         allowed = grant["permission"] == "allow" if grant else self.broker.engine.evaluate(agent, resource).auto_approve
-        return state.read_mode(self.broker.config.state_path) != "auto" or not allowed or resource in WRITE_RESOURCES
+        return state.read_mode(self.broker.config.state_path) != "auto" or not allowed or is_write(resource)
 
     async def authorize(self, agent: str, resource: str, details=None, identity_guard=None, *,
                         trusted_operator: bool = False, require_approval: bool = False) -> bool:
+        resource = self.named(resource)
         mode = state.read_mode(self.broker.config.state_path)
         if not trusted_operator and not self._identity_active(agent):
             self._audit(agent, resource, "identity-check", mode, "denied")
@@ -100,7 +113,7 @@ class AccessController:
         self.broker.total_requests += 1
         decision = self.broker.engine.evaluate(agent, resource)
         policy = decision.policy_name
-        if trusted_operator and resource not in WRITE_RESOURCES and not require_approval:
+        if trusted_operator and not is_write(resource) and not require_approval:
             self._audit(agent, resource, "trusted-operator", mode, "approved")
             return True
         grant = self._grant(agent, resource)
@@ -114,7 +127,7 @@ class AccessController:
         else:
             decision_auto = decision.auto_approve
         permission = grant["permission"] if grant else ("allow" if decision_auto else "ask")
-        manual = (mode != "auto" or permission == "ask" or resource in WRITE_RESOURCES or require_approval)
+        manual = (mode != "auto" or permission == "ask" or is_write(resource) or require_approval)
         if not manual:
             self._audit(agent, resource, policy, mode, "approved")
             self.broker.passed.append({"agent": agent, "resource": resource,
@@ -128,7 +141,7 @@ class AccessController:
             approved = await self.broker.approvals.submit(
                 agent, resource,
                 timeout=self.broker.config.escalation_timeout_seconds or None,
-                details=details, connected=resource in RESOURCES,
+                details=details, connected=is_resource(resource),
             )
         except asyncio.TimeoutError:
             self._audit(agent, resource, policy, mode, "expired")
@@ -143,6 +156,7 @@ class AccessController:
 
     async def execute(self, provider, agent: str, resource: str, operation: str, *,
                       identity_guard=None, details=None, require_approval=False, **arguments) -> dict[str, Any]:
+        resource = self.named(resource)
         guard = self.provider_guard(provider, self.access_guard(agent, resource, identity_guard))
         if not await self.authorize(agent, resource, details, guard, require_approval=require_approval):
             return {"ok": False, "reason": "Access denied, approval timed out, or captured access changed."}
@@ -175,6 +189,7 @@ def overview(broker) -> list[dict[str, Any]]:
     """What each active agent may do with each service right now, for the app's map. Asks no provider."""
     registry = getattr(broker, "agent_registry", None)
     grants = getattr(broker, "temporary_grants", None)
+    accounts = getattr(broker, "accounts", None)
     leases = {(row["agent_id"], row["resource"]): row["permission"]
               for row in (grants.list_grants() if grants is not None else []) if row["status"] == "active"}
     auto = state.read_mode(broker.config.state_path) == "auto"
@@ -183,12 +198,16 @@ def overview(broker) -> list[dict[str, Any]]:
         decision = broker.engine.evaluate(agent, resource)
         permission = leases.get((agent, resource)) or (
             "allow" if decision.auto_approve else "ask" if decision.escalate else "deny")
-        return "ask" if permission == "allow" and (not auto or resource in WRITE_RESOURCES) else permission
+        return "ask" if permission == "allow" and (not auto or is_write(resource)) else permission
 
     def all_access(agent: str) -> dict[str, str]:
-        found = {resource: access(agent, resource) for service in SERVICES.values() for resource in service.resources}
-        if found["gmail:draft"] == "deny":
-            found["gmail:send"] = "deny"  # sending starts by opening the draft
+        found = {}
+        for service, account in [(service, "") for service in SERVICES] + (accounts.added() if accounts is not None else []):
+            for resource in SERVICES[service].resources:
+                name = for_account(resource, account)
+                found[name] = access(agent, name)
+            if service == "gmail" and found[for_account("gmail:draft", account)] == "deny":
+                found[for_account("gmail:send", account)] = "deny"  # sending starts by opening the draft
         return found
     return [{"id": agent["id"], "name": agent["name"], "access": all_access(agent["id"])}
             for agent in (registry.list_agents() if registry is not None else []) if agent["status"] == "active"]

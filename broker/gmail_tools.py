@@ -10,25 +10,29 @@ from fastmcp import FastMCP
 from broker import state
 from broker.access import AccessController, AccessError
 from broker.attempts import AttemptLedger
-from broker.connector import agent_resolver, missing_identity
+from broker.connector import account_caller, agent_resolver
 from broker.integrations.gmail import Gmail, GmailError, ReplyDraftValidationError, INTERNAL_PREFIX
+from broker.integrations.sign_in import saved_as
 
 if TYPE_CHECKING:
     from broker.mcp_server import Broker
 
 
 class GmailTools:
+    service = 'gmail'
+
     def __init__(self, broker: Broker, gmail: Gmail):
         self.broker = broker
-        self.gmail = gmail
-        self.access = AccessController(broker)
+        self.gmail = self.provider = gmail
+        self.account = getattr(gmail, 'account', '')
+        self.access = AccessController(broker, self.account)
         self._sending: set[str] = set()
-        self._ledger_name = INTERNAL_PREFIX + 'gmail-send-attempts'
+        self._ledger_name = saved_as(INTERNAL_PREFIX + 'gmail-send-attempts', self.account)
         self._sent_drafts = AttemptLedger(broker.store, self._ledger_name)
 
     def audit(self, agent: str, resource: str, policy: str, mode: str, decision: str):
         self.broker.audit.log(
-            agent=agent, credential_requested=resource, policy_matched=policy,
+            agent=agent, credential_requested=self.access.named(resource), policy_matched=policy,
             decision=decision, mode=mode, token_expiry=None,
         )
 
@@ -197,38 +201,38 @@ def register_gmail_tools(mcp: FastMCP, broker: Broker, gmail: Gmail | None = Non
     if identity_resolver is None and trusted_agent is None:
         def identity_resolver(_supplied):
             return None, None  # without a trusted identity, every call is refused
-    resolve_agent = agent_resolver('Gmail', identity_resolver, trusted_agent)
+    caller = account_caller(broker, tools, agent_resolver('Gmail', identity_resolver, trusted_agent))
 
     @mcp.tool(name='gmail.search')
-    async def search(query: str, limit: int = 20, page_token: str | None = None, agent: str | None = None) -> dict:
+    async def search(query: str, limit: int = 20, page_token: str | None = None, account: str = '', agent: str | None = None) -> dict:
         """Search Gmail using its query syntax. Returns message IDs and pagination."""
-        resolved, guard = resolve_agent(agent)
-        if resolved is None:
-            return missing_identity()
+        tools, resolved, guard, refusal = caller(agent, account)
+        if refusal:
+            return refusal
         return await tools.execute(resolved, 'gmail:read', 'search', identity_guard=guard, query=query, limit=limit, page_token=page_token)
 
     @mcp.tool(name='gmail.read')
-    async def read(message_id: str, agent: str | None = None) -> dict:
+    async def read(message_id: str, account: str = '', agent: str | None = None) -> dict:
         """Read email headers and body; attachment contents are not returned."""
-        resolved, guard = resolve_agent(agent)
-        if resolved is None:
-            return missing_identity()
+        tools, resolved, guard, refusal = caller(agent, account)
+        if refusal:
+            return refusal
         return await tools.execute(resolved, 'gmail:read', 'read', identity_guard=guard, message_id=message_id)
 
     @mcp.tool(name='gmail.draft')
-    async def draft(to: str, subject: str, body: str, cc: str = '', bcc: str = '', agent: str | None = None) -> dict:
+    async def draft(to: str, subject: str, body: str, cc: str = '', bcc: str = '', account: str = '', agent: str | None = None) -> dict:
         """Create a plain-text Gmail draft. This does not send email."""
-        resolved, guard = resolve_agent(agent)
-        if resolved is None:
-            return missing_identity()
+        tools, resolved, guard, refusal = caller(agent, account)
+        if refusal:
+            return refusal
         return await tools.execute(resolved, 'gmail:draft', 'draft', identity_guard=guard, to=to, subject=subject, body=body, cc=cc, bcc=bcc)
 
     @mcp.tool(name='gmail.send_draft')
-    async def send_draft(draft_id: str, agent: str | None = None) -> dict:
+    async def send_draft(draft_id: str, account: str = '', agent: str | None = None) -> dict:
         """Send an exact snapshot of a draft after operator approval. Original draft is retained."""
-        resolved, guard = resolve_agent(agent)
-        if resolved is None:
-            return missing_identity()
+        tools, resolved, guard, refusal = caller(agent, account)
+        if refusal:
+            return refusal
         return await tools.send_draft(resolved, draft_id, identity_guard=guard)
 
     return tools

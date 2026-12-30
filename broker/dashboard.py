@@ -17,6 +17,7 @@ from starlette.middleware import Middleware
 from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Mount, Route
 
+from broker.accounts import AccountError
 from broker.credential_store import CredentialDecryptionError
 from broker.gmail_tools import GmailTools
 from broker.grants import GrantError
@@ -126,7 +127,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
             return refuse(409, str(exc), headers)
         except PolicyError:
             return refuse(400, 'The policy file is invalid. Repair it before editing permissions.', headers)
-        except (GmailError, GitHubError, CalendarError, ApiError) as exc:
+        except (GmailError, GitHubError, CalendarError, ApiError, AccountError) as exc:
             return refuse(400, str(exc), headers)
         except GrantError as exc:
             return refuse(400, str(exc), headers)

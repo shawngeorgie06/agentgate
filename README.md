@@ -97,6 +97,7 @@ On first launch, the `--token-file` credential is enrolled as the `agentgate-loc
 - **Gmail:** run `python -m cli.commands gmail-connect` or use **Connections** in the app. See [docs/gmail.md](docs/gmail.md).
 - **GitHub:** create a fine-grained personal access token limited to the repositories agents should see. Give it Metadata and Contents read access, Issues read access to list issues and comments, Pull requests read access to read pull requests, and Actions read access to see workflow runs. Add Issues write access only if you want issues and comments created (which needs approval); it covers comments on pull requests too. Enter the token in the app's **Connections** form. It is encrypted and never returned to agents.
 - **Google Calendar:** enable the Google Calendar API in the same Google Cloud project as your OAuth client, then use **Connections** in the app. Calendar has its own sign-in. See [docs/calendar.md](docs/calendar.md).
+- **Another account of one of these:** choose **Add another account** under **Connections**. Each account has its own sign-in and permissions. See [docs/accounts.md](docs/accounts.md).
 
 Disconnecting only removes the local credential. To revoke access at Google or GitHub, do that on their side too.
 
@@ -113,6 +114,7 @@ Disconnecting only removes the local credential. To revoke access at Google or G
 | `broker.status` | Mode, policy count, request and escalation counts, uptime |
 | `gmail.search`, `gmail.read`, `gmail.draft` | Search, read and create unsent drafts |
 | `gmail.send_draft` | Send an existing draft; always needs approval |
+| `accounts.list` | The Gmail, GitHub and Calendar accounts you may use; every tool for them takes `account` |
 | `github.account`, `github.repos`, `github.repo` | Connected account and repositories |
 | `github.read_file`, `github.issues` | Read a UTF-8 file of up to 1 MiB; list issues |
 | `github.pulls`, `github.pull` | List pull requests; read one, with its branches, size and whether it can merge |

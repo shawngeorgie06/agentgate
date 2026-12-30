@@ -1,6 +1,7 @@
 // The live map: a line for each agent, the gate, and the services behind it. A line that may pass has a gap in the gate.
 // A request that waits swells its line up against the gate, and its label is the button that opens it.
 import {node, shown} from './message.js';
+import {parse, quoted, serviceLabel} from './words.js';
 
 // Logos from Simple Icons (CC0). They belong to their owners and only name the service.
 const LOGOS = {
@@ -14,8 +15,7 @@ const WAITING = {
   'gmail:read': 'Read mail', 'gmail:draft': 'Work on a draft', 'gmail:send': 'Send an email',
   'github:read': 'Read GitHub', 'github:write': 'Post on GitHub', 'calendar:read': 'Read your calendar', 'calendar:write': 'Change your calendar',
 };
-// Agents name API keys freely, so these must not find names every object has, such as "constructor".
-const NAMES = {__proto__: null, gmail: 'Gmail', github: 'GitHub', calendar: 'Google Calendar'};
+const waitingFor = credential => { const {base, account} = parse(credential); return WAITING[base] && WAITING[base] + (account ? ` (${account})` : ''); };
 const COLORS = 6, MOST_AGENTS = 6, FULL = 40, THIN = 6, SWELL = 110;
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -74,8 +74,8 @@ export function createMap(target, {onRequest, onAgent}) {
     const ends = services.map(service => ({...service}));
     const end = item => {
       // Only the exact names of actions lead to a service. A key may be named "gmail" or "gmail:custom".
-      const id = WAITING[item.credential] && item.credential.split(':')[0];
-      const [other, label] = id ? [id, NAMES[id]] : isRule(item.credential) ? ['rules', 'Your rules'] : ['keys', 'API keys'];
+      const {service, account} = parse(item.credential);
+      const [other, label] = service ? [service + (account ? '.' + account : ''), serviceLabel(service, account)] : isRule(item.credential) ? ['rules', 'Your rules'] : ['keys', 'API keys'];
       if (!ends.some(service => service.id === other)) ends.push({id: other, label, connected: true});
       return other;
     };
@@ -150,7 +150,7 @@ export function createMap(target, {onRequest, onAgent}) {
       line.paths = [line.before, ...(line.open ? line.after : [])].map(points => { const path = svg('path', {class: `map-line agent-${line.color}${line.faded}`}); drawing.append(path); return [path, points]; });
       if (line.item) {
         const label = node('button', undefined, 'map-request'); label.dataset.id = line.item.id; label.dataset.key = 'request:' + line.item.id;
-        label.append(node('span', `${line.row.name}: `, 'unseen'), node('span', shown(WAITING[line.item.credential] || (isRule(line.item.credential) ? 'Change your rules' : line.item.credential))), node('time', timeLeft(line.item.expires_at)));
+        label.append(node('span', `${line.row.name}: `, 'unseen'), node('span', shown(waitingFor(line.item.credential) || (isRule(line.item.credential) ? 'Change your rules' : quoted(line.item.credential)))), node('time', timeLeft(line.item.expires_at)));
         label.setAttribute('aria-pressed', String(line.item.id === data.current));
         label.style.top = line.y + 'px'; label.style.right = wide - gate + 'px'; label.style.maxWidth = gate - (small ? 34 : 70) + 'px';
         if (line.faded) label.classList.add('faded');
@@ -161,8 +161,11 @@ export function createMap(target, {onRequest, onAgent}) {
     }
     for (const service of ends) {
       const item = node('div', undefined, 'map-service' + (service.connected ? '' : ' faded'));
-      if (LOGOS[service.id]) item.append(logo(service.id));
-      const label = node('span', small ? service.label.replace('Google ', '') : service.label); if (!service.connected) label.append(node('small', small ? 'Off' : 'Not connected')); item.append(label);
+      const [id, account] = service.id.split('.'), name = account ? serviceLabel(id) : service.label;
+      if (LOGOS[id]) item.append(logo(id));
+      const label = node('span', small ? name.replace('Google ', '') : name); item.append(label);
+      if (account) { const own = node('small', account, 'map-account'); own.title = account; label.append(' ', own); }
+      if (!service.connected) label.append(' ', node('small', small ? 'Off' : 'Not connected'));
       item.style.top = endY[service.id] + 'px'; item.style.left = right + (small ? 6 : 0) + 'px'; target.append(item);
     }
     if (hidden) { const more = node('button', `${hidden} more ${hidden === 1 ? 'agent' : 'agents'}`, 'map-more'); more.dataset.key = 'more'; more.addEventListener('click', () => { everyone = true; draw(); }); target.append(more); }

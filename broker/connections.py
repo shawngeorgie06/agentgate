@@ -7,16 +7,14 @@ import os
 from typing import Any
 
 from broker import state
+from broker.accounts import clash
 from broker.integrations import calendar as calendar_provider
 from broker.integrations import gmail as gmail_provider
 from broker.integrations.calendar import Calendar, CalendarError, CalendarSetupError
-from broker.integrations.gmail import Gmail, GmailError, GmailSetupError, INTERNAL_PREFIX, TOKEN_NAME
+from broker.integrations.gmail import ACCOUNT_NAME, Gmail, GmailError, GmailSetupError, TOKEN_NAME
 
 
-ACCOUNT_NAME = INTERNAL_PREFIX + 'gmail-account'
-
-
-class _CaptureStore:
+class CaptureStore:
     """Collect credentials produced by OAuth without touching the live store."""
 
     def __init__(self) -> None:
@@ -40,6 +38,11 @@ class GoogleConnection:
         self.broker = broker
         self.provider = provider
         self.client_file = client_file
+        # Google sign-in always writes the service's own name; from there it is saved under this account's.
+        self._signed_in_as = self.token_name
+        self.account = getattr(provider, 'account', '')
+        self.token_name = getattr(provider, 'token_name', self.token_name)
+        self.account_name = getattr(provider, 'account_name', self.account_name)
         self._generation = 0
         self._job_generation = 0
         self._disconnected = False
@@ -53,7 +56,7 @@ class GoogleConnection:
     def gmail(self):
         return self.provider
 
-    def _connect(self, client_file: str, capture: _CaptureStore) -> str:
+    def _connect(self, client_file: str, capture: CaptureStore) -> str:
         # Resolved at call time so tests can replace the provider's OAuth flow.
         return gmail_provider.connect(client_file, capture)
 
@@ -145,12 +148,12 @@ class GoogleConnection:
         return dict(self._job)
 
     async def _reconnect(self, generation: int, job_generation: int) -> None:
-        capture = _CaptureStore()
+        capture = CaptureStore()
         try:
             account_email = await asyncio.to_thread(self._connect, self.client_file, capture)
             if not isinstance(account_email, str) or not account_email:
                 raise self.provider_error(f'{self.label} did not return an account address.')
-            staged_token = capture.values.get(self.token_name)
+            staged_token = capture.values.get(self._signed_in_as)
             if not staged_token:
                 raise self.provider_error(f'Google did not issue offline access; reconnect {self.label}.')
 
@@ -193,7 +196,7 @@ class GoogleConnection:
 
     def _audit(self, decision: str) -> None:
         self.broker.audit.log_applied(
-            agent='operator', credential_requested=f'connection:{self.service}', policy_matched='connect',
+            agent='operator', credential_requested=f'connection:{self.service}' + (f'.{self.account}' if self.account else ''), policy_matched='connect',
             decision=decision, mode=state.read_mode(self.broker.config.state_path), token_expiry=None)
 
     def _commit_staged(self, generation: int, job_generation: int,
@@ -205,7 +208,7 @@ class GoogleConnection:
                 self.token_name: token_json,
                 self.account_name: json.dumps({'email': account_email}, separators=(',', ':')),
             }
-            self.broker.store.update(staged)
+            self._save_unless_taken(staged, account_email)
             self.provider._credentials = None
             self.provider._service = None
             self._disconnected = False
@@ -214,6 +217,20 @@ class GoogleConnection:
             self.provider.refused = False
             self._committed_job_generation = job_generation
             self._committed_account = {'email': account_email}
+
+    def _save_unless_taken(self, staged: dict, account_email: str) -> None:
+        accounts = getattr(self.broker, 'accounts', None)
+        if accounts is None:
+            self.broker.store.update(staged)
+            return
+        with accounts.lock:
+            problem = clash(self.broker.store, self.service, type(self).token_name, type(self).account_name,
+                            account_email, account=self.account)
+            if problem is not None:
+                raise self.setup_error(problem)
+            if self.account and not accounts.exists(self.service, self.account):
+                raise self.setup_error('This account was removed meanwhile.')
+            self.broker.store.update(staged)
 
     def _prepare_staged(self, generation: int) -> bool:
         with self.provider._lock:
@@ -272,5 +289,5 @@ class CalendarConnection(GoogleConnection):
     def __init__(self, broker, calendar: Calendar, client_file: str):
         super().__init__(broker, calendar, client_file)
 
-    def _connect(self, client_file: str, capture: _CaptureStore) -> str:
+    def _connect(self, client_file: str, capture: CaptureStore) -> str:
         return calendar_provider.connect(client_file, capture)

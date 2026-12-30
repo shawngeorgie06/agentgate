@@ -5,7 +5,7 @@ import hashlib
 from pathlib import Path
 
 from broker.policy_engine import PolicyEngine, PolicyError, load_policies, replace_policies
-from broker.services import SERVICES, WRITE_RESOURCES, choices
+from broker.services import SERVICES, account_label, base_and_account, choices, for_account, is_write
 
 MARKER = 'agentgate-permissions'
 
@@ -41,9 +41,18 @@ class Permissions:
             raise ValueError('Choose a supported service.')
         return service
 
+    def _resources(self, service, account):
+        self._service(service)
+        if account and not self.broker.accounts.exists(service, account):
+            raise ValueError('That account no longer exists. Reload and choose another.')
+        return tuple(for_account(resource, account) for resource in SERVICES[service].resources)
+
+    def _revision(self, raw, service, account):
+        identity = self.broker.accounts.identity(service, account) if account else ''
+        return hashlib.sha256(raw + identity.encode()).hexdigest()
+
     @staticmethod
-    def _time_windows(doc, agent_id, service='gmail'):
-        resources = SERVICES[service].resources
+    def _time_windows(doc, agent_id, resources):
         windows = []
         for rule in doc['policies']:
             if rule.get('agent') not in (agent_id, '*') or not rule.get('time_window'):
@@ -53,39 +62,37 @@ class Permissions:
                     windows.append({'resource': resource, 'policy': rule['name'], 'start': rule['time_window']['start'], 'end': rule['time_window']['end']})
         return windows
 
-    def view(self, agent_id, service='gmail'):
-        service = self._service(service)
-        resources = SERVICES[service].resources
+    def view(self, agent_id, service='gmail', account=''):
+        resources = self._resources(service, account)
         agent = self._agent(agent_id)
         raw, doc = self._snapshot()
         engine = PolicyEngine(doc['policies'])
         permissions = {}
         for resource in resources:
             decision = engine.evaluate(agent_id, resource)
-            write = resource in WRITE_RESOURCES
+            write = is_write(resource)
             permissions[resource] = ('ask' if write else 'allow') if decision.auto_approve else ('ask' if decision.escalate else 'deny')
-        return {'agent': agent, 'connection': service, 'permissions': permissions, 'revision': hashlib.sha256(raw).hexdigest(),
-                'time_windows': self._time_windows(doc, agent_id, service)}
+        return {'agent': agent, 'connection': service, 'permissions': permissions, 'revision': self._revision(raw, service, account),
+                'time_windows': self._time_windows(doc, agent_id, resources)}
 
-    def save(self, agent_id, permissions, revision, *, service='gmail', acknowledge_time_windows=False):
-        service = self._service(service)
-        resources = SERVICES[service].resources
+    def save(self, agent_id, permissions, revision, *, service='gmail', account='', acknowledge_time_windows=False):
+        resources = self._resources(service, account)
         agent = self._agent(agent_id)
         if agent['status'] != 'active':
             raise ValueError('Only active agents can have their permissions changed.')
         if not isinstance(permissions, dict) or set(permissions) != set(resources):
-            raise ValueError(f'Choose access for all {len(resources)} {SERVICES[service].label} operations.')
+            raise ValueError(f'Choose access for all {len(resources)} {account_label(service, account)} operations.')
         for resource, value in permissions.items():
             if not isinstance(value, str) or value not in (*choices(resource), 'deny'):
-                message = 'Sending must require approval or be denied.' if resource == 'gmail:send' else 'Write operations must require approval or be denied.'
+                message = 'Sending must require approval or be denied.' if base_and_account(resource)[0] == 'gmail:send' else 'Write operations must require approval or be denied.'
                 raise ValueError('Invalid permission selection. ' + message)
         raw, doc = self._snapshot()
-        if not isinstance(revision, str) or revision != hashlib.sha256(raw).hexdigest():
+        if not isinstance(revision, str) or revision != self._revision(raw, service, account):
             raise PermissionConflict('Permissions changed elsewhere. Reload and review before saving.')
-        if self._time_windows(doc, agent_id, service) and acknowledge_time_windows is not True:
+        if self._time_windows(doc, agent_id, resources) and acknowledge_time_windows is not True:
             raise ValueError('Explicitly acknowledge replacing existing time windows with all-time rules.')
         # Gmail rules were saved before other services existed, so their marker has no suffix.
-        marker = MARKER if service == 'gmail' else f'{MARKER}:{service}'
+        marker = self._marker(service, account)
         managed = [{'name': f'{marker}:{agent_id}:{resource}', 'managed_by': marker,
                     'agent': agent_id, 'credential': resource,
                     'auto_approve': value == 'allow', 'escalate': value == 'ask'}
@@ -97,4 +104,23 @@ class Permissions:
             raise PermissionConflict('Permissions changed elsewhere. Reload and review before saving.')
         self.broker.engine = engine
         self.broker.invalidate_agent_requests()
-        return self.view(agent_id, service)
+        return self.view(agent_id, service, account)
+
+    @staticmethod
+    def _marker(service, account):
+        if account:
+            return f'{MARKER}:{service}.{account}'
+        return MARKER if service == 'gmail' else f'{MARKER}:{service}'
+
+    def forget(self, service, account):
+        """Drop every rule for one added account, so that a later account with its name starts without them."""
+        raw, doc = self._snapshot()
+        gone = {for_account(resource, account) for resource in SERVICES[service].resources}
+        kept = [rule for rule in doc['policies'] if rule['credential'] not in gone]
+        if len(kept) == len(doc['policies']):
+            return
+        engine = replace_policies(self.path, raw, {**doc, 'policies': kept})
+        if engine is None:
+            raise PermissionConflict('Permissions changed elsewhere. Reload and try again.')
+        self.broker.engine = engine
+        self.broker.invalidate_agent_requests()

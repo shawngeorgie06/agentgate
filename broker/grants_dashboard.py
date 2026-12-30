@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from broker.grants import GrantError
+from broker.services import base_and_account
 
 
 def get_grants(broker) -> dict[str, Any]:
@@ -24,6 +25,13 @@ def create_grant(broker, payload: dict[str, Any]) -> dict[str, Any]:
         raise GrantError("Temporary access management is unavailable.")
     if not isinstance(payload, dict):
         raise GrantError("Invalid grant request.")
+    resource = payload.get("resource")
+    base, account = base_and_account(resource) if isinstance(resource, str) else ("", "")
+    service = base.partition(":")[0]
+    if account and (not broker.accounts.exists(service, account)
+                    or payload.get("account_id") != broker.accounts.identity(service, account)):
+        # Otherwise the grant would wait for an account to be added under this name, or reach one the owner did not review.
+        raise GrantError("That account no longer exists. Reload and choose another.")
     result = grants.create(payload.get("agent_id"), payload.get("resource"),
                            payload.get("permission"), payload.get("minutes"),
                            payload.get("reason", ""))

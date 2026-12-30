@@ -4,6 +4,11 @@ from __future__ import annotations
 import functools
 
 
+def saved_as(name: str, account: str) -> str:
+    """Where an account's sign-in is kept. The main account, '', keeps the name it always had."""
+    return f'{name}:{account}' if account else name
+
+
 class SignInState:
     """For an integration with a ``_lock``. Installing a new sign-in sets ``refused`` back to False."""
 

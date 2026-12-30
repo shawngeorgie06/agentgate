@@ -13,7 +13,7 @@ import requests
 
 from broker.credential_store import CredentialDecryptionError, CredentialStore
 from broker.integrations.http_headers import own_auth
-from broker.integrations.sign_in import SignInState, remembers_refusal
+from broker.integrations.sign_in import SignInState, remembers_refusal, saved_as
 
 INTERNAL_PREFIX = "__agentgate:"
 TOKEN_NAME = INTERNAL_PREFIX + "github-token"
@@ -93,8 +93,10 @@ def _account(data: object) -> dict:
 class GitHub(SignInState):
     """Serialize API use; fetch the current encrypted token for every call."""
 
-    def __init__(self, store: CredentialStore, request_session=None):
+    def __init__(self, store: CredentialStore, request_session=None, *, account: str = ""):
         self.store = store
+        self.account = account
+        self.token_name, self.account_name = saved_as(TOKEN_NAME, account), saved_as(ACCOUNT_NAME, account)
         self._session = request_session or requests.Session()
         self._lock = threading.RLock()
         self._suspended = False
@@ -142,8 +144,8 @@ class GitHub(SignInState):
             # Explicit candidate is used only for this fixed `/user` request. The old
             # encrypted values remain intact until the validation succeeds.
             account = self._fetch_account(token)
-            self.store.update({TOKEN_NAME: token,
-                               ACCOUNT_NAME: json.dumps(account, separators=(",", ":"))})
+            self.store.update({self.token_name: token,
+                               self.account_name: json.dumps(account, separators=(",", ":"))})
             self._connection_generation += 1
             self._suspended = False
             self.refused = False
@@ -154,13 +156,13 @@ class GitHub(SignInState):
         known = self._saved_account()
         if account == known:
             return
-        self.store.store(ACCOUNT_NAME, json.dumps(account, separators=(",", ":")))
+        self.store.store(self.account_name, json.dumps(account, separators=(",", ":")))
         if known is not None and account["login"] != known["login"]:
             self._connection_generation += 1  # a request approved under the old login must not be sent
 
     def _saved_account(self) -> dict | None:
         try:
-            return _account(json.loads(self.store.retrieve(ACCOUNT_NAME)))
+            return _account(json.loads(self.store.retrieve(self.account_name)))
         except (KeyError, ValueError, TypeError, GitHubError):
             return None
 
@@ -184,7 +186,7 @@ class GitHub(SignInState):
             if self._suspended:
                 return {"service": "github", "status": "disconnected", "account": None}
             try:
-                token = self.store.retrieve(TOKEN_NAME)
+                token = self.store.retrieve(self.token_name)
             except KeyError:
                 return {"service": "github", "status": "disconnected", "account": None}
             except CredentialDecryptionError:
@@ -201,7 +203,7 @@ class GitHub(SignInState):
         with self._lock:
             self._suspended = True
             self._connection_generation += 1
-            self.store.update({}, delete=(TOKEN_NAME, ACCOUNT_NAME))
+            self.store.update({}, delete=(self.token_name, self.account_name))
 
     @remembers_refusal
     def call(self, operation: str, *, before_dispatch: Callable[[], None] | None = None, **arguments) -> dict | list:
@@ -209,7 +211,7 @@ class GitHub(SignInState):
             if self._suspended:
                 raise GitHubError("GitHub is not connected. Connect GitHub in the operator settings.")
             try:
-                token = self.store.retrieve(TOKEN_NAME)
+                token = self.store.retrieve(self.token_name)
             except KeyError:
                 raise GitHubError("GitHub is not connected. Connect GitHub in the operator settings.") from None
             if not token:

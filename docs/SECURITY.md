@@ -13,6 +13,7 @@ AgentGate runs on one person's computer. It assumes an agent may be careless, or
 | Threat | Defence that must stay |
 | --- | --- |
 | An agent acts beyond its permission | Per-agent rules. Connected accounts and linked APIs check them again just before the call |
+| An agent uses one account's permission on another | Each added account has permission names, a sign-in and a send record of its own. A request that names an account that does not exist is refused, never sent to the main one. Signing in to a Google account that another name of the same service already uses is refused, so a denied agent cannot reach it that way. So is signing in while the address of another one is not known. GitHub tokens are not compared, because one login can need several. Removing an account deletes its rules and grants, so a later one with the same name starts without them |
 | An agent asks for a key by a name that reads like an action, such as `gmail:send` | Names of actions and rule changes are reserved. No stored key is released under one, so approving an action never hands over a key |
 | An agent pretends to be another | Over HTTP, identity comes from its bearer token, never from what it says. Over STDIO it is set by whoever launches the process, and revoking an agent in the app does not reach it |
 | An agent approves its own request | Agent tokens cannot use the operator API |

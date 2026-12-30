@@ -6,7 +6,7 @@ import secrets
 import sqlite3
 from typing import Any, Callable
 
-from broker.services import RESOURCES, choices
+from broker.services import choices, is_resource
 
 
 class GrantError(ValueError):
@@ -75,7 +75,7 @@ class TemporaryGrants:
         if not isinstance(agent_id, str) or not agent_id or not self._agent_active(agent_id):
             raise GrantError("Temporary grants require an active enrolled agent.")
         if (not isinstance(resource, str) or not isinstance(permission, str)
-                or resource not in RESOURCES or permission not in choices(resource)):
+                or not is_resource(resource) or permission not in choices(resource)):
             raise GrantError("Permission is not allowed for this resource.")
         if isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= 1440:
             raise GrantError("minutes must be an integer from 1 through 1440.")

@@ -176,10 +176,10 @@ class OperatorApi:
                                                   kind(self.broker, provider, self.client_file) if kind else None,
                                                   self.accounts.identity(service, name) if name else '')
 
-    def chosen(self, given, service, *, changing=False) -> Connected:
+    def chosen(self, given, service, *, exact=False) -> Connected:
         """The account a request is about; the main one when it names none.
 
-        To change an added account, a request must also say which one it means: another may have its name now.
+        With ``exact``, a request about an added account must also say which one it means: another may have its name now.
         """
         name = given.get('account') or ''
         if not isinstance(service, str) or not isinstance(name, str):
@@ -189,7 +189,7 @@ class OperatorApi:
             if service in SERVICES:
                 raise Refused(404, 'That account no longer exists. Reload and choose another.')
             raise ValueError()
-        if changing and found.name and given.get('account_id') != found.id:
+        if exact and found.name and given.get('account_id') != found.id:
             raise Refused(409, 'That account was removed, and its name now belongs to another one. Press Refresh.')
         return found
 
@@ -295,7 +295,7 @@ class OperatorApi:
         return {'services': [info for info in infos if 'agents' in info]}
 
     async def reconnect_status(self, query):
-        account = self.chosen(query, query.get('service', 'gmail'))
+        account = self.chosen(query, query.get('service', 'gmail'), exact=True)
         if account.google is None:
             raise ValueError()
         return account.google.reconnect_status()
@@ -350,7 +350,7 @@ class OperatorApi:
         return data
 
     async def disconnect(self, payload):
-        account = self.chosen(payload, payload.get('service'), changing=True)
+        account = self.chosen(payload, payload.get('service'), exact=True)
         async with account.lock:
             if self.connected.get((account.service, account.name)) is not account:
                 raise Refused(404, 'That account no longer exists. Reload and choose another.')
@@ -388,7 +388,7 @@ class OperatorApi:
             return await _settled(self._remove_account(payload))
 
     async def _remove_account(self, payload):
-        account = self.chosen(payload, payload.get('service'), changing=True)
+        account = self.chosen(payload, payload.get('service'), exact=True)
         if not account.name:
             raise Refused(400, 'The main account can be disconnected, not removed.')
         async with account.lock:
@@ -411,7 +411,7 @@ class OperatorApi:
                 grants.revoke(grant['id'])
 
     async def reconnect(self, payload, action):
-        account = self.chosen(payload, action.removesuffix('-reconnect'), changing=True)
+        account = self.chosen(payload, action.removesuffix('-reconnect'), exact=True)
         async with account.lock:
             if self.connected.get((account.service, account.name)) is not account:
                 raise Refused(404, 'That account no longer exists. Reload and choose another.')
@@ -428,7 +428,7 @@ class OperatorApi:
         token = payload.get('token')
         if not isinstance(token, str):
             raise ValueError()
-        chosen = self.chosen(payload, 'github', changing=True)
+        chosen = self.chosen(payload, 'github', exact=True)
         github = chosen.provider
         async with chosen.lock:
             if self.connected.get(('github', chosen.name)) is not chosen:

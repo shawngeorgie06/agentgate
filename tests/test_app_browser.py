@@ -359,6 +359,7 @@ async def test_mac_notifications_are_switched_in_approvals_and_problems_are_show
 
         async def enable(self):
             if self.refuse:
+                self.value = {'enabled': False, 'problem': 'macOS is blocking them.'}
                 raise NotifierError('macOS is blocking them.')
             if self.ask:
                 self.value = {'enabled': False, 'asking': True, 'problem': 'macOS is asking you.'}
@@ -375,13 +376,33 @@ async def test_mac_notifications_are_switched_in_approvals_and_problems_are_show
     async with opened_app(tmp_path, notifier=notifier, fragment='&view=approvals') as app:
         button, notice = app.page.locator('#notify-button'), app.page.locator('#notice')
         await expect(button).to_have_text('Turn on Mac notifications')
+        # How to answer macOS is there before it asks, and gives way to what is wrong.
+        how, problem = app.page.locator('#notify-how'), app.page.locator('#notify-problem')
+        await expect(how).to_be_visible()
+        await expect(how).to_contain_text('Options, then Allow')
         await button.click()
         await expect(notice).to_have_text('macOS is blocking them.')
         await expect(button).to_have_text('Turn on Mac notifications')
+        await expect(problem).to_have_text('macOS is blocking them.')
+        await expect(how).to_be_hidden()
+        # The same refusal again must still look like something happened.
+        await app.page.evaluate('''() => { window.said = []; new MutationObserver(() => said.push(document.querySelector('#notice').textContent))
+          .observe(document.querySelector('#notice'), {childList: true}); }''')
+        await button.click()
+        await expect(button).to_be_enabled()
+        assert await app.page.evaluate('said') == ['Asking macOS…', 'macOS is blocking them.']
+        # Only the answer is held back, never the request: the page may be closed or reloaded meanwhile.
+        await app.page.evaluate('''() => { const send = window.fetch; window.fetch = (...all) => {
+          if (String(all[0]).includes('mac-notifications')) window.sent = document.querySelector('#notice').textContent;
+          return send(...all); }; }''')
+        await button.click()
+        await expect(button).to_be_enabled()
+        assert await app.page.evaluate('sent') == 'macOS is blocking them.'  # before the page said that it asks
         notifier.refuse = False
         await button.click()
         await expect(notice).to_have_text('macOS is asking you.')
         await expect(app.page.locator('#notify-problem')).to_have_text('macOS is asking you.')
+        await expect(app.page.locator('#notify-how')).to_be_hidden()
         await expect(button).to_have_text('Cancel Mac notifications')
         await button.click()
         await expect(notice).to_have_text('Mac notifications are off.')

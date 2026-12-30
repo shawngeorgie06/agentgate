@@ -30,10 +30,13 @@ AUTHORIZE_WAIT_SECONDS = 2
 DISABLE_WAIT_SECONDS = 3
 NAME_LIMIT = 64
 BLOCKED_EXIT = 3
-BLOCKED = 'macOS is blocking notifications from AgentGate. Allow them in System Settings → Notifications → AgentGate.'
+BLOCKED = ('macOS is blocking notifications from AgentGate. Allow them in System Settings → Notifications → AgentGate, '
+           'then try again here.')
 FAILED = 'AgentGate could not show a Mac notification. Keep the app open, or rebuild the notification app.'
 LEFT_BEHIND = 'Mac notifications are off, but an old one may still be on screen. AgentGate keeps trying to remove it.'
-UNANSWERED = 'macOS is asking whether AgentGate may send notifications. Choose Allow, and they turn on by themselves.'
+# A click on the banner itself opens System Settings, and macOS counts it as a refusal.
+UNANSWERED = ('macOS is asking at the top right of your screen. Point at its message and choose Options, then Allow. '
+              'Do not click the message itself. If it is gone, click the date and time to find it.')
 
 
 _WANTS = {

@@ -327,8 +327,11 @@ def test_an_app_others_could_change_is_not_run(folder):
 
 @pytest.mark.skipif(sys.platform != 'darwin' or shutil.which('swiftc') is None, reason='Needs macOS and Swift.')
 def test_the_real_notification_app_builds_and_refuses_bad_input(tmp_path):
-    from broker.mac_install import build_notifier
+    from broker.mac_install import LSREGISTER, build_notifier
     app = build_notifier(Path(__file__).resolve().parents[1], tmp_path / 'config', tmp_path / 'AgentGate Notifier.app')
     program = str(app / 'Contents/MacOS/AgentGateNotifier')
-    for arguments, text in ((['nonsense'], b''), (['post'], b'not json')):
-        assert subprocess.run([program, *arguments], input=text, capture_output=True, timeout=30).returncode == 2
+    try:
+        for arguments, text in ((['nonsense'], b''), (['post'], b'not json')):
+            assert subprocess.run([program, *arguments], input=text, capture_output=True, timeout=30).returncode == 2
+    finally:  # so that macOS does not keep this copy beside the owner's own app
+        subprocess.run([LSREGISTER, '-u', str(app)], capture_output=True, timeout=30)

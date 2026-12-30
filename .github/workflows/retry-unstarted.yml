@@ -36,8 +36,8 @@ jobs:
             exit 0
           fi
           # Check right before rerunning: only the newest tests.yml run for this
-          # branch and fork, and only if nobody has rerun it since. Rerunning an
-          # old commit could cancel the run for a newer one.
+          # branch and fork, and only if nobody has rerun it since. A push in between
+          # is harmless: tests.yml keeps reruns from cancelling a newer run.
           current=$(gh api -X GET "repos/$REPO/actions/workflows/tests.yml/runs" \
             -f branch="$BRANCH" -f event="$EVENT" -F per_page=100 --jq '
             [.workflow_runs[] | select((.head_repository.id | tostring) == env.HEAD_REPO_ID)][0]

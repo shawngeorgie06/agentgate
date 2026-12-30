@@ -52,17 +52,6 @@ struct Settings: Decodable {
     let port: Int
     let label: String
 }
-final class NoRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-final class ReadinessResult: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
-    func set(_ ready: Bool) { lock.lock(); value = ready; lock.unlock() }
-    func get() -> Bool { lock.lock(); defer { lock.unlock() }; return value }
-}
 func loadedSettings() -> Settings? {
     guard let resource = Bundle.main.url(forResource: "settings", withExtension: "json"),
           let data = try? Data(contentsOf: resource), let s = try? JSONDecoder().decode(Settings.self, from: data),
@@ -186,36 +175,13 @@ final class Delegate: NSObject, NSApplicationDelegate {
         }
     }
     @objc func openApp() {
-        let tokenPath = URL(fileURLWithPath: settings.config_dir).appendingPathComponent("operator-token").path
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: tokenPath),
-              attrs[.type] as? FileAttributeType == .typeRegular,
-              (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
-              (attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600,
-              let token = try? String(contentsOfFile: tokenPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
-              token.range(of: "^[A-Za-z0-9_-]{32,512}$", options: .regularExpression) != nil else {
+        guard let key = operatorKey(settings.config_dir) else {
             alert("Could not open AgentGate", "The private app credential is missing or unsafe."); return
         }
         let s = settings!
         DispatchQueue.global().async {
-            func reachable() -> Bool {
-                let sem = DispatchSemaphore(value: 0)
-                let result = ReadinessResult()
-                var req = URLRequest(url: URL(string: "http://127.0.0.1:\(s.port)/api/status")!)
-                req.timeoutInterval = 2; req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-                let config = URLSessionConfiguration.ephemeral
-                config.urlCache = nil
-                let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
-                let task = session.dataTask(with: req) { data, response, _ in
-                    let object = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
-                    result.set((response as? HTTPURLResponse)?.statusCode == 200 && object?["ok"] as? Bool == true)
-                    sem.signal()
-                }
-                task.resume()
-                if sem.wait(timeout: .now() + 3) == .timedOut { task.cancel(); session.invalidateAndCancel(); return false }
-                session.finishTasksAndInvalidate(); return result.get()
-            }
-            var ready = reachable()
-            if !ready {
+            var page = pageLink(port: s.port, key: key)
+            if page == nil {
                 if !subprocess("/bin/launchctl", ["print", "gui/\(getuid())/\(s.label)"]) {
                     if FileManager.default.fileExists(atPath: self.launchAgentPath) {
                         _ = subprocess("/bin/launchctl", ["bootstrap", "gui/\(getuid())", self.launchAgentPath])
@@ -223,11 +189,12 @@ final class Delegate: NSObject, NSApplicationDelegate {
                 }
                 _ = subprocess("/bin/launchctl", ["kickstart", "gui/\(getuid())/\(s.label)"])
                 let until = Date().addingTimeInterval(20)
-                while Date() < until && !ready { Thread.sleep(forTimeInterval: 0.5); ready = reachable() }
+                while Date() < until && page == nil { Thread.sleep(forTimeInterval: 0.5); page = pageLink(port: s.port, key: key) }
             }
+            let link = page
             DispatchQueue.main.async {
-                if ready {
-                    NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(s.port)/app#key=\(token)")!)
+                if let link = link {
+                    NSWorkspace.shared.open(link)
                 } else { alert("AgentGate is not ready", "Your saved unlock may need setup, or another process may be using its port. Choose Set up saved unlock from the AgentGate menu.") }
             }
         }

@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import inspect
 import json
 import os
@@ -124,6 +125,9 @@ for line in sys.stdin:
         subscriptions += 1
         subscription = 7 if subscriptions == 1 else 8
         reply(request_id, {'subscription': subscription, 'buffer_limit': 64})
+        if MODE == 'flood':
+            for _ in range(400):
+                emit('x' * 4000)
         if MODE == 'burst':
             for rowid in range(201, 206):
                 notify(message(rowid))
@@ -660,8 +664,103 @@ async def test_oversized_response_line_is_dropped_and_bridge_recovers(tmp_path):
 async def test_child_exit_fails_start_with_bridge_closed(tmp_path):
     helper = make_helper(tmp_path, mode='exit_after_init')
     with pytest.raises(MessagesBridgeError) as error:
-        await bridge_for(helper).start()
+        await bridge_for(helper, tmp_path / 'chat.db').start()  # Never the real database, which macOS may block.
     assert error.value.code == 'bridge_closed'
+
+
+def block_open(monkeypatch, path, code=errno.EPERM):
+    real = os.open
+
+    def guarded(target, *args, **kwargs):
+        if str(target) == str(path):
+            raise OSError(code, os.strerror(code))
+        return real(target, *args, **kwargs)
+    monkeypatch.setattr(bridge_module.os, 'open', guarded)
+
+
+async def test_failed_start_names_blocked_database_access(tmp_path, monkeypatch):
+    db = tmp_path / 'chat.db'
+    db.write_bytes(b'')
+    block_open(monkeypatch, db)
+    with pytest.raises(MessagesBridgeError) as error:
+        await bridge_for(make_helper(tmp_path, mode='exit_after_init'), db).start()
+    assert error.value.code == 'access_denied'
+    # A helper that works is left alone, and so is a failure that reading the database already explained.
+    async with bridge_for(make_helper(tmp_path), db):
+        pass
+    with pytest.raises(MessagesBridgeError) as error:
+        await bridge_for(make_helper(tmp_path, mode='chat_group'), db).start()
+    assert error.value.code == 'chat_mismatch'
+
+
+async def test_ordinary_file_permissions_and_timeouts_are_not_blamed_on_macos(tmp_path, monkeypatch):
+    db = tmp_path / 'chat.db'
+    db.write_bytes(b'')
+    with monkeypatch.context() as patched:
+        block_open(patched, db, errno.EACCES)
+        with pytest.raises(MessagesBridgeError) as error:
+            await bridge_for(make_helper(tmp_path, mode='exit_after_init'), db).start()
+        assert error.value.code == 'bridge_closed'
+    block_open(monkeypatch, db)
+
+    async def slow(self, method, params, timeout=None):
+        raise MessagesBridgeError('timeout')
+    monkeypatch.setattr(MessagesBridge, '_request', slow)
+    with pytest.raises(MessagesBridgeError) as error:
+        await bridge_for(make_helper(tmp_path), db).start()
+    assert error.value.code == 'timeout'
+
+
+async def test_failed_start_with_readable_or_missing_database_keeps_its_reason(tmp_path):
+    db = tmp_path / 'chat.db'
+    for _ in range(2):
+        with pytest.raises(MessagesBridgeError) as error:
+            await bridge_for(make_helper(tmp_path, mode='exit_after_init'), db).start()
+        assert error.value.code == 'bridge_closed'
+        db.write_bytes(b'')
+
+
+async def test_close_finishes_while_the_helper_is_still_writing(tmp_path):
+    bridge = bridge_for(make_helper(tmp_path, mode='flood'))
+    await bridge.start()
+    await bridge.subscribe()
+    await asyncio.wait_for(bridge.close(), 10)
+
+
+async def test_overlapping_closes_finish(tmp_path):
+    bridge = bridge_for(make_helper(tmp_path, mode='flood'))
+    await bridge.start()
+    await bridge.subscribe()
+    proc = bridge._proc
+    await asyncio.wait_for(asyncio.gather(bridge.close(), bridge.close(), bridge.close()), 10)
+    assert proc.returncode is not None and bridge._proc is None and bridge._reader is None
+
+
+async def test_close_during_start_ends_the_helper(tmp_path):
+    bridge = bridge_for(make_helper(tmp_path))
+    starting = asyncio.create_task(bridge.start())
+    while bridge._reader is None:
+        await asyncio.sleep(0)
+    proc = bridge._proc
+    await asyncio.wait_for(bridge.close(), 10)
+    with pytest.raises(MessagesBridgeError):
+        await asyncio.wait_for(starting, 10)
+    assert proc.returncode is not None and bridge._proc is None
+
+
+async def test_cancelled_close_still_ends_the_helper_and_reader(tmp_path):
+    bridge = bridge_for(make_helper(tmp_path, mode='ignore_term'), shutdown_timeout=30.0)
+    await bridge.start()
+    proc, reader = bridge._proc, bridge._reader
+    closing = asyncio.create_task(bridge.close())
+    await asyncio.sleep(0.2)
+    assert not closing.done()
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    await asyncio.wait_for(asyncio.gather(proc.wait(), reader), 5)
+    await asyncio.wait_for(bridge.close(), 5)
+    assert bridge._proc is None
 
 
 async def test_not_running_before_start(tmp_path):

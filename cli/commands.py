@@ -5,14 +5,15 @@ import contextlib
 import getpass
 import os
 import sys
-from pathlib import Path
 
 from broker import state
+from broker.audit import KEY_NAME, open_log
 from broker.config import Config, ConfigError
-from broker.credential_store import CredentialDecryptionError, CredentialStore
+from broker.credential_store import CredentialDecryptionError, CredentialStore, CredentialVersionError
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.policy_engine import PolicyEngine, PolicyError
 from broker.process_lock import CredentialProcessLock
+from broker.services import reserved_for_actions
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,6 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("password-change", help="change the master password")
     sub.add_parser("policy-validate", help="validate the policy file")
     sub.add_parser("status", help="print broker status")
+    sub.add_parser("log-check", help="look for changed or missing records in the audit log")
     gmail = sub.add_parser("gmail-connect", help="connect Gmail using Google OAuth")
     gmail.add_argument("--client-file", required=True, help="Google Desktop app client JSON")
     sub.add_parser("gmail-disconnect", help="remove local Gmail authorization")
@@ -43,11 +45,13 @@ def _password(master_password: str | None) -> str:
     return getpass.getpass("AgentGate master password: ")
 
 
-def _open_store(config: Config, master_password: str | None) -> CredentialStore:
+def _open_store(config: Config, master_password: str | None, vault: str | None = None) -> CredentialStore:
     """Open the vault and check the password, so a typo can never write an entry the broker cannot read."""
     try:
-        store = CredentialStore(config.credentials_path, _password(master_password))
+        store = CredentialStore(vault or config.credentials_path, _password(master_password))
         store.verify()
+    except CredentialVersionError as exc:
+        raise ConfigError(str(exc)) from None
     except (CredentialDecryptionError, KeyError, ValueError, TypeError, AttributeError):
         raise ConfigError("could not unlock saved credentials. Enter the original master password; "
                           "if it is correct, the credential file may be damaged.") from None
@@ -57,13 +61,14 @@ def _open_store(config: Config, master_password: str | None) -> CredentialStore:
 @contextlib.contextmanager
 def _editable_store(config: Config, master_password: str | None):
     """The vault, held exclusively: a running broker would overwrite a change made behind its back."""
-    lock_path = str(Path(config.credentials_path).expanduser().resolve()) + ".broker.lock"
+    # Follow links once, so the file that is opened is the one that is locked even if a link changes meanwhile.
+    vault = os.path.realpath(config.credentials_path)
     try:
-        lock = CredentialProcessLock(lock_path).__enter__()
+        lock = CredentialProcessLock(vault + ".broker.lock").__enter__()
     except ConfigError as exc:
         raise ConfigError(f"{exc} Stop the broker, then run this command again.") from None
     try:
-        yield _open_store(config, master_password)
+        yield _open_store(config, master_password, vault)
     finally:
         lock.__exit__(None, None, None)
 
@@ -110,6 +115,27 @@ def run(
         return 1
 
 
+def _log_check(config: Config, store: CredentialStore) -> int:
+    if KEY_NAME not in store.list_names():
+        print("This audit log has no seals yet. AgentGate adds them from its next start.", file=sys.stderr)
+        return 1
+    try:
+        found = open_log(config.logs_path, store).check()
+    except OSError:
+        raise ConfigError("could not read the audit log. Check its permissions.") from None
+    print(f"records checked: {found['checked']}")
+    if found["unsealed"]:
+        print(f"older records without a seal, which cannot be checked: {found['unsealed']}")
+    for problem in found["problems"]:
+        print(f"PROBLEM: {problem}", file=sys.stderr)
+    if found["more_problems"]:
+        print(f"PROBLEM: and {found['more_problems']} more", file=sys.stderr)
+    if found["problems"]:
+        return 1
+    print("nothing was changed or removed")
+    return 0
+
+
 def _run(args: argparse.Namespace, config: Config, master_password: str | None) -> int:
     if args.command == "mcp-token-create":
         from broker.http_auth import create_token_file
@@ -148,6 +174,9 @@ def _run(args: argparse.Namespace, config: Config, master_password: str | None) 
         if not args.name or len(args.name) > 256 or not args.name.isprintable() or args.name.startswith(INTERNAL_PREFIX):
             print("credential name must be 1-256 printable characters and must not start with "
                   f"'{INTERNAL_PREFIX}'", file=sys.stderr)
+            return 1
+        if reserved_for_actions(args.name):
+            print("this name belongs to an AgentGate action; choose another name for the key", file=sys.stderr)
             return 1
         with _editable_store(config, master_password) as store:
             value = _credential_value()
@@ -192,12 +221,17 @@ def _run(args: argparse.Namespace, config: Config, master_password: str | None) 
             print(name)
         return 0
 
+    if args.command == "log-check":
+        return _log_check(config, _open_store(config, master_password))
+
     if args.command == "policy-validate":
         errors = PolicyEngine.validate_file(config.policies_path)
         if errors:
             for e in errors:
                 print(f"INVALID: {e}", file=sys.stderr)
             return 1
+        for warning in PolicyEngine.from_file(config.policies_path).warnings():
+            print(f"WARNING: {warning}", file=sys.stderr)
         print("policy file is valid")
         return 0
 

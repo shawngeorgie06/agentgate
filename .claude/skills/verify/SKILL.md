@@ -9,7 +9,7 @@ A live broker may be running on this Mac on port 8765 as `com.agentgate.broker`,
 
 ## 1. Run the tests
 
-Create `.venv` in this checkout first, as the README's setup section shows.
+Create `.venv` in this checkout first, as the README's setup section shows, then run `uv pip install --python .venv/bin/python -r requirements-dev.txt`, which adds the test tools. Run `.venv/bin/python -m playwright install chromium` once too. Without it, `tests/test_app_browser.py`, which clicks through the operator app, is skipped.
 
 The full suite takes over two minutes in one process. This runs all of it in four processes, in about half the time. It first removes the settings that could point a test broker at real files or helpers:
 

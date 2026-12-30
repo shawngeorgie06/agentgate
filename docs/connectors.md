@@ -18,7 +18,7 @@ A provider has `call(operation, *, before_dispatch, **arguments)`. It must call 
 ## Reads and writes
 
 - **Reads** use `execute(...)`. They follow the agent's Allow, Ask or Deny setting.
-- **Writes** use `write_once(...)`. It shows the operator `review`, sends exactly those `arguments`, and saves the attempt just before sending. If the outcome is unknown the attempt stays recorded, so a retry is refused instead of risking a duplicate.
+- **Writes** use `write_once(...)`. It shows the operator `review`, sends exactly those `arguments`, and saves the attempt just before sending. If the outcome is unknown the attempt stays recorded, so a retry is refused instead of risking a duplicate. If the service answers that it did nothing, raise the error with `nothing_happened` set, so the reply does not call the outcome uncertain.
 
 Take the guard with `self.guard(...)` *before* reading anything shown in the approval, such as the account name. A change after that point then cancels the request.
 
@@ -29,7 +29,7 @@ Gmail send has its own version of the write steps, because it is tied to a draft
 1. Add the service to `SERVICES` in `broker/services.py`. List anything that changes data under `writes`.
 2. Write the provider in `broker/integrations/`, with fixed hosts and no redirects.
 3. Subclass `ConnectorTools`, register the tools, and build them in `broker/main.py` and `build_mcp`.
-4. Add connect and disconnect actions in `broker/dashboard.py`.
-5. Add the service to the app: `SERVICE_TEXT` in `app.js`, plus `connections.js` and `grants.js`.
+4. Add connect and disconnect actions in `broker/operator_api.py`.
+5. Add the service to the app: its words in `words.js`, its logo and words in `map.js`, `SERVICE_TOKENS` in `operator_api.py`, plus `connections.js`.
 6. Add commands to `cli/agent.py`, and a page in `docs/`.
 7. Test access changing at each step, a storage failure before sending, and an unknown outcome after sending. `tests/test_connector.py` covers the shared part.

@@ -10,20 +10,21 @@ import asyncio
 import datetime as dt
 import functools
 import hmac
-import json
 import os
-import re
 import secrets
-import stat
-import tempfile
-import unicodedata
-from collections import deque
+import sys
 from pathlib import Path
 
 from broker.apple_model import AppleModel
-from broker.imessage_agent import APPROVAL_REPLY, MessageAgent
+from broker.imessage_agent import MessageAgent
 from broker.imessage_approval_text import announcement
 from broker.imessage_bridge import MessagesBridge, MessagesBridgeError, is_self_chat, verify_helper
+from broker.imessage_commands import CommandLimiter, Conversation, RecentIds, parse_approval, parse_command, visible_text
+from broker.imessage_settings import (
+    CONNECT_CODES, ERR_ACCESS, ERR_EXPIRED, ERR_LOOP, ERR_MODEL, ERR_NOT_PAIRED, ERR_REVOKED, ERR_SAVE,
+    ERR_STALE, ERR_STYLE_RESET, ERR_UNAVAILABLE, ERR_UNREADABLE, RESTART_CODES, SETTINGS_FILE, read_settings,
+    write_settings,
+)
 from broker.imessage_state import MessageLedger, MessageLedgerError
 from broker.imessage_style import MIN_MESSAGES, TextingStyle
 
@@ -36,41 +37,18 @@ PAIRING_HISTORY_LIMIT = 10
 CHAT_LIST_LIMIT = 25
 RETRY_BASE_SECONDS = 5.0
 RETRY_CAP_SECONDS = 300.0
-RATE_WINDOW = dt.timedelta(seconds=5)
 MODEL_TTL = dt.timedelta(seconds=60)
 STABLE_AFTER = dt.timedelta(seconds=60)
-HOURLY_WINDOW = dt.timedelta(hours=1)
-HOURLY_LIMIT = 30
 RECENT_LIMIT = 20
-CONVERSATION_TURNS = 6
-CONVERSATION_LIMIT = 2000
-CONVERSATION_TTL = dt.timedelta(minutes=30)
-SETTINGS_FILE = 'imessage.json'
 STYLE_FILE = 'imessage-style.json'
-SETTINGS_LIMIT = 4096
 PAIRED_CONFIRMATION = 'AgentGate paired.'
 RATE_NOTICE = 'AgentGate is handling recent requests. Please wait a moment before sending another.'
 CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-COMMAND_PREFIX = '/agent '
-# One text can repeat the prefix on each of its lines; only the first starts the request.
-_REPEATED_PREFIX = re.compile(r'\n[ \t]*/agent[ \t]+')
 NO_MATCH_REPLY = 'No pending approval matches that code.'
 APPROVED_REPLY = 'Approved.'
 DENIED_REPLY = 'Denied.'
 
-ERR_UNAVAILABLE = 'unavailable'
-ERR_NOT_PAIRED = 'not_paired'
-ERR_MODEL = 'model_unavailable'
-ERR_EXPIRED = 'pairing_expired'
-ERR_UNREADABLE = 'settings_unreadable'
-ERR_SAVE = 'settings_not_saved'
-ERR_LOOP = 'loop_failed'
-ERR_REVOKED = 'agent_revoked'
-ERR_STALE = 'messages_database_changed'
-ERR_LEDGER = 'ledger_unavailable'
-ERR_STYLE_RESET = 'style_not_reset'
-RESTART_CODES = frozenset({'send_uncertain', 'send_blocked'})
-HALT_CODES = frozenset({ERR_STALE, ERR_REVOKED})
+PROBLEM_AFTER = 3  # failed connections in a row before the whole app shows it
 
 
 class ModelError(Exception):
@@ -119,7 +97,10 @@ class UnavailableIMessageService:
                 'agent': None,
                 'model': {'available': False, 'reason': 'iMessage is not available on this broker.'},
                 'pairing': None, 'recent': [], 'style': {'messages': 0, 'learning': True, 'needed': MIN_MESSAGES},
-                'error': self._error}
+                'error': self._error, 'connected': False, 'grant_path': None}
+
+    def problem(self):
+        return self._error
 
     async def snapshot(self):
         return self.status()
@@ -186,201 +167,12 @@ class AsyncAppleModel:
         return {'available': False, 'reason': reason if isinstance(reason, str) else 'Local model unavailable.'}
 
 
-class _CommandLimiter:
-    """Accepted commands are at least RATE_WINDOW apart and at most HOURLY_LIMIT per hour.
-
-    Refused commands yield one 'notify' per burst; later refusals in the same burst are 'drop'.
-    """
-
-    def __init__(self):
-        self._accepted = deque()
-        self._noticed = False
-
-    def admit(self, now: dt.datetime) -> str:
-        while self._accepted and self._accepted[0] <= now - HOURLY_WINDOW:
-            self._accepted.popleft()
-        too_fast = bool(self._accepted) and now - self._accepted[-1] < RATE_WINDOW
-        if not too_fast and len(self._accepted) < HOURLY_LIMIT:
-            self._accepted.append(now)
-            self._noticed = False
-            return 'accept'
-        if self._noticed:
-            return 'drop'
-        self._noticed = True
-        return 'notify'
-
-
-def _valid_settings(value) -> bool:
-    if not isinstance(value, dict) or not {'enabled', 'paired'} <= set(value) <= {'enabled', 'paired', 'halted', 'approvals'}:
-        return False
-    if type(value['enabled']) is not bool:
-        return False
-    paired = value['paired']
-    if paired is None:
-        return value['enabled'] is False
-    return (isinstance(paired, dict) and set(paired) == {'chat_id', 'agent_id'}
-            and type(paired['chat_id']) is int and paired['chat_id'] > 0
-            and isinstance(paired['agent_id'], str) and paired['agent_id'] != '')
-
-
-def _read_settings(path: Path):
-    """Return (settings, error). A missing file means unpaired; anything unsafe fails closed."""
-    empty = {'enabled': False, 'paired': None, 'halted': None, 'approvals': False}
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
-    except FileNotFoundError:
-        return empty, None
-    except OSError:
-        return empty, ERR_UNREADABLE
-    try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077):
-            return empty, ERR_UNREADABLE
-        raw = os.read(fd, SETTINGS_LIMIT + 1)
-    except OSError:
-        return empty, ERR_UNREADABLE
-    finally:
-        os.close(fd)
-    if len(raw) > SETTINGS_LIMIT:
-        return empty, ERR_UNREADABLE
-    try:
-        value = json.loads(raw)
-    except (ValueError, UnicodeDecodeError):
-        return empty, ERR_UNREADABLE
-    if not _valid_settings(value):
-        return empty, ERR_UNREADABLE
-    halted = value.get('halted')
-    value['halted'] = halted if isinstance(halted, str) and halted in HALT_CODES else None
-    value['approvals'] = value.get('approvals') is True
-    return value, None
-
-
-def _write_settings(config_dir: Path, path: Path, settings) -> None:
-    config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=config_dir, prefix='.imessage-', suffix='.tmp')
-    try:
-        with os.fdopen(fd, 'wb') as handle:
-            handle.write(json.dumps(settings, sort_keys=True).encode())
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
-        raise
-
-
 def _helper_ready(path: Path) -> bool:
     try:
         verify_helper(path)
     except MessagesBridgeError:
         return False
     return True
-
-
-def _self_chat_text(event, chat_id):
-    """(message_id, rowid, date, text) for plain text I sent in the paired self-chat, else None."""
-    if not isinstance(event, dict):
-        return None
-    if event.get('chat_id') != chat_id or event.get('is_group') is not False or event.get('is_from_me') is not True:
-        return None
-    text = event.get('text')
-    message_id = event.get('guid')
-    if not isinstance(text, str) or not isinstance(message_id, str) or not message_id:
-        return None
-    return message_id, event.get('rowid'), event.get('date'), text
-
-
-def _parse_command(event, chat_id):
-    """(message_id, rowid, date, request) for a paired-chat '/agent <request>' from me, else None."""
-    parsed = _self_chat_text(event, chat_id)
-    if parsed is None:
-        return None
-    message_id, rowid, date, text = parsed
-    if not text.startswith(COMMAND_PREFIX):
-        return None
-    request = _REPEATED_PREFIX.sub('\n', text[len(COMMAND_PREFIX):]).strip()
-    if not request or APPROVAL_REPLY.fullmatch(request):
-        return None
-    return message_id, rowid, date, request
-
-
-def _parse_approval(event, chat_id):
-    """(message_id, rowid, date, verb, code) for a paired-chat 'approve|deny <code>' from me, else None."""
-    parsed = _self_chat_text(event, chat_id)
-    if parsed is None:
-        return None
-    message_id, rowid, date, text = parsed
-    # '/agent approve <code>' is a natural slip after pairing with '/agent pair'; it means the same thing.
-    if text.startswith(COMMAND_PREFIX):
-        text = text[len(COMMAND_PREFIX):]
-    match = APPROVAL_REPLY.fullmatch(text)
-    if match is None:
-        return None
-    return message_id, rowid, date, match.group(1).lower(), match.group(2).lower()
-
-
-def _clean(text: str) -> str:
-    """Visible text only: control characters become spaces, invisible format characters are dropped."""
-    pieces = []
-    for character in text:
-        category = unicodedata.category(character)
-        if category == 'Cf':
-            continue
-        pieces.append(' ' if category == 'Cc' else character)
-    return ' '.join(''.join(pieces).split())
-
-
-class _RecentIds:
-    """Bounded set of request ids, oldest evicted first."""
-
-    def __init__(self, limit):
-        self._order = deque()
-        self._ids = set()
-        self._limit = limit
-
-    def add(self, value):
-        if value in self._ids:
-            return
-        if len(self._order) >= self._limit:
-            self._ids.discard(self._order.popleft())
-        self._order.append(value)
-        self._ids.add(value)
-
-    def __contains__(self, value):
-        return value in self._ids
-
-
-class _Conversation:
-    """Recent exchanges in the paired chat, so replies can follow the thread. Memory only, never saved."""
-
-    def __init__(self):
-        self._turns = []
-        self._last = None
-
-    def text(self, now):
-        if self._last is None or now - self._last > CONVERSATION_TTL:
-            self.clear()
-            return ''
-        blocks, total = [], 0
-        for user, reply in reversed(self._turns):
-            block = f'User: {user}\nAgentGate: {reply}'
-            total += len(block) + (1 if blocks else 0)
-            if total > CONVERSATION_LIMIT:
-                break
-            blocks.append(block)
-        return '\n'.join(reversed(blocks))
-
-    def add(self, user, reply, now):
-        self._turns.append((user, reply))
-        del self._turns[:-CONVERSATION_TURNS]
-        self._last = now
-
-    def clear(self):
-        self._turns.clear()
-        self._last = None
 
 
 class _Halt(Exception):
@@ -393,7 +185,8 @@ class _Halt(Exception):
 
 class IMessageService:
     def __init__(self, config_dir, registry, gmail_tools, github_tools, *, imsg_path, model_helper_path,
-                 audit=None, bridge_factory=None, model=None, clock=None, approvals=None):
+                 audit=None, bridge_factory=None, model=None, clock=None, approvals=None,
+                 calendar_tools=None):
         self._config_dir = Path(config_dir).expanduser().absolute()
         self._settings_path = self._config_dir / SETTINGS_FILE
         self._registry = registry
@@ -404,20 +197,23 @@ class IMessageService:
         if model is None:
             model = AsyncAppleModel(AppleModel(self._model_helper_path))
         self._model = model
-        self._agent = MessageAgent(audit, gmail_tools, github_tools, model, clock=lambda: self._clock())
+        self._agent = MessageAgent(audit, gmail_tools, github_tools, model, clock=lambda: self._clock(),
+                                   calendar_tools=calendar_tools)
         self._audit = audit
         self._approvals = approvals
         self._forget_requests()
         self._cursor = 0
         self._clock = clock or _utcnow
-        self._limiter = _CommandLimiter()
-        self._conversation = _Conversation()
+        self._limiter = CommandLimiter()
+        self._conversation = Conversation()
         self._style = TextingStyle(self._config_dir / STYLE_FILE)
-        self._settings, self._error = _read_settings(self._settings_path)
+        self._settings, self._error = read_settings(self._settings_path)
         self._unreadable = self._error == ERR_UNREADABLE
         if self._settings['halted'] and self._settings['paired'] and not self._settings['enabled']:
             self._error = self._settings['halted']
         self._loop_task = None
+        self._connected = False
+        self._stalled = None
         self._pairing = None
         self._pairing_task = None
         self._lock = asyncio.Lock()
@@ -446,15 +242,36 @@ class IMessageService:
             'style': {'messages': self._style.count(), 'learning': self._style.count() < MIN_MESSAGES,
                       'needed': MIN_MESSAGES},
             'error': self._error,
+            'connected': self._connected,
+            # Full Disk Access belongs to this exact Python, so a Python update can drop it.
+            'grant_path': os.path.realpath(sys.executable) if self._error == ERR_ACCESS else None,
         }
+
+    def problem(self):
+        """Why iMessage is on but not working, or stopped by itself. None when it works or the owner turned it off."""
+        if self._unreadable:
+            return ERR_UNREADABLE
+        if self._settings['enabled']:
+            return self._stalled
+        return self._settings['halted'] if self._paired() is not None else None
+
+    def _stall(self, code):
+        """Record a lasting problem, with one private log line each time the reason changes. Codes only, no content."""
+        if code == self._stalled:
+            return
+        self._stalled = code
+        try:
+            print(f'[AgentGate] iMessage {"is not working: " + code if code else "is connected again"}.', file=sys.stderr)
+        except (OSError, ValueError):
+            pass  # A full disk or closed output must not stop the retries.
 
     def _paired(self):
         return None if self._unreadable else self._settings['paired']
 
     def _forget_requests(self):
         """Requests announced before a pairing change are no longer approvable over iMessage."""
-        self._attempted_requests = _RecentIds(APPROVAL_TRACK_LIMIT)
-        self._delivered_requests = _RecentIds(APPROVAL_TRACK_LIMIT)
+        self._attempted_requests = RecentIds(APPROVAL_TRACK_LIMIT)
+        self._delivered_requests = RecentIds(APPROVAL_TRACK_LIMIT)
 
     def _audit_operator(self, resource, policy, decision):
         if self._audit is not None:
@@ -531,7 +348,7 @@ class IMessageService:
 
     def _save(self, settings) -> bool:
         try:
-            _write_settings(self._config_dir, self._settings_path, settings)
+            write_settings(self._config_dir, self._settings_path, settings)
         except OSError:
             self._error = ERR_SAVE
             return False
@@ -580,8 +397,8 @@ class IMessageService:
         bridge = self._bridge_factory(None)
         try:
             chat_id, identity = await self._await_pairing(bridge, code, agent_id, expires)
-        except MessagesBridgeError:
-            self._finish_pairing(ERR_UNAVAILABLE)
+        except MessagesBridgeError as error:
+            self._finish_pairing(ERR_ACCESS if error.code == ERR_ACCESS else ERR_UNAVAILABLE)
             return
         finally:
             await bridge.close()
@@ -661,6 +478,8 @@ class IMessageService:
         self._forget_requests()
         if self._save({'enabled': False, 'paired': None, 'halted': None, 'approvals': False}):
             self._error = None
+        else:
+            self._stall(self._error)
         return self.status()
 
     # --- approvals -------------------------------------------------------------
@@ -710,8 +529,8 @@ class IMessageService:
                 return self.status()
             # Only messages after this moment are answered; anything sent while disabled is skipped.
             self._ledger.baseline(str(paired['chat_id']), identity, self._clock())
-        except MessagesBridgeError:
-            self._error = ERR_UNAVAILABLE
+        except MessagesBridgeError as error:
+            self._error = ERR_ACCESS if error.code == ERR_ACCESS else ERR_UNAVAILABLE
             return self.status()
         except MessageLedgerError:
             self._error = ERR_UNAVAILABLE
@@ -719,6 +538,7 @@ class IMessageService:
         if not self._save(self._settings_with(enabled=True, halted=None)):
             return self.status()
         self._error = None
+        self._stalled = None
         await self._stop_loop()
         self._start_loop(paired)
         return self.status()
@@ -728,7 +548,12 @@ class IMessageService:
         await self._stop_loop()
         await self._cancel_pairing()
         if not self._unreadable and self._settings['enabled']:
-            self._save(self._settings_with(enabled=False))
+            if self._save(self._settings_with(enabled=False)):
+                # Connection trouble no longer matters. A halt has already turned iMessage off, so its reason stays.
+                self._error = self._stalled = None
+            else:
+                # It has stopped, but is still saved as on and would start again with the broker.
+                self._stall(self._error)
         return self.status()
 
     @_serialized
@@ -738,6 +563,10 @@ class IMessageService:
             return
         await self._refresh_model()
         if not self._can_run():
+            if not self._unreadable and self._settings['enabled'] and self._paired() is not None:
+                # It was on before, so say why it did not come back.
+                self._error = ERR_UNAVAILABLE if not self._helpers_ready() else ERR_MODEL
+                self._stall(self._error)
             return
         self._start_loop(self._paired())
 
@@ -764,6 +593,12 @@ class IMessageService:
         if not self._unreadable:
             self._save(self._settings_with(enabled=False, halted=code))
         self._error = code
+        self._stall(code)
+
+    async def _settle(self):
+        """Clear a lasting problem once the connection has held, so a stream that keeps dropping stays reported."""
+        await asyncio.sleep(STABLE_AFTER.total_seconds())
+        self._stall(None)
 
     # --- command loop ----------------------------------------------------------
 
@@ -773,6 +608,7 @@ class IMessageService:
         while True:
             bridge = None
             connected_at = None
+            settle = None
             try:
                 bridge = self._bridge_factory(chat_id)
                 await bridge.start()
@@ -781,6 +617,10 @@ class IMessageService:
                     raise _Halt(ERR_STALE)
                 await bridge.subscribe(since_rowid=self._cursor)
                 self._error = None
+                self._connected = True
+                if self._stalled == ERR_ACCESS:
+                    self._stall(None)  # Connecting at all proves access is back.
+                settle = asyncio.create_task(self._settle())
                 connected_at = self._clock()
                 await self._serve(bridge, chat_id, agent_id, identity)
                 # The stream ended without being cancelled: treat it as a failure and restart.
@@ -790,12 +630,20 @@ class IMessageService:
                 return
             except _Restart:
                 self._error = ERR_LOOP
+            except MessagesBridgeError as error:
+                self._error = error.code if error.code in CONNECT_CODES else ERR_LOOP
             except Exception:
                 self._error = ERR_LOOP
             finally:
+                self._connected = False
+                if settle is not None:
+                    settle.cancel()
                 if bridge is not None:
                     await bridge.close()
             failures = _next_failures(failures, connected_at, self._clock())
+            # A single drop usually recovers in seconds. Blocked access does not recover by itself.
+            if self._error == ERR_ACCESS or failures >= PROBLEM_AFTER:
+                self._stall(self._error)
             delay = min(RETRY_BASE_SECONDS * 2 ** min(failures - 1, 8), RETRY_CAP_SECONDS)
             await asyncio.sleep(delay)
 
@@ -826,7 +674,7 @@ class IMessageService:
     async def _read(self, bridge, chat_id, agent_id, identity, jobs):
         async for event in bridge.messages():
             self._cursor = max(self._cursor, event['rowid'])
-            command = _parse_command(event, chat_id)
+            command = parse_command(event, chat_id)
             if command is not None:
                 if not self._agent_active(agent_id):
                     raise _Halt(ERR_REVOKED)
@@ -834,7 +682,7 @@ class IMessageService:
                 if self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
                     jobs.put_nowait((message_id, request))
                 continue
-            approval = _parse_approval(event, chat_id)
+            approval = parse_approval(event, chat_id)
             if approval is not None and self._approvals_on():
                 if not self._agent_active(agent_id):
                     raise _Halt(ERR_REVOKED)
@@ -869,7 +717,7 @@ class IMessageService:
                 raise _Restart()
             return
         self._ledger.mark_result(message_id, 'sent')
-        self._conversation.add(request, reply, self._clock())
+        self._conversation.add(request, self._agent.history_note or reply, self._clock())
 
     async def _announce(self, bridge):
         while True:
@@ -886,7 +734,7 @@ class IMessageService:
         if pending is None:
             return
         self._attempted_requests.add(pending.request_id)
-        text, approvable = announcement(pending, _clean(pending.agent))
+        text, approvable = announcement(pending, visible_text(pending.agent))
         try:
             await bridge.send_text(text)
         except MessagesBridgeError as error:

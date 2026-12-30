@@ -126,7 +126,7 @@ class TextingStyle:
 
     def _load(self):
         try:
-            fd = os.open(self._path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+            fd = os.open(self._path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
         except OSError:
             return _empty()
         try:

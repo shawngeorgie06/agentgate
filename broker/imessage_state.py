@@ -68,7 +68,7 @@ def _load_or_create_key(path: Path) -> bytes:
             os.close(fd)
             fd = None
             return key
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise MessageLedgerError("iMessage ledger key must be a private file owned by you.")

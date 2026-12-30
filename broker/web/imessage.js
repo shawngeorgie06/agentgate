@@ -1,6 +1,7 @@
 'use strict';
 
 const POLL_MS = 2000;
+const CONNECTION_POLL_MS = 5000;
 
 function element(tag, text, className) {
   const item = document.createElement(tag);
@@ -39,6 +40,12 @@ const ERROR_TEXT = {
   pairing_expired: 'The pairing code expired. Start pairing again.',
   settings_unreadable: 'The iMessage settings could not be read.',
   settings_not_saved: 'The iMessage settings could not be saved.',
+  access_denied: 'macOS is not letting AgentGate read Messages.',
+  unsafe_helper: 'The Messages helper is missing or not safely installed.',
+  startup_failed: 'The Messages helper could not be started. AgentGate keeps retrying.',
+  chat_mismatch: 'The paired conversation could not be verified as yours. Unpair, then pair again.',
+  database_unavailable: 'The Messages database could not be found. Check that Messages is signed in on this Mac.',
+  timeout: 'The Messages helper is not responding. AgentGate keeps retrying.',
   loop_failed: 'iMessage lost its connection and is retrying.',
   agent_revoked: 'The paired agent was revoked. Pair an active agent to continue.',
   messages_database_changed: 'The Messages database looked different. Pair again to continue.',
@@ -49,7 +56,7 @@ const ERROR_TEXT = {
   send_failed: 'The iMessage helper could not send the reply.',
 };
 
-function errorText(code) {
+export function errorText(code) {
   return ERROR_TEXT[code] || 'iMessage reported a problem. Refresh to check again.';
 }
 
@@ -63,15 +70,17 @@ export async function renderIMessage(container, api) {
   let generation = 0;
   let pollTimer = null;
   let tickTimer = null;
+  let watching = false; // the last good state had a connection to follow
+  let running = 0; // user actions waiting for an answer
 
   const post = (action, data = {}) => api(action, {
     method: 'POST', body: JSON.stringify(data),
   });
 
   const heading = element('div', undefined, 'section-heading');
-  const refreshButton = button('↻ Refresh', '', () => load());
+  const refreshButton = button('Refresh', '', () => load());
   heading.append(element('h2', 'iMessage'), refreshButton);
-  const intro = element('p', 'Message yourself in Messages to ask an enrolled agent for help. Commands must start with "/agent ". The assistant can read email and GitHub, and create email reply drafts. Review drafts and initiate sending in AgentGate; sending always requires explicit approval.', 'hint');
+  const intro = element('p', 'Message yourself in Messages to ask an enrolled agent for help. Commands must start with "/agent ". The assistant can read email, GitHub and your calendar, and create email reply drafts. Review drafts and initiate sending in AgentGate; sending always requires explicit approval.', 'hint');
   const message = element('p', '', 'imessage-message');
   message.setAttribute('role', 'status');
   message.hidden = true;
@@ -79,7 +88,9 @@ export async function renderIMessage(container, api) {
   body.append(element('div', 'Loading iMessage status…', 'empty'));
   container.append(heading, intro, message, body);
 
-  function setMessage(text = '', failed = false) {
+  let aboutStatus = false; // the message describes the status, not the outcome of an action
+  function setMessage(text = '', failed = false, status = false) {
+    aboutStatus = status;
     message.textContent = text;
     message.classList.toggle('error', failed);
     message.hidden = !text;
@@ -95,6 +106,7 @@ export async function renderIMessage(container, api) {
   // Runs one user action with its controls disabled, then reports the outcome.
   async function run(controls, work, success) {
     controls.forEach(control => { control.disabled = true; });
+    running += 1;
     setMessage('');
     try {
       await work();
@@ -103,6 +115,7 @@ export async function renderIMessage(container, api) {
     } catch (error) {
       setMessage(error.message, true);
     } finally {
+      running -= 1;
       controls.forEach(control => { control.disabled = false; });
     }
   }
@@ -117,11 +130,13 @@ export async function renderIMessage(container, api) {
       render(status);
     } catch (error) {
       if (destroyed || current !== generation) return;
-      // Stop background polling on failure; the Refresh button restarts it.
+      // Countdowns and pairing checks stop here; the Refresh button restarts them.
       stopTimers();
-      setMessage(error.message, true);
+      setMessage(error.message, true, true);
       // Keep the last good state visible; only replace the loading placeholder.
       if (!rendered) body.replaceChildren(element('div', 'iMessage status could not be loaded. Refresh to try again.', 'empty'));
+      // The next successful check differs from nothing, so it redraws and clears this error.
+      if (watching) watchConnection({});
     } finally {
       if (!destroyed && current === generation) refreshButton.disabled = false;
     }
@@ -135,6 +150,7 @@ export async function renderIMessage(container, api) {
       body.append(modelNotice(status.model.reason));
     }
     if (!status.available) body.append(unavailableView());
+    if (status.error === 'access_denied') body.append(accessView(status.grant_path));
     // A paired agent keeps its controls even when iMessage is unavailable, so the user can still unpair.
     if (status.paired) body.append(pairedView(status));
     else if (status.available && status.pairing) body.append(pendingView(status.pairing));
@@ -146,7 +162,35 @@ export async function renderIMessage(container, api) {
       body.append(card);
     }
     body.append(recentView(Array.isArray(status.recent) ? status.recent : []));
-    if (status.error) setMessage(errorText(status.error), true);
+    if (status.error) setMessage(errorText(status.error), true, true);
+    watching = Boolean(status.paired && status.enabled);
+    if (watching) watchConnection(status);
+  }
+
+  // The connection changes on its own. Redraw only when it does, and never under an action or open confirmation:
+  // the next check catches up.
+  function watchConnection(shown) {
+    const current = generation;
+    let checking = false;
+    const inUse = () => running > 0 || body.querySelector('.imessage-confirm:not([hidden])') !== null;
+    pollTimer = setInterval(async () => {
+      if (checking || inUse()) return;
+      checking = true;
+      try {
+        const next = await api('imessage');
+        if (destroyed || current !== generation || inUse()) return;
+        if (['connected', 'running', 'enabled', 'error'].some(key => next[key] !== shown[key])) {
+          if (aboutStatus) setMessage('');
+          const focused = body.contains(document.activeElement) ? document.activeElement.textContent : null;
+          render(next);
+          if (focused !== null) [...body.querySelectorAll('button')].find(item => item.textContent === focused && !item.hidden)?.focus();
+        }
+      } catch {
+        // The app already shows when the broker cannot be reached.
+      } finally {
+        checking = false;
+      }
+    }, CONNECTION_POLL_MS);
   }
 
   function modelNotice(reason) {
@@ -165,6 +209,22 @@ export async function renderIMessage(container, api) {
       'Come back here and refresh.',
     ]) steps.append(element('li', step));
     card.append(steps);
+    return card;
+  }
+
+  // macOS ties this permission to one exact Python file, so an update can silently drop it.
+  function accessView(path) {
+    const card = element('article', undefined, 'card');
+    card.append(element('h3', 'Let AgentGate read Messages'));
+    card.append(element('p', 'macOS blocked AgentGate from the Messages database. This often happens after a Python update. The permission covers everything that runs with this Python, so skip these steps if you do not use iMessage here.', 'hint'));
+    const steps = element('ol', undefined, 'hint');
+    for (const step of [
+      'Open System Settings, Privacy & Security, Full Disk Access.',
+      'Click +, press Command-Shift-G, paste the path below and click Open. If it is already listed, switch it off and on.',
+      'Restart AgentGate: in AgentGate.app, choose Disable automatic startup…, then Enable automatic startup. If you started it in Terminal, stop it there and start it again.',
+    ]) steps.append(element('li', step));
+    card.append(steps);
+    if (path) card.append(element('pre', path, 'command-example'));
     return card;
   }
 
@@ -251,7 +311,7 @@ export async function renderIMessage(container, api) {
     const card = element('article', undefined, 'card');
     const head = element('div', undefined, 'card-head');
     let state = 'Off';
-    if (status.enabled) state = status.running ? 'Running' : 'Enabled, not running';
+    if (status.enabled) state = status.connected ? 'Running' : status.running ? 'Not connected, retrying' : 'Enabled, not running';
     head.append(element('h3', status.enabled ? `Acting as ${name}` : `Paired with ${name}`), element('span', state, 'pill'));
     card.append(head);
     card.append(element('p', status.enabled
@@ -273,6 +333,7 @@ export async function renderIMessage(container, api) {
     const unpairOpen = button('Unpair…', 'danger', () => {
       confirm.hidden = false;
       unpairOpen.hidden = true;
+      confirm.tabIndex = -1; confirm.focus();  // its question is read first, before either button
     });
     const approvalToggle = button('Approve from iMessage', status.approvals ? 'primary' : '', () => run([approvalToggle], async () => {
       await post(status.approvals ? 'imessage-approvals-disable' : 'imessage-approvals-enable');
@@ -290,6 +351,7 @@ export async function renderIMessage(container, api) {
     const keep = button('Keep paired', '', () => {
       confirm.hidden = true;
       unpairOpen.hidden = false;
+      unpairOpen.focus();
     });
     const unpair = button('Unpair', 'danger', () => run([unpair, keep], async () => {
       await post('imessage-unpair');

@@ -1,14 +1,17 @@
 import asyncio
 import datetime as dt
+import errno
 import json
 import os
 import re
+import signal
 import stat
+import sys
 import threading
 
 import pytest
 
-from broker import imessage_service as svc
+from broker import imessage_commands as commands, imessage_service as svc
 from broker.agent_registry import AgentRegistry
 from broker.approval import ApprovalQueue
 from broker.imessage_bridge import MessagesBridgeError
@@ -151,7 +154,8 @@ def event(clock, rowid, text, *, chat_id=SELF_CHAT, from_me=True, is_group=False
             'is_group': is_group, 'sender': ''}
 
 
-def make_service(tmp_path, world, clock, *, registry=None, helpers=True, model=None, approvals=None, gmail=None):
+def make_service(tmp_path, world, clock, *, registry=None, helpers=True, model=None, approvals=None, gmail=None,
+                 calendar=None):
     registry = registry or AgentRegistry(tmp_path / 'agents.sqlite3')
     bin_dir = tmp_path / 'bin'
     bin_dir.mkdir(exist_ok=True)
@@ -164,7 +168,7 @@ def make_service(tmp_path, world, clock, *, registry=None, helpers=True, model=N
     return IMessageService(tmp_path / 'config', registry, gmail or FakeTools(), FakeTools(),
                            imsg_path=imsg, model_helper_path=model_helper,
                            bridge_factory=world.bridge, model=model or FakeModel(), clock=clock,
-                           approvals=approvals)
+                           approvals=approvals, calendar_tools=calendar)
 
 
 def settings_path(tmp_path):
@@ -211,7 +215,7 @@ async def test_status_without_helpers_reports_unavailable_and_nothing_else(tmp_p
         'available': False, 'enabled': False, 'paired': False, 'running': False, 'agent': None,
         'model': {'available': True, 'reason': 'Available on this Mac.'},
         'pairing': None, 'recent': [], 'style': {'messages': 0, 'learning': True, 'needed': svc.MIN_MESSAGES}, 'error': None,
-        'approvals': False,
+        'approvals': False, 'connected': False, 'grant_path': None,
     }
 
 
@@ -491,6 +495,27 @@ async def test_settings_symlink_is_refused(tmp_path, registry):
     assert service.status()['error'] == svc.ERR_UNREADABLE
 
 
+def test_a_pipe_in_place_of_a_file_does_not_hang_the_start(tmp_path):
+    from broker.imessage_settings import read_settings
+    from broker.imessage_state import MessageLedgerError, _load_or_create_key
+    from broker.imessage_style import TextingStyle
+    pipe = tmp_path / 'pipe'
+    os.mkfifo(pipe, 0o600)
+
+    def hung(*_):
+        raise AssertionError('opening a pipe waited for a writer')
+    before = signal.signal(signal.SIGALRM, hung)
+    signal.alarm(5)
+    try:
+        assert read_settings(pipe)[1] == svc.ERR_UNREADABLE
+        with pytest.raises(MessageLedgerError):
+            _load_or_create_key(pipe)
+        TextingStyle(pipe)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
+
+
 async def test_corrupt_settings_fail_closed(tmp_path, registry):
     (tmp_path / 'config').mkdir()
     settings_path(tmp_path).write_text('not json')
@@ -707,6 +732,147 @@ async def test_loop_crash_sets_safe_error_and_backs_off(tmp_path, registry, monk
     await service.stop()
 
 
+async def enabled_with_failing_start(service, world, monkeypatch, code):
+    await pair(service, world)
+    failing = {'code': code}
+
+    async def start(bridge):
+        if failing['code']:
+            raise MessagesBridgeError(failing['code'])
+    monkeypatch.setattr(FakeBridge, 'start', start)
+    await service.enable()
+    return failing
+
+
+async def test_blocked_messages_access_is_named_at_once_and_clears_on_recovery(tmp_path, registry, monkeypatch, capsys):
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry)
+    failing = await enabled_with_failing_start(service, world, monkeypatch, 'access_denied')
+    await wait_until(lambda: service.problem() == svc.ERR_ACCESS)
+    status = service.status()
+    assert status['error'] == svc.ERR_ACCESS and status['enabled'] is True and status['connected'] is False
+    assert status['grant_path'] == os.path.realpath(sys.executable)
+    await asyncio.sleep(0.1)  # Several retries, one log line.
+    assert capsys.readouterr().err == '[AgentGate] iMessage is not working: access_denied.\n'
+    failing['code'] = None
+    await wait_until(lambda: service.status()['connected'])
+    status = service.status()
+    assert service.problem() is None and status['error'] is None and status['grant_path'] is None
+    assert capsys.readouterr().err == '[AgentGate] iMessage is connected again.\n'
+    await service.stop()
+    assert service.status()['connected'] is False
+
+
+@pytest.mark.parametrize('code, shown', [('startup_failed', 'startup_failed'), ('chat_mismatch', 'chat_mismatch'),
+                                         ('bridge_closed', svc.ERR_LOOP), ('rpc_error', svc.ERR_LOOP)])
+async def test_other_connection_failures_are_a_problem_only_when_they_last(tmp_path, registry, monkeypatch, code, shown):
+    monkeypatch.setattr(svc, 'RETRY_BASE_SECONDS', 30)
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry)
+    await enabled_with_failing_start(service, world, monkeypatch, code)
+    await wait_until(lambda: service.status()['error'] == shown)
+    assert service.problem() is None
+    monkeypatch.setattr(svc, 'RETRY_BASE_SECONDS', 0.001)
+    await service.enable()
+    await wait_until(lambda: service.problem() == shown)
+    # The owner turned it off, so there is nothing to warn about.
+    status = await service.disable()
+    assert service.problem() is None and status['error'] is None and status['grant_path'] is None
+
+
+async def test_retries_continue_when_the_reason_cannot_be_logged(tmp_path, registry, monkeypatch):
+    class FullDisk:
+        def write(self, text):
+            raise OSError(errno.ENOSPC, 'No space left on device')
+
+        def flush(self):
+            pass
+
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry)
+    monkeypatch.setattr(svc, 'RETRY_BASE_SECONDS', 0.01)
+    monkeypatch.setattr(sys, 'stderr', FullDisk())
+    failing = await enabled_with_failing_start(service, world, monkeypatch, svc.ERR_ACCESS)
+    await wait_until(lambda: service.problem() == svc.ERR_ACCESS)
+    failing['code'] = None
+    await wait_until(lambda: service.status()['connected'])
+    assert service.problem() is None
+    await service.stop()
+
+
+async def test_disabling_clears_blocked_access_and_its_fix(tmp_path, registry, monkeypatch):
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry)
+    await enabled_with_failing_start(service, world, monkeypatch, 'access_denied')
+    await wait_until(lambda: service.status()['grant_path'] is not None)
+    status = await service.disable()
+    assert status['error'] is None and status['grant_path'] is None and service.problem() is None
+
+
+@pytest.mark.parametrize('action', ['disable', 'unpair'])
+async def test_failed_disable_or_unpair_stays_a_problem(tmp_path, registry, monkeypatch, action):
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry)
+    await pair(service, world)
+    await service.enable()
+    await wait_until(lambda: service.status()['connected'])
+    with monkeypatch.context() as patched:
+        def refuse(*args):
+            raise OSError('disk full')
+        patched.setattr(svc, 'write_settings', refuse)
+        status = await getattr(service, action)()
+    assert status['enabled'] is True and status['running'] is False
+    assert status['error'] == service.problem() == svc.ERR_SAVE
+    assert (await getattr(service, action)())['error'] is None and service.problem() is None
+
+
+async def test_problem_clears_only_after_the_connection_holds(tmp_path, registry, monkeypatch, capsys):
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry)
+    await pair(service, world)
+    world.crash_messages = 8  # Connects each time, then drops.
+    monkeypatch.setattr(svc, 'STABLE_AFTER', dt.timedelta(seconds=0.4))
+    monkeypatch.setattr(svc, 'RETRY_BASE_SECONDS', 0.0001)
+    await service.enable()
+    await wait_until(lambda: world.crash_messages == 0 and service.status()['connected'])
+    assert service.problem() == svc.ERR_LOOP
+    await wait_until(lambda: service.problem() is None)
+    assert capsys.readouterr().err == ('[AgentGate] iMessage is not working: loop_failed.\n'
+                                       '[AgentGate] iMessage is connected again.\n')
+    await service.stop()
+
+
+async def test_restart_that_cannot_resume_says_why(tmp_path, registry):
+    world, clock = FakeWorld(), Clock()
+    service = make_service(tmp_path, world, clock, registry=registry)
+    await pair(service, world)
+    await service.enable()
+    await service.stop()
+    restarted = make_service(tmp_path, world, clock, registry=registry, model=FakeModel(available=False))
+    await restarted.start()
+    assert restarted.status()['error'] == restarted.problem() == svc.ERR_MODEL
+    (tmp_path / 'bin' / 'imsg').unlink()
+    restarted = make_service(tmp_path, world, clock, registry=registry, helpers=False)
+    await restarted.start()
+    assert restarted.status()['error'] == restarted.problem() == svc.ERR_UNAVAILABLE
+
+
+async def test_a_halt_stays_a_problem_until_unpaired(tmp_path, registry, capsys):
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry)
+    await pair(service, world)
+    world.database = 'db-1'
+    await service.enable()
+    await service.stop()
+    world.database = 'db-2'
+    await service.start()
+    await wait_until(lambda: service.problem() == svc.ERR_STALE)
+    assert capsys.readouterr().err == '[AgentGate] iMessage is not working: messages_database_changed.\n'
+    assert (await service.disable())['error'] == service.problem() == svc.ERR_STALE
+    await service.unpair()
+    assert service.problem() is None
+
+
 def live_tasks(name):
     return [t for t in asyncio.all_tasks() if not t.done() and t.get_coro().__name__ == name]
 
@@ -775,6 +941,25 @@ async def test_replies_see_recent_conversation_in_memory_only(tmp_path, registry
     await service.enable()
     await command(world, clock, 902, '/agent fresh start')
     assert model.histories[2] == ''
+    await service.stop()
+
+
+async def test_calendar_events_are_left_out_of_what_later_turns_see(tmp_path, registry):
+    class Calendar:
+        async def execute(self, *args, **kwargs):
+            day = clock().date()
+            return {'ok': True, 'data': {'next_page_token': None, 'events': [
+                {'summary': 'Oncology consult', 'start': {'date': str(day - dt.timedelta(days=1))},
+                 'end': {'date': str(day + dt.timedelta(days=2))}}]}}
+
+    world, clock, model = FakeWorld(), Clock(), HistoryModel()
+    service = make_service(tmp_path, world, clock, registry=registry, model=model, calendar=Calendar())
+    await pair(service, world)
+    await service.enable()
+    await command(world, clock, 900, '/agent my calendar today')
+    assert 'Oncology consult' in str(world.sent[-1])
+    await command(world, clock, 901, '/agent hi there')
+    assert model.histories == ['User: my calendar today\nAgentGate: I listed your calendar events.']
     await service.stop()
 
 
@@ -878,10 +1063,10 @@ async def test_conversation_memory_is_bounded_and_expires(tmp_path, registry, mo
     for n in range(12):
         await command(world, clock, 900 + n, '/agent ' + 'x' * 500 + str(n))
     history = model.histories[-1]
-    assert len(history) <= svc.CONVERSATION_LIMIT
+    assert len(history) <= commands.CONVERSATION_LIMIT
     assert history.endswith('AgentGate: reply 11')
     assert history.startswith('User: ')
-    clock.advance(svc.CONVERSATION_TTL.total_seconds() + 1)
+    clock.advance(commands.CONVERSATION_TTL.total_seconds() + 1)
     await command(world, clock, 950, '/agent later')
     assert model.histories[-1] == ''
     await service.stop()
@@ -932,22 +1117,22 @@ def test_backoff_resets_only_after_a_stream_stayed_healthy():
                                   '/agent', '/agent   ', 'x/agent hi'])
 def test_command_requires_exact_agent_prefix(text):
     event = {'chat_id': SELF_CHAT, 'is_group': False, 'is_from_me': True, 'text': text, 'guid': 'g', 'rowid': 1}
-    assert svc._parse_command(event, SELF_CHAT) is None
+    assert svc.parse_command(event, SELF_CHAT) is None
 
 
 def test_command_request_is_the_trimmed_remainder():
     event = {'chat_id': SELF_CHAT, 'is_group': False, 'is_from_me': True,
              'text': '/agent   check mail  ', 'guid': 'g', 'rowid': 1, 'date': T0}
-    assert svc._parse_command(event, SELF_CHAT)[3] == 'check mail'
+    assert svc.parse_command(event, SELF_CHAT)[3] == 'check mail'
 
 
 def test_prefix_repeated_on_each_line_of_one_text_is_not_part_of_the_request():
     text = '/agent Draft a reply\n/agent the AWS email from yesterday\n /agent tell them I sent the /agent form'
     event = {'chat_id': SELF_CHAT, 'is_group': False, 'is_from_me': True, 'text': text, 'guid': 'g', 'rowid': 1, 'date': T0}
-    assert svc._parse_command(event, SELF_CHAT)[3] == (
+    assert svc.parse_command(event, SELF_CHAT)[3] == (
         'Draft a reply\nthe AWS email from yesterday\ntell them I sent the /agent form')
     event['text'] = '/agent /agent help'
-    assert svc._parse_command(event, SELF_CHAT)[3] == '/agent help'
+    assert svc.parse_command(event, SELF_CHAT)[3] == '/agent help'
 
 
 @pytest.mark.parametrize('error_code', ['send_blocked', 'send_uncertain'])
@@ -984,7 +1169,7 @@ async def test_stop_cancels_loop_and_pairing(tmp_path, registry):
 # --- rate limiter ----------------------------------------------------------
 
 def test_command_limiter_spacing_hourly_cap_and_notice_once():
-    limiter = svc._CommandLimiter()
+    limiter = svc.CommandLimiter()
     times = [T0 + dt.timedelta(seconds=6 * i) for i in range(30)]
     assert all(limiter.admit(t) == 'accept' for t in times)
     assert limiter.admit(times[-1] + dt.timedelta(seconds=1)) == 'notify'
@@ -993,7 +1178,7 @@ def test_command_limiter_spacing_hourly_cap_and_notice_once():
 
 
 def test_command_limiter_one_notice_per_burst():
-    limiter = svc._CommandLimiter()
+    limiter = svc.CommandLimiter()
     assert limiter.admit(T0) == 'accept'
     assert limiter.admit(T0 + dt.timedelta(seconds=1)) == 'notify'
     assert limiter.admit(T0 + dt.timedelta(seconds=2)) == 'drop'

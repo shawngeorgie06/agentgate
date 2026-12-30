@@ -1,6 +1,10 @@
 services:
   agentgate:
     build: .
+    # Must own the folders below. Set these in .env if "id -u" and "id -g" do not print 1000.
+    user: "${AGENTGATE_UID:-1000}:${AGENTGATE_GID:-1000}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     stdin_open: true
     tty: true
     env_file: .env

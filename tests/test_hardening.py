@@ -74,7 +74,7 @@ def test_cli_refuses_a_wrong_password_instead_of_corrupting_the_vault(tmp_path, 
         assert commands.run(command, config=config, master_password='typo') == 1
     assert 'master password' in capsys.readouterr().err
     assert Path(config.credentials_path).read_bytes() == before
-    assert build_broker(config, 'right').store.list_names() == ['first']
+    assert CredentialStore(config.credentials_path, 'right').list_names() == ['first']
 
 
 def test_cli_does_not_edit_the_vault_of_a_running_broker(tmp_path, monkeypatch, capsys):
@@ -92,7 +92,8 @@ def test_cred_store_rejects_empty_values_and_reserved_names(tmp_path, monkeypatc
     monkeypatch.setattr('sys.stdin', SimpleNamespace(isatty=lambda: False, readline=lambda: '\n'))
     assert commands.run(['cred-store', 'key'], config=config, master_password='pw') == 1
     monkeypatch.setenv('AGENTGATE_CRED_VALUE', 'value')
-    assert commands.run(['cred-store', TOKEN_NAME], config=config, master_password='pw') == 1
+    for name in (TOKEN_NAME, 'gmail:send', 'policy.add:x'):
+        assert commands.run(['cred-store', name], config=config, master_password='pw') == 1
     assert CredentialStore(config.credentials_path, 'pw').list_names() == []
 
 

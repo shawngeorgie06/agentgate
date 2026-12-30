@@ -1,6 +1,6 @@
 # iMessage assistant
 
-AgentGate can answer questions over iMessage and ask you to approve agent requests by text. You talk to it in a Messages conversation with yourself. The assistant can check and read Gmail and GitHub, and create reply drafts in Gmail when explicitly requested. It cannot send email from an assistant command, create issues, edit existing drafts, or delete data. Sending email and creating GitHub issues still require approval in AgentGate. Eligible requests can be approved by text; sending a threaded reply draft requires dashboard approval.
+AgentGate can answer questions over iMessage and ask you to approve agent requests by text. You talk to it in a Messages conversation with yourself. The assistant can check and read Gmail and GitHub, list Google Calendar events, and create reply drafts in Gmail when explicitly requested. It cannot send email from an assistant command, create issues or comments, add, change or cancel calendar events, read pull requests, edit existing drafts, or delete data. Sending email, creating GitHub issues or comments, and adding, changing or cancelling calendar events still require approval in AgentGate. Eligible requests can be approved by text; sending a threaded reply draft requires dashboard approval.
 
 ## Requirements
 
@@ -34,6 +34,7 @@ Send a message to yourself that starts with `/agent `:
 /agent search my email for invoices from March
 /agent what are the open issues in OWNER/REPO?
 /agent show README.md from OWNER/REPO
+/agent what's on my calendar tomorrow?
 ```
 
 The assistant plans one action for each request:
@@ -47,8 +48,11 @@ The assistant plans one action for each request:
 | GitHub repos | Up to 20 repositories, with names and descriptions |
 | GitHub issues | Up to 10 open issues in one repository |
 | GitHub file | One file from a repository, optionally at a ref |
+| Calendar | Up to 20 events from your main Google calendar for a day or a week |
 
 For GitHub issues and files, name the repository as `owner/name`, for example “list open issues in octocat/hello-world” or “read the README in octocat/hello-world”. A text that is exactly a plain request like these, or “list my GitHub repos”, is recognised from your words and does not depend on the model choosing the right action; the repository, the file path (a README, or a name with a dot or a slash), and an optional “on <branch>” are taken as you typed them. Anything longer, such as a text that also asks to change, send, or do something else, is left to the model and refused as before. Recognised requests go through the same permission checks as any other read. Repository and issue lists are sent as GitHub returned them (names, descriptions, issue numbers and titles) without the model rewording them; a file is still summarised by the model.
+
+For your calendar, ask a plain question about one period: today, tomorrow, a weekday, this week or next week. Examples are “what's on my calendar today”, “do I have any meetings on Friday” and “show my schedule next week”. “What's on my calendar” lists everything; asking about meetings or appointments gives their number and leaves out focus time, working location, out of office, birthday entries and bookings Google added from Gmail, and says how many it left out. A weekday means the next one, today included. “This week” runs from today through Sunday. These questions are recognised only from your words, and the whole text must match, so anything longer gets the usual explanation of what the assistant can do. The answer lists times in the Mac's time zone and event titles. It marks those special entries, invitations you declined, have not answered or answered “maybe”, tentative events, and events without an end time. Links and invisible formatting are removed from titles, because anyone can send you an invitation. The model is not used: it never sees your events, in this answer or in later ones. It covers only your main calendar, names the days it checked, and says how many more events there are than it shows. If the lookup fails or any event cannot be read, a fixed message says so instead of showing a partial list or a free day. The paired agent needs Google Calendar read permission.
 
 Other questions get a plain chat reply. Requests for unsupported actions get a short explanation of the available capabilities. Replies are capped at 1,200 characters. The last 6 exchanges are kept in memory and cleared 30 minutes after the last one, so follow-up questions work. At most 2,000 characters of them are sent as context.
 
@@ -80,7 +84,7 @@ You do not have to say everything at once. After a draft command, the assistant 
 /agent tell them I already submitted the form
 ```
 
-Only a text of yours that starts with “draft a reply” (also “write” or “compose”, “response”, and a leading “please” or “can you”) opens a draft; the model can never open one. While a draft is open, your next texts continue it, with two exceptions that are answered as usual: a request the assistant recognises as another email or GitHub lookup, and a text that opens by asking about your own accounts or the assistant itself, such as “check my unread email”, “list my GitHub repos”, “how many unread emails do I have”, or “what can you do”. The draft steps aside for that text and stays open, and the answer ends by saying so. If reply wording of yours is taken as a request this way, send it again starting with “say”. Text `cancel` to stop. The open request is kept in memory only, is forgotten after 15 minutes without a text, and is dropped when the assistant is disabled, unpaired, or restarted, or when the agent is revoked.
+Only a text of yours that starts with “draft a reply” (also “write” or “compose”, “response”, and a leading “please” or “can you”) opens a draft; the model can never open one. While a draft is open, your next texts continue it, with two exceptions that are answered as usual: a request the assistant recognises as another email, GitHub or calendar lookup, and a text that opens by asking about your own accounts or the assistant itself, such as “check my unread email”, “list my GitHub repos”, “how many unread emails do I have”, or “what can you do”. The draft steps aside for that text and stays open, and the answer ends by saying so. If reply wording of yours is taken as a request this way, send it again starting with “say”. Text `cancel` to stop. The open request is kept in memory only, is forgotten after 15 minutes without a text, and is dropped when the assistant is disabled, unpaired, or restarted, or when the agent is revoked.
 
 The email is found by searching Gmail, outside Sent and Drafts, for the identifying words you typed, such as a sender, an address, or subject words. The search never uses operators written by the model. Dates you mention — `today`, `yesterday`, `nov 10`, `11/10`, `on monday`, `this week`, `last week` — become a date filter in your Mac's time zone instead of search words. A date without a year means the most recent such day.
 
@@ -136,8 +140,9 @@ A code is offered only when the text shows everything the request would send. Ag
   - subjects written as encoded words (`=?...?=`)
   - a charset other than UTF-8 or US-ASCII
   - a base64 or quoted-printable body that does not decode exactly one way
-  - invisible, control, or right-to-left characters, and long bodies
+  - invisible, control, or right-to-left characters, two or more blank lines together (also at the end), and long bodies
 - **GitHub issue creation** gets a code only when the owner and repository are plain names and the title and body can be shown as written.
+- **A GitHub comment** gets a code only when the text can show all of it: the account that posts, the repository, the number and the whole comment as written.
 - **Everything else** gets `AgentGate approval needed from AGENT: open the AgentGate dashboard to review it.` with no code.
 - **Long requests** get `AgentGate approval needed from AGENT: too long to review by text — open the AgentGate dashboard.` with no code. The limit is 300 characters of header lines or 200 characters of body.
 
@@ -147,6 +152,7 @@ Approvals wait for your answer. With the background service, they wait 300 secon
 
 ## Troubleshooting
 
+- **"macOS is not letting AgentGate read Messages."** Full Disk Access is missing for the Python that runs AgentGate. See [After a Python update](#after-a-python-update).
 - **Pairing does nothing.** The text must be exactly `/agent pair AG-XXXXXX` as shown in the app. Check that the code has not expired, and that you sent it in your own self-chat.
 - **Approval replies are ignored.** Check that **Approve from iMessage** is on and iMessage is enabled. Put the code in plain text: `approve 3fa9c1`, with no quotes. Quoted text is not read as an approval, and a message without `/agent` that is not a valid reply gets no response.
 - **"No pending approval matches that code."** The request timed out, was already approved or denied (in the dashboard or by an earlier reply), or you unpaired or re-paired after the text arrived. Check the dashboard's Approvals view.
@@ -155,6 +161,18 @@ Approvals wait for your answer. With the background service, they wait 300 secon
 - **"The on-device model is unavailable."** Turn on Apple Intelligence in System Settings, then refresh.
 - **"The Messages database looked different."** Pair again. Changes to the Messages database disable iMessage until you pair.
 - **"The paired agent was revoked."** Pair an active agent to continue.
+
+If iMessage is on but stops working, every screen of the app shows a warning with the reason, and the iMessage view shows how to fix blocked access. AgentGate keeps retrying a lost connection, waiting up to 5 minutes between attempts. It does not retry when the on-device model or a helper was unavailable at startup, or when iMessage turned itself off. Fix the cause, then restart AgentGate, or use **Enable iMessage** (after **Disable iMessage** if it is still on). AgentGate writes one line to its error output when the reason changes; the background service keeps that in `broker.stderr.log`. Agents' requests still wait in the dashboard.
+
+### After a Python update
+
+macOS gives Full Disk Access to one exact Python file, not to AgentGate. A Homebrew Python update installs a new file, so the permission can be lost without a prompt.
+
+1. In **System Settings → Privacy & Security → Full Disk Access**, click **+**, press Command-Shift-G and paste the path shown in the iMessage view. To find it yourself, run this in the project folder: `.venv/bin/python -c 'import os, sys; print(os.path.realpath(sys.executable))'`.
+2. Restart AgentGate. In **AgentGate.app**, choose **Disable automatic startup…**, then **Enable automatic startup**. If you started it in Terminal, stop it there and start it again.
+3. Remove entries for old Python versions that nothing else uses.
+
+The permission covers everything that runs with that Python. To choose when this happens, hold the version with `brew pin python@3.15` (use your version). A held Python gets no security fixes, so run `brew unpin` and update it regularly.
 
 ## Controls
 
@@ -170,7 +188,7 @@ These are the iMessage view controls:
 
 - Only messages in your paired self-chat are processed. The bridge subscribes to that chat only, and other messages are dropped before the command loop sees them. During pairing, AgentGate reads metadata for up to 25 chats the helper lists, and reads up to 10 messages only from one-to-one self-chats.
 - Replies and approval texts are ordinary messages in your self-chat. They stay in Messages history, and if Messages in iCloud is on, they sync to your other Apple devices. Replies can quote email senders, subjects, and bodies, and approval texts show email details. To remove them, delete the conversation in Messages.
-- The iMessage code does not write log lines. The ledger stores keyed HMAC digests of message identifiers, plus timestamps and outcomes, not text. The audit log records the agent, a label such as `imessage:gmail_search`, and the decision. Approvals by text are audited as agent `operator` with policy `imessage-approval`.
+- The iMessage code logs only a fixed reason code when iMessage stops working or recovers, never message content. The ledger stores keyed HMAC digests of message identifiers, plus timestamps and outcomes, not text. The audit log records the agent, a label such as `imessage:gmail_search`, and the decision. Approvals by text are audited as agent `operator` with policy `imessage-approval`.
 - The texting style keeps counts such as message length and capitalization, never message text.
 - Conversation memory is kept only in memory. Disabling or stopping iMessage clears it.
 - The settings file, `imessage.json` in your configuration directory, is owner-only.

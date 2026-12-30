@@ -68,7 +68,7 @@ async def test_policy_approval_reviews_and_applies_the_same_frozen_proposal(tmp_
     broker = build_broker(_cfg(tmp_path), "pw")
     proposal = {
         "name": "read-only-worker", "agent": "worker-a", "credential": "gmail:read",
-        "auto_approve": True, "escalate": False, "review_note": "private-proposal-marker",
+        "auto_approve": True, "escalate": False, "access": "private-proposal-marker",
     }
     task = asyncio.create_task(broker.add_policy(proposal, agent="worker-a"))
     async with asyncio.timeout(3):
@@ -149,7 +149,7 @@ async def test_revocation_after_policy_approval_is_audited_and_blocks_apply(tmp_
 @pytest.mark.asyncio
 async def test_invalid_policy_logs_failure_with_frozen_name_only(tmp_path):
     broker = build_broker(_cfg(tmp_path), "pw")
-    proposal = {"name": "invalid-frozen-name", "agent": "worker-a", "private": "no-policy-body"}
+    proposal = {"name": "invalid-frozen-name", "agent": "worker-a", "access": "no-policy-body"}
     task = asyncio.create_task(broker.add_policy(proposal, agent="worker-a"))
     async with asyncio.timeout(3):
         while broker.approvals.get_pending() is None:

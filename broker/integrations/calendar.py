@@ -24,6 +24,7 @@ from googleapiclient.errors import HttpError
 from broker.credential_store import CredentialStore
 from broker.integrations.http_headers import own_auth
 from broker.integrations.oauth_logging import quiet_oauth_logs
+from broker.integrations.sign_in import SignInState, remembers_refusal
 
 INTERNAL_PREFIX = '__agentgate:'
 TOKEN_NAME = INTERNAL_PREFIX + 'calendar-oauth'
@@ -45,6 +46,10 @@ _CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f]')
 
 class CalendarError(Exception):
     """A safe error message that can be returned to an agent."""
+
+    def __init__(self, message: str, *, nothing_happened: bool = False):
+        super().__init__(message)
+        self.nothing_happened = nothing_happened  # the service answered that it did not carry out the write
 
     @property
     def safe_message(self):
@@ -174,12 +179,8 @@ def _page_token(value: object) -> str | None:
     return value
 
 
-def event_body(*, summary: object, start: object, end: object, time_zone: object = '',
-               location: object = '', description: object = '') -> dict:
-    """Validate an event request into the exact Google Calendar body that will be approved and inserted."""
-    summary = _text(summary, 'summary', maximum=1024, required=True)
-    location = _text(location, 'location', maximum=1024)
-    description = _text(description, 'description', maximum=8192, single_line=False)
+def _times(start: object, end: object, time_zone: object) -> tuple[dict, dict]:
+    """Validated start and end, as Google Calendar takes them."""
     time_zone = _text(time_zone, 'time_zone', maximum=64)
     if time_zone:
         try:
@@ -209,6 +210,16 @@ def event_body(*, summary: object, start: object, end: object, time_zone: object
         start_value, end_value = {'dateTime': first.isoformat()}, {'dateTime': last.isoformat()}
     if time_zone:
         start_value['timeZone'] = end_value['timeZone'] = time_zone
+    return start_value, end_value
+
+
+def event_body(*, summary: object, start: object, end: object, time_zone: object = '',
+               location: object = '', description: object = '') -> dict:
+    """Validate an event request into the exact Google Calendar body that will be approved and inserted."""
+    summary = _text(summary, 'summary', maximum=1024, required=True)
+    location = _text(location, 'location', maximum=1024)
+    description = _text(description, 'description', maximum=8192, single_line=False)
+    start_value, end_value = _times(start, end, time_zone)
     # Default calendar reminders can include email notifications; the approved
     # body turns them off so creating an event never sends mail.
     body = {'summary': summary, 'start': start_value, 'end': end_value, 'reminders': {'useDefault': False}}
@@ -217,6 +228,71 @@ def event_body(*, summary: object, start: object, end: object, time_zone: object
     if description:
         body['description'] = description
     return body
+
+
+def event_changes(*, summary: object = None, start: object = None, end: object = None, time_zone: object = '',
+                  location: object = None, description: object = None) -> dict:
+    """Validate a change into the exact patch that will be approved and sent. None leaves a field as it is."""
+    changes: dict = {}
+    if summary is not None:
+        changes['summary'] = _text(summary, 'summary', maximum=1024, required=True)
+    if start or end:
+        if not (start and end):
+            raise CalendarError('Give both start and end to move an event.')
+        # A patch keeps what it does not name, so clear the fields of the other kind of time.
+        blank = {'date': None, 'dateTime': None, 'timeZone': None}
+        changes['start'], changes['end'] = ({**blank, **value} for value in _times(start, end, time_zone))
+    elif time_zone:
+        raise CalendarError('time_zone needs a start and an end.')
+    if location is not None:
+        changes['location'] = _text(location, 'location', maximum=1024)
+    if description is not None:
+        changes['description'] = _text(description, 'description', maximum=8192, single_line=False)
+    if not changes:
+        raise CalendarError('Give at least one thing to change.')
+    return changes
+
+
+def validate_event_id(value: object) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_-]{5,1024}', value):
+        raise CalendarError('event_id must be an event ID from calendar.events.')
+    return value
+
+
+def _changeable(item: object) -> dict:
+    """The event as it is now, in full, or an error when a change could reach other people or more than one date."""
+    event = _event(item)
+    if not isinstance(item.get('id'), str) or not isinstance(item.get('etag'), str) or not item['etag'].isascii():
+        raise CalendarError('Google Calendar returned an unexpected event.')
+    if item.get('status') == 'cancelled':
+        raise CalendarError('That event is already cancelled.')
+    if item.get('eventType', 'default') != 'default':
+        raise CalendarError('AgentGate can only change ordinary events. Change this one in Google Calendar.')
+    if item.get('recurrence'):
+        raise CalendarError('AgentGate cannot change a whole repeating series. Use the ID of one occurrence.')
+    attendees, organizer = item.get('attendees') or [], item.get('organizer')
+    if (item.get('attendeesOmitted') or not isinstance(attendees, list)
+            or any(not isinstance(person, dict) or person.get('self') is not True for person in attendees)
+            or (organizer is not None and (not isinstance(organizer, dict) or organizer.get('self') is not True))):
+        raise CalendarError('That event involves other people. Change it in Google Calendar.')
+    now = {key: event[key] for key in ('summary', 'start', 'end', 'location') if event.get(key)}
+    if isinstance(item.get('description'), str) and item['description']:
+        now['description'] = item['description']  # in full: it is shown to the owner, never to the agent
+    if event.get('end_time_unspecified'):
+        now['end_time_unspecified'] = True
+    if item.get('recurringEventId'):
+        now['one_of_a_series'] = True
+    # What else goes with the event, or tells it apart from one that looks the same.
+    if item.get('hangoutLink') or item.get('conferenceData'):
+        now['video_call'] = True
+    files = item.get('attachments')
+    if files:
+        now['attachments'] = [str(file.get('title') or 'Untitled') if isinstance(file, dict) else 'Untitled'
+                              for file in (files if isinstance(files, list) else [files])]
+    reminders = item.get('reminders')
+    if isinstance(reminders, dict) and reminders.get('overrides'):
+        now['own_reminders'] = True
+    return {'etag': item['etag'], 'event': now}
 
 
 def _when(value: object) -> dict:
@@ -233,11 +309,18 @@ def _event(item: object) -> dict:
     if isinstance(item.get('description'), str):
         event['description'] = item['description'][:2000]
     event['start'], event['end'] = _when(item.get('start')), _when(item.get('end'))
+    if item.get('endTimeUnspecified') is True:
+        event['end_time_unspecified'] = True  # the end above is only a placeholder
     organizer = item.get('organizer')
     if isinstance(organizer, dict) and isinstance(organizer.get('email'), str):
         event['organizer'] = organizer['email']
+    if isinstance(item.get('eventType'), str):
+        event['event_type'] = item['eventType']
     attendees = item.get('attendees')
     if isinstance(attendees, list):
+        mine = next((person for person in attendees if isinstance(person, dict) and person.get('self') is True), {})
+        if isinstance(mine.get('responseStatus'), str):
+            event['my_response'] = mine['responseStatus']
         event['attendees'] = [
             {key: person[key] for key in ('email', 'responseStatus') if isinstance(person.get(key), str)}
             for person in attendees[:50] if isinstance(person, dict)
@@ -245,7 +328,12 @@ def _event(item: object) -> dict:
     return event
 
 
-class Calendar:
+_EDITED = ('The event was edited after approval was asked for, so nothing was changed. '
+           'Ask again with a new request ID.')
+_WRITES = ('create_event', 'change_event', 'cancel_event')
+
+
+class Calendar(SignInState):
     def __init__(self, store: CredentialStore, service_factory: Callable | None = None, session=None):
         self.store = store
         self._factory = service_factory
@@ -297,6 +385,7 @@ class Calendar:
             raise CalendarError(NOT_CONNECTED)
         self.store.store(TOKEN_NAME, self._credentials.to_json())
 
+    @remembers_refusal
     def call(self, operation: str, *, before_dispatch: Callable[[], None] | None = None, **arguments):
         # googleapiclient's HTTP transport is not thread-safe; serialize calls.
         with self._lock:
@@ -304,29 +393,32 @@ class Calendar:
                 if self._suspended:
                     raise CalendarError(NOT_CONNECTED)
                 handler = getattr(self, '_' + operation, None) if operation in (
-                    'account', 'calendars', 'events', 'freebusy', 'create_event') else None
+                    'account', 'calendars', 'events', 'freebusy', 'event_details', *_WRITES) else None
                 if handler is None:
                     raise CalendarError('Unsupported Google Calendar operation.')
                 service = self._get_service()
                 if self._suspended:
                     raise CalendarError(NOT_CONNECTED)
-                if operation == 'create_event':
-                    # Validation runs first; the guard runs at the single POST.
+                if operation in _WRITES:
+                    # Validation runs first; the guard runs at the single request.
                     return handler(service, before_dispatch=before_dispatch, **arguments)
                 prepared = handler(service, **arguments)
                 if before_dispatch is not None:
                     before_dispatch()
                 return prepared()
-            except RefreshError:
+            except RefreshError as exc:
                 self._credentials = None
                 self._service = None
+                if exc.retryable:  # Google had a problem of its own, so the sign-in may be fine
+                    raise CalendarError('Google Calendar could not be reached. Check your connection.') from None
                 raise CalendarError('Google authorization needs renewal. Reconnect Google Calendar.') from None
             except HttpError as exc:
                 status = exc.resp.status
                 if status == 401:
                     raise CalendarError('Google authorization needs renewal. Reconnect Google Calendar.') from None
                 if status == 404:
-                    raise CalendarError('That calendar was not found or is not shared with this account.') from None
+                    raise CalendarError(('That event was not found.' if operation in ('event_details', 'change_event', 'cancel_event') else
+                                         'That calendar was not found or is not shared with this account.')) from None
                 raise CalendarError(http_error(status)) from None
             except (OSError, TimeoutError, TransportError, httplib2.HttpLib2Error, requests.RequestException):
                 raise CalendarError('Google Calendar could not be reached. Check your connection.') from None
@@ -379,9 +471,14 @@ class Calendar:
 
         def run():
             result = service.events().list(**arguments).execute()
-            items = result.get('items', []) if isinstance(result, dict) else []
+            items = result.get('items') if isinstance(result, dict) else None
+            if items is None and isinstance(result, dict) and result.get('kind') == 'calendar#events' and 'items' not in result:
+                items = []  # Google's own event list, with nothing in it
+            # Leaving out what cannot be read would show a busy time as free.
+            if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+                raise CalendarError('Google Calendar returned an unexpected response.')
             return {'calendar_id': arguments['calendarId'], 'time_zone': result.get('timeZone'),
-                    'events': [_event(item) for item in items if isinstance(item, dict) and item.get('status') != 'cancelled'],
+                    'events': [_event(item) for item in items if item.get('status') != 'cancelled'],
                     'next_page_token': result.get('nextPageToken')}
         return run
 
@@ -415,34 +512,84 @@ class Calendar:
 
     def _create_event(self, service, *, calendar_id: str, event_id: str, body: dict,
                       before_dispatch: Callable[[], None] | None = None):
-        calendar_id = validate_calendar_id(calendar_id)
         if not isinstance(event_id, str) or not re.fullmatch(r'[0-9a-v]{5,1024}', event_id):
             raise CalendarError('The event ID is invalid.')
+        self._renew()
+        response = self._write('post', calendar_id, '', before_dispatch, json={**body, 'id': event_id})
+        if response.status_code == 409:
+            raise CalendarError('An event for this request already exists in Google Calendar.')
+        if response.status_code == 404:
+            raise CalendarError('That calendar was not found or is not shared with this account.')
+        return _event(self._written(response))
+
+    def _event_details(self, service, *, calendar_id: str, event_id: str):
+        """What the owner sees before a change. Not an agent tool."""
+        arguments = {'calendarId': validate_calendar_id(calendar_id), 'eventId': validate_event_id(event_id)}
+        return lambda: _changeable(service.events().get(**arguments).execute())
+
+    def _change_event(self, service, *, calendar_id: str, event_id: str, etag: str, changes: dict,
+                      check_access: Callable[[], None], before_dispatch: Callable[[], None] | None = None):
+        self._check_unchanged(service, calendar_id, event_id, etag, check_access)
+        response = self._write('patch', calendar_id, event_id, before_dispatch, etag=etag, json=changes)
+        self._refuse_if_gone_or_changed(response)
+        # Only the ID: the agent may not have permission to read the calendar.
+        return {'id': self._written(response)['id'], 'changed': sorted(changes)}
+
+    def _cancel_event(self, service, *, calendar_id: str, event_id: str, etag: str,
+                      check_access: Callable[[], None], before_dispatch: Callable[[], None] | None = None):
+        self._check_unchanged(service, calendar_id, event_id, etag, check_access)
+        response = self._write('delete', calendar_id, event_id, before_dispatch, etag=etag)
+        self._refuse_if_gone_or_changed(response)
+        if response.status_code not in (200, 204):
+            self._written(response)
+        return {'id': event_id, 'cancelled': True}
+
+    def _check_unchanged(self, service, calendar_id: str, event_id: str, etag: str, check_access: Callable[[], None]):
+        """Look again just before sending. Google documents If-Match for deleting, but not for a partial change."""
+        self._renew()  # first, so that nothing slow comes between looking and sending
+        check_access()
+        current = service.events().get(calendarId=validate_calendar_id(calendar_id), eventId=validate_event_id(event_id)).execute()
+        if not isinstance(current, dict) or current.get('etag') != etag:
+            raise CalendarError(_EDITED, nothing_happened=True)
+
+    @staticmethod
+    def _refuse_if_gone_or_changed(response):
+        if response.status_code == 412:
+            raise CalendarError(_EDITED, nothing_happened=True)
+        if response.status_code in (404, 410):
+            raise CalendarError('That event no longer exists, so nothing was changed.', nothing_happened=True)
+
+    def _renew(self):
         if self._credentials is None:
             raise CalendarError(NOT_CONNECTED)
         # Renew immediately before dispatch so an approval wait or near-expiry
-        # token does not require retrying a non-idempotent insert.
+        # token does not require retrying a write.
         self._refresh()
+
+    def _write(self, method: str, calendar_id: str, event_id: str, before_dispatch, *, etag: str | None = None, json=None):
+        """Send one request that changes the calendar, exactly once and without telling anyone else."""
+        path = f'{API_BASE}/calendars/{quote(validate_calendar_id(calendar_id), safe="")}/events'
+        if event_id:
+            path += '/' + quote(validate_event_id(event_id), safe='')
         if before_dispatch is not None:
             before_dispatch()
         if self._suspended:
             raise CalendarError(NOT_CONNECTED)
-        # httplib2 can replay POSTs after response loss. A plain request with
-        # redirects disabled dispatches once; the fixed event ID makes Google
-        # reject any duplicate insert with HTTP 409.
-        response = self._session.post(
-            f'{API_BASE}/calendars/{quote(calendar_id, safe="")}/events',
-            params={'sendUpdates': 'none'},
-            headers={'Authorization': f'Bearer {self._credentials.token}'},
-            auth=own_auth,
-            json={**body, 'id': event_id}, timeout=30, allow_redirects=False,
+        headers = {'Authorization': f'Bearer {self._credentials.token}'}
+        if etag is not None:
+            headers['If-Match'] = etag  # Google refuses if the event is no longer the one that was approved
+        # httplib2 can replay a request after response loss. A plain request with
+        # redirects disabled is sent once. For a new event, the fixed event ID makes
+        # Google reject any duplicate with HTTP 409.
+        return getattr(self._session, method)(
+            path, params={'sendUpdates': 'none'}, headers=headers, auth=own_auth,
+            **({} if json is None else {'json': json}), timeout=30, allow_redirects=False,
         )
-        if response.status_code == 409:
-            raise CalendarError('An event for this request already exists in Google Calendar.')
+
+    @staticmethod
+    def _written(response) -> dict:
         if response.status_code == 401:
             raise CalendarError('Google authorization needs renewal. Reconnect Google Calendar.')
-        if response.status_code == 404:
-            raise CalendarError('That calendar was not found or is not shared with this account.')
         if response.status_code != 200:
             raise CalendarError(http_error(response.status_code))
         try:
@@ -451,4 +598,4 @@ class Calendar:
             raise CalendarError('Google Calendar returned an unexpected response.') from None
         if not isinstance(result, dict) or not isinstance(result.get('id'), str):
             raise CalendarError('Google Calendar returned an unexpected response.')
-        return _event(result)
+        return result

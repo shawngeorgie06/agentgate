@@ -6,21 +6,26 @@ import getpass
 import os
 import sys
 import secrets
+import shlex
+import stat
 import webbrowser
 from pathlib import Path
 import uvicorn
 from argon2.exceptions import Argon2Error
 
+from broker.access_list import access_list_allows
 from broker.approval import ApprovalQueue
-from broker.audit import AuditLogger
+from broker.audit import open_log
 from broker.config import Config, ConfigError
 from broker.console import console_loop, open_terminal
-from broker.credential_store import CredentialStore, CredentialDecryptionError
+from broker.credential_store import CredentialStore, CredentialDecryptionError, CredentialVersionError
 from broker.mcp_server import Broker, build_mcp
 from broker.http_auth import RegistryTokenVerifier, read_token_file
 from broker.agent_registry import AgentRegistry, AgentRegistryError
-from broker.imessage_service import ERR_LEDGER, IMessageService, UnavailableIMessageService
+from broker.imessage_service import IMessageService, UnavailableIMessageService
+from broker.imessage_settings import ERR_LEDGER
 from broker.imessage_state import MessageLedgerError
+from broker.notifier import MacNotifier, default_helper
 
 
 def resolve_master_password(config: Config) -> str:
@@ -29,26 +34,55 @@ def resolve_master_password(config: Config) -> str:
     return getpass.getpass("AgentGate master password: ")
 
 
-def build_broker(config: Config, master_password: str) -> Broker:
+def open_vault(path: str, master_password: str) -> CredentialStore:
+    """Open the saved credentials, refusing a file that other accounts on this computer can open."""
+    def refuse_shared(fd: int) -> None:
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode):
+            raise ConfigError(f'The saved credentials path is not a file: {path}')
+        if mode & 0o077:
+            raise ConfigError('Other accounts on this computer can open your saved credentials. '
+                              f'Run this, then start AgentGate again: chmod 600 {shlex.quote(path)}')
+        if access_list_allows(fd):
+            raise ConfigError('An access list lets other accounts on this computer open your saved credentials. '
+                              f'Run this, then start AgentGate again: chmod -N {shlex.quote(path)}')
+
     # Opening the file derives a key but does not verify it. Validate before
     # serving an apparently connected app or accepting credential changes.
     try:
-        store = CredentialStore(config.credentials_path, master_password)
+        store = CredentialStore(path, master_password, refuse_shared)
         store.verify()
+    except ConfigError:
+        raise
+    except CredentialVersionError as exc:
+        raise ConfigError(str(exc)) from None
+    except OSError:
+        raise ConfigError(f'Could not open the saved credentials at {path}. Check who owns it.') from None
     except (CredentialDecryptionError, Argon2Error, KeyError, ValueError, TypeError, AttributeError):
         raise ConfigError('Could not unlock saved credentials. Enter the original AgentGate master password; if it is correct, the credential file may be damaged.') from None
+    try:
+        store.bind_names()
+    except (OSError, CredentialDecryptionError):
+        # The old file is untouched and still works, so this must not stop the broker.
+        print('[AgentGate] warning: could not update the saved credentials to the newer format. '
+              'AgentGate will try again the next time it starts.', file=sys.stderr)
+    return store
+
+
+def build_broker(config: Config, master_password: str, vault: str | None = None) -> Broker:
+    store = open_vault(vault or os.path.realpath(config.credentials_path), master_password)
     from broker.policy_engine import PolicyEngine
     return Broker(
         config=config,
         store=store,
         engine=PolicyEngine.from_file(config.policies_path),
-        audit=AuditLogger(config.logs_path),
+        audit=open_log(config.logs_path, store),
         approvals=ApprovalQueue(),
     )
 
 
 def build_imessage_service(config: Config, registry: AgentRegistry, broker: Broker, gmail_tools, github_tools,
-                           environ=None) -> IMessageService:
+                           environ=None, *, calendar_tools=None) -> IMessageService:
     """Construct the iMessage agent service beside the credentials file, honoring helper path overrides."""
     environ = os.environ if environ is None else environ
     config_dir = os.path.dirname(os.path.expanduser(config.credentials_path))
@@ -57,7 +91,7 @@ def build_imessage_service(config: Config, registry: AgentRegistry, broker: Brok
     try:
         return IMessageService(config_dir, registry, gmail_tools, github_tools, imsg_path=imsg_path,
                                model_helper_path=model_helper_path, audit=broker.audit,
-                               approvals=getattr(broker, 'approvals', None))
+                               approvals=getattr(broker, 'approvals', None), calendar_tools=calendar_tools)
     except MessageLedgerError:
         # An unreadable ledger disables only the iMessage agent; the rest of the broker still starts.
         return UnavailableIMessageService(ERR_LEDGER)
@@ -73,7 +107,7 @@ def format_status_line(broker: Broker) -> str:
 
 
 async def _run_locked(
-    config: Config | None = None, *, http: bool = False,
+    config: Config | None = None, *, vault: str | None = None, http: bool = False,
     port: int = 8765, token_file: str | None = None,
     operator_token_file: str | None = None, open_app: bool = True,
     bootstrap_agent: str = 'agentgate-local', stdio_agent: str = 'agentgate-local',
@@ -105,6 +139,7 @@ async def _run_locked(
     server_task = None
     launch_task = None
     imessage_service = None
+    notifier = None
     try:
         if terminal is None:
             if not config.master_password and not keychain_helper:
@@ -114,12 +149,12 @@ async def _run_locked(
         if keychain_helper:
             from broker.mac_keychain import read_password, KeychainError
             try:
-                master_password = await asyncio.to_thread(read_password, keychain_helper, config.credentials_path)
+                master_password = await asyncio.to_thread(read_password, keychain_helper, vault or config.credentials_path)
             except KeychainError:
                 raise ConfigError('Could not unlock AgentGate with macOS Keychain. Open AgentGate to set up or unlock access.') from None
         else:
             master_password = resolve_master_password(config)
-        broker = build_broker(config, master_password)
+        broker = build_broker(config, master_password, vault)
         broker.agent_registry = registry
         if registry is not None:
             broker.bootstrap_credential = (bootstrap_agent, Path(token_file).expanduser().absolute())
@@ -140,6 +175,8 @@ async def _run_locked(
         mcp = build_mcp(broker, auth=auth, gmail_tools=gmail_tools, github_tools=github_tools,
                         calendar_tools=calendar_tools, trusted_agent=stdio_agent)
         print(format_status_line(broker), file=sys.stderr)
+        for warning in broker.engine.warnings():
+            print(f'[AgentGate] warning: {warning}', file=sys.stderr)
         if http:
             print(f'[AgentGate] authenticated MCP endpoint: http://127.0.0.1:{port}/mcp', file=sys.stderr)
             app = mcp.http_app(
@@ -148,9 +185,15 @@ async def _run_locked(
             )
             if operator_token:
                 from broker.dashboard import create_dashboard
-                imessage_service = build_imessage_service(config, registry, broker, gmail_tools, github_tools)
+                imessage_service = build_imessage_service(config, registry, broker, gmail_tools, github_tools,
+                                                          calendar_tools=calendar_tools)
                 broker.imessage_service = imessage_service
                 await imessage_service.start()
+                if keychain_helper:  # only the macOS background service shows its own notifications
+                    notifier = MacNotifier(broker.approvals, default_helper(os.environ),
+                                           Path(config.credentials_path).expanduser().absolute().parent)
+                    broker.notifier = notifier
+                    await notifier.start()
                 app = create_dashboard(app, broker, gmail_tools, operator_token, github=github_tools.github,
                                        calendar=calendar_tools.calendar)
             http_server = uvicorn.Server(uvicorn.Config(
@@ -179,6 +222,8 @@ async def _run_locked(
         # Stop the iMessage loop first so no reply is sent while the app shuts down.
         if imessage_service is not None:
             await imessage_service.stop()
+        if notifier is not None:
+            await notifier.stop()
         # Let Uvicorn close its ASGI lifespan before cancelling tasks. Direct
         # cancellation can leave the HTTP session manager hanging on shutdown.
         if http_server is not None and server_task is not None:
@@ -205,9 +250,10 @@ async def run(
 ) -> None:
     from broker.process_lock import CredentialProcessLock
     config = config or Config.from_env()
-    lock_path = str(Path(config.credentials_path).expanduser().resolve()) + '.broker.lock'
-    with CredentialProcessLock(lock_path):
-        await _run_locked(config, http=http, port=port, token_file=token_file,
+    # Follow links once, so the file that is locked, unlocked and saved is the same one even if a link changes meanwhile.
+    vault = os.path.realpath(config.credentials_path)
+    with CredentialProcessLock(vault + '.broker.lock'):
+        await _run_locked(config, vault=vault, http=http, port=port, token_file=token_file,
                           operator_token_file=operator_token_file, open_app=open_app,
                           bootstrap_agent=bootstrap_agent, stdio_agent=stdio_agent,
                           keychain_helper=keychain_helper)

@@ -10,6 +10,7 @@ import httplib2
 import requests
 from google_auth_httplib2 import AuthorizedHttp
 from email import policy
+from email.errors import CharsetError, InvalidBase64CharactersDefect, InvalidBase64LengthDefect, InvalidBase64PaddingDefect, UndecodableBytesDefect
 from email.message import EmailMessage
 from email.parser import BytesParser
 from typing import Callable
@@ -24,6 +25,7 @@ from googleapiclient.errors import HttpError
 from broker.credential_store import CredentialStore
 from broker.integrations.http_headers import own_auth
 from broker.integrations.oauth_logging import quiet_oauth_logs
+from broker.integrations.sign_in import SignInState, remembers_refusal
 
 INTERNAL_PREFIX = '__agentgate:'
 TOKEN_NAME = INTERNAL_PREFIX + 'gmail-oauth'
@@ -109,43 +111,108 @@ def _canonical_transfer_encoding(part) -> bool:
     return False
 
 
+def _readable(value):
+    """Text that can be shown and saved as JSON: raw UTF-8 decoded, bytes that are not text written as \\xNN."""
+    if isinstance(value, dict):
+        return {key: _readable(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_readable(item) for item in value]
+    if not isinstance(value, str):
+        return value
+    try:
+        return value.encode('utf-8', 'surrogateescape').decode('utf-8', 'backslashreplace')
+    except UnicodeEncodeError:
+        return value.encode('utf-8', 'backslashreplace').decode('utf-8')
+
+
+def _headers(message) -> list:
+    # Raw, unfolded values: decoding drops comments that would still be sent.
+    return [[name.lower(), re.sub(r'\r?\n(?=[ \t])', '', value)] for name, value in message.raw_items()]
+
+
+def _is_text(value: str) -> bool:
+    try:
+        value.encode('utf-8', 'surrogateescape').decode('utf-8')
+    except UnicodeError:
+        return False
+    return True
+
+
+def _unreadable_words(name: str, value: str) -> bool:
+    """A header written in valid UTF-8 whose encoded words still cannot be decoded."""
+    header = policy.default.header_factory(name, value.encode('utf-8', 'surrogateescape').decode('utf-8'))
+    return any(isinstance(defect, (CharsetError, InvalidBase64CharactersDefect, InvalidBase64LengthDefect,
+                                   InvalidBase64PaddingDefect, UndecodableBytesDefect))
+               for defect in header.defects)
+
+
+def _parse(raw: str):
+    return BytesParser(policy=policy.default).parsebytes(decode_raw(raw))
+
+
+def _encoded_message(part) -> bool:
+    """A message inside this one that is base64 or similar, so its headers and text cannot be read as they stand."""
+    return part.get_content_maintype() == 'message' and any(
+        str(value).strip().lower() not in ('7bit', '8bit', 'binary') for value in part.get_all('Content-Transfer-Encoding', []))
+
+
+def _walk(part):
+    yield part
+    if part.is_multipart() and not _encoded_message(part):
+        for inner in part.get_payload():
+            yield from _walk(inner)
+
+
 def describe_message(raw: str) -> dict:
-    content = decode_raw(raw)
-    message = BytesParser(policy=policy.default).parsebytes(content)
+    message = _parse(raw)
     parts = []
     attachments = []
-    strict_encoding = True
-    for part in message.walk():
+    forwarded = []
+    outside = []
+    # A header holding bytes that are not text cannot be shown exactly.
+    strict_encoding = all(_is_text(value) for _name, value in message.raw_items())
+    for part in _walk(message):
         if part.is_multipart():
+            outside.extend(text for text in (part.preamble, part.epilogue) if text and text.strip())
+        named = part.get_content_disposition() == 'attachment' or part.get_filename()
+        # Containers only hold other parts, except a forwarded message, which has headers of its own.
+        if part.is_multipart() and not named and part.get_content_maintype() != 'message':
             continue
-        if part.get_content_disposition() == 'attachment' or part.get_filename():
-            attachments.append({'filename': part.get_filename(), 'type': part.get_content_type()})
-        elif part.get_content_maintype() == 'text':
+        if part.is_multipart() and part.get_content_maintype() == 'message' and not _encoded_message(part):
+            forwarded.extend(_headers(inner) for inner in part.get_payload())
+        is_text = part.get_content_maintype() == 'text'
+        kind = part.get_content_type() + (' (encoded message, contents not shown)' if _encoded_message(part) else '')
+        # Mail apps show text in the message even when it has a file name, unless it is marked as an attachment.
+        if is_text and (part is message or part.get_content_disposition() != 'attachment'):
             try:
-                text = part.get_content()
+                parts.append({'type': part.get_content_type(), 'content': part.get_content()})
             except (LookupError, UnicodeError):
-                raise GmailError('This message uses an unsupported text encoding.') from None
-            parts.append({'type': part.get_content_type(), 'content': text})
+                if not named:
+                    raise GmailError('This message uses an unsupported text encoding.') from None
+                kind += ' (unsupported text encoding, contents not shown)'
             strict_encoding = strict_encoding and _canonical_transfer_encoding(part)
-    return {
+        if named or not is_text:
+            attachments.append({'filename': part.get_filename(), 'type': kind})
+    return _readable({
         'from': message.get_all('From', []),
         'to': message.get_all('To', []),
         'cc': message.get_all('Cc', []),
         'bcc': message.get_all('Bcc', []),
         'reply_to': message.get_all('Reply-To', []),
         'content_type': message.get_content_type(),
-        # Raw, unfolded values: decoding drops comments that would still be sent.
-        'headers': [[name.lower(), re.sub(r'\r?\n(?=[ \t])', '', value)] for name, value in message.raw_items()],
+        'headers': _headers(message),
+        'forwarded': forwarded,
+        'outside': outside,
         'subject': message.get('Subject', ''),
         'date': message.get('Date', ''),
         'parts': parts,
         'attachments': attachments,
-        'strict_encoding': strict_encoding,
-        'sha256': hashlib.sha256(content).hexdigest(),
-    }
+        'strict_encoding': strict_encoding and not outside,
+        'sha256': hashlib.sha256(decode_raw(raw)).hexdigest(),
+    })
 
 
-class Gmail:
+class Gmail(SignInState):
     def __init__(self, store: CredentialStore, service_factory: Callable | None = None):
         self.store = store
         self._factory = service_factory
@@ -190,6 +257,7 @@ class Gmail:
             raise GmailError('Gmail is not connected. Connect it in the AgentGate app.')
         self.store.store(TOKEN_NAME, self._credentials.to_json())
 
+    @remembers_refusal
     def call(self, operation: str, *, before_dispatch: Callable[[], None] | None = None, **arguments) -> dict:
         # googleapiclient's HTTP transport is not thread-safe; serialize calls.
         with self._lock:
@@ -204,11 +272,15 @@ class Gmail:
                 if operation in ('send', 'reply_draft'):
                     arguments['before_dispatch'] = before_dispatch
                 return getattr(self, '_' + operation)(service, **arguments)
-            except RefreshError:
+            except RefreshError as exc:
                 self._credentials = None
                 self._service = None
+                if exc.retryable:  # Google had a problem of its own, so the sign-in may be fine
+                    raise GmailError('Gmail could not be reached. Check your connection.') from None
                 raise GmailError('Google authorization needs renewal. Reconnect Gmail.') from None
             except HttpError as exc:
+                if exc.resp.status == 401:
+                    raise GmailError('Google authorization needs renewal. Reconnect Gmail.') from None
                 raise GmailError(http_error(exc.resp.status)) from None
             except (OSError, TimeoutError, TransportError, httplib2.HttpLib2Error, requests.RequestException):
                 raise GmailError('Gmail could not be reached. Check your connection.') from None
@@ -229,7 +301,16 @@ class Gmail:
         return {'email': email}
 
     def _read(self, service, message_id: str):
-        result = service.users().messages().get(userId='me', id=message_id, format='raw').execute()
+        message = self._described(self._fetch(service, message_id))
+        # Agents get these results too. Only a send review needs what hides inside or between the parts.
+        del message['forwarded'], message['outside']
+        return message
+
+    def _fetch(self, service, message_id: str):
+        return service.users().messages().get(userId='me', id=message_id, format='raw').execute()
+
+    @staticmethod
+    def _described(result: dict) -> dict:
         return {'id': result['id'], 'thread_id': result.get('threadId'),
                 'label_ids': result.get('labelIds', []), **describe_message(result['raw'])}
 
@@ -276,9 +357,16 @@ class Gmail:
         from email.errors import HeaderParseError
         if not isinstance(body, str) or not body.strip() or len(body) > 1000 or '\x00' in body:
             raise ReplyDraftValidationError('Reply body must contain between 1 and 1000 characters.')
-        source = self._read(service, message_id)
+        result = self._fetch(service, message_id)
+        source = self._described(result)
         if {'SENT', 'DRAFT'} & set(source['label_ids']):
             raise ReplyDraftValidationError('Choose a received email; sent messages and drafts cannot be reply sources.')
+        # The description is made for reading, so anything copied into the reply must be the same in the original.
+        originals = _headers(_parse(result['raw']))
+        if any(not _is_text(value) or (name in ('message-id', 'references') and not value.isascii())
+               or (name in ('from', 'reply-to') and _unreadable_words(name, value))
+               for name, value in originals if name in ('from', 'reply-to', 'message-id', 'references')):
+            raise ReplyDraftValidationError('The source has sender or thread headers that cannot be copied exactly.')
         recipients = source['reply_to'] or source['from']
         if any(re.search(r'[\x00-\x1f\x7f]', value) for value in recipients):
             raise ReplyDraftValidationError('The source has an unsafe reply address.')
@@ -362,6 +450,8 @@ class Gmail:
             auth=own_auth,
             json=payload, timeout=30, allow_redirects=False,
         )
+        if response.status_code == 401:
+            raise GmailError('Google authorization needs renewal. Reconnect Gmail.')
         if response.status_code != 200:
             raise GmailError(http_error(response.status_code))
         try:

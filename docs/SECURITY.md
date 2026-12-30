@@ -1,0 +1,43 @@
+# Threat model
+
+AgentGate runs on one person's computer. It assumes an agent may be careless, or tricked by something it read.
+
+## What we protect
+
+- Account sign-ins and API keys in the vault
+- The person's say over what is sent or created in their name
+- Private mail, events and messages
+
+## Who we defend against
+
+| Threat | Defence that must stay |
+| --- | --- |
+| An agent acts beyond its permission | Per-agent rules. Connected accounts and linked APIs check them again just before the call |
+| An agent asks for a key by a name that reads like an action, such as `gmail:send` | Names of actions and rule changes are reserved. No stored key is released under one, so approving an action never hands over a key |
+| An agent pretends to be another | Over HTTP, identity comes from its bearer token, never from what it says. Over STDIO it is set by whoever launches the process, and revoking an agent in the app does not reach it |
+| An agent approves its own request | Agent tokens cannot use the operator API |
+| Text in an email or page carries instructions | It is data. It cannot change a rule or approve anything |
+| A website reaches the local broker through the browser | Host and Origin checks, and no third-party scripts. Email is shown as text |
+| Another program takes AgentGate's port | AgentGate.app and a Mac notification open the page with a one-time proof, never the operator key, and only after the broker has proved itself. The link that a broker started in a terminal opens does hold the key |
+| Someone copies the vault file | Argon2id and AES-256-GCM under the master password |
+| Someone edits the vault file | Each entry is sealed with its name. One that was changed, renamed or swapped does not open, and the broker refuses to start. Removing an entry, or putting back an older copy of the file or of the same entry, is not detected. A file from before this format has no such seal until AgentGate has converted it, which it does at startup unless the file cannot be saved |
+| Someone edits the audit log | Each record is numbered and sealed with a key kept in the vault. [Checking the log](../README.md#checking-for-changes) shows records that were changed, added or removed. It does not prevent the change, and an older copy of the whole log put back while AgentGate is stopped is not detected |
+| Another account on this computer | Files holding secrets or private content are created `0600`, and the vault never takes on its folder's macOS access list. An audit log, vault or folder that already exists keeps its permissions. The broker refuses to start with a vault others can read, through its permissions or a macOS access list, and the terminal prints the command that fixes it. [Correct an old one by hand](background.md#build-and-install). The file recording AUTO or MANUAL is not secret and uses the system default |
+| Two brokers write at once | One broker per store, enforced with a lock |
+
+## Accepted risks
+
+- **Other programs running as the same user.** They can reach what the user can.
+- **An unlocked broker.** It must hold credentials in memory to use them.
+- **An approved action.** The approval screen is the control. Nothing undoes an action after it is sent.
+- **An approved policy.** An agent can propose a rule. If you approve it, it goes ahead of your existing rules, except a deny it overlaps in both scope and hours: a proposed rule can never override a deny. It can still replace a rule that asks. Read the agent, credential and effect before approving.
+- **Approving by text.** If the owner turns it on, anyone who can send from their Apple ID into the paired self-chat can approve. The texts also sync to their other Apple devices. A request the text cannot show in full must be decided in the [dashboard](imessage.md#when-a-text-has-a-code).
+
+The main known gap: by default, an API key not [linked to its API](api-keys.md) is handed to an agent that a rule or the owner allows. Linking a key, or turning on [Never give keys to agents](api-keys.md#never-give-keys-to-agents), stops that from then on, but a key an agent has already seen must also be replaced at its provider.
+
+## Rules
+
+- Keep the broker local. Never put it behind a public address or proxy.
+- The audit log holds no credentials or email content.
+- If a check fails or cannot run, deny or ask the owner. Never allow.
+- Ask the owner before adding an action that skips approval, a new outside service, or a new way to read a stored credential.

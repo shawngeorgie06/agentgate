@@ -21,11 +21,11 @@ class ApiTools(ConnectorTools):
     def __init__(self, broker: Broker, proxy: ApiProxy | None = None):
         super().__init__(broker, proxy or ApiProxy(broker.store, broker.api_links))
 
-    def list_links(self) -> list[dict]:
+    def list_links(self, agent: str) -> list[dict]:
         return [{'credential': name, 'base_url': link.base_url,
                  'methods': list(READ_METHODS) + (['POST', 'PUT', 'PATCH', 'DELETE'] if link.allow_writes else []),
                  'changes_need_approval': link.allow_writes and link.ask_writes}
-                for name, link in self.broker.api_links.all().items()]
+                for name, link in self.broker.api_links.all().items() if not self.access.hard_denied(agent, name)]
 
     async def request(self, agent: str, *, credential: str, method: str, path: str, query: dict | None = None,
                       body: Any = None, request_id: str = '', identity_guard=None) -> dict:
@@ -37,12 +37,14 @@ class ApiTools(ConnectorTools):
             request = validate_request(link, method, path, query, body)
         except ApiError as exc:
             return {'ok': False, 'reason': str(exc)}
-        review = {'credential': credential, **request, 'query': [f'{name}={value}' for name, value in request['query']]}
+        review = {'credential': credential, **request, 'query': [{name: value} for name, value in request['query']]}
         if request['method'] in READ_METHODS:
             return await self.execute(agent, credential, 'request', identity_guard=guard,
                                       details=json.dumps(review, ensure_ascii=True, indent=2, sort_keys=True),
                                       credential=credential, **request)
-        if (link.ask_writes or request_id) and not valid_request_id(request_id):
+        # Anything the operator approves is sent at most once, including when MANUAL mode or a policy asks.
+        asks = link.ask_writes or self.access.will_ask(agent, credential)
+        if (asks or request_id) and not valid_request_id(request_id):
             return {'ok': False, 'reason': REQUEST_ID_RULE}
         return await self.write_once(
             agent, credential, 'request', noun='API',
@@ -60,9 +62,10 @@ def register_api_tools(mcp: FastMCP, broker: Broker, *, tools: ApiTools | None =
     @mcp.tool(name='api.list')
     def api_list(agent: str | None = None) -> dict:
         """List the API keys you can use through api.request, with each address and allowed methods."""
-        if resolve_agent(agent)[0] is None:
+        resolved = resolve_agent(agent)[0]
+        if resolved is None:
             return missing_identity()
-        return {'ok': True, 'data': tools.list_links()}
+        return {'ok': True, 'data': tools.list_links(resolved)}
 
     @mcp.tool(name='api.request')
     async def api_request(credential: str, path: str, method: str = 'GET', query: dict | None = None,

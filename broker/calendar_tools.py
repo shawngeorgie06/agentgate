@@ -1,14 +1,17 @@
 """Trusted identity, policy, and approval boundary for Google Calendar MCP tools."""
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import TYPE_CHECKING
 
 from fastmcp import FastMCP
 
+from broker.access import ACCESS_CHANGED, AccessError
 from broker.connector import REQUEST_ID_RULE, ConnectorTools, agent_resolver, missing_identity, valid_request_id
 from broker.integrations.calendar import (
-    ACCOUNT_NAME, Calendar, CalendarError, event_body, event_id_for, validate_calendar_id,
+    ACCOUNT_NAME, Calendar, CalendarError, event_body, event_changes, event_id_for,
+    validate_calendar_id, validate_event_id,
 )
 
 if TYPE_CHECKING:
@@ -57,6 +60,67 @@ class CalendarTools(ConnectorTools):
             arguments={'calendar_id': calendar_id, 'event_id': event_id_for(agent, request_id), 'body': body},
             guard=guard, denied='Event creation denied or approval timed out.',
             failed='Google Calendar event creation failed.')
+
+    async def change_event(self, agent: str, *, event_id: str, calendar_id: str = 'primary', request_id: str,
+                           identity_guard=None, **changes) -> dict:
+        try:
+            changes = event_changes(**changes)
+        except CalendarError as exc:
+            return {'ok': False, 'reason': str(exc)}
+        return await self._alter(agent, 'change_event', event_id, calendar_id, request_id, identity_guard, changes)
+
+    async def cancel_event(self, agent: str, *, event_id: str, calendar_id: str = 'primary', request_id: str,
+                           identity_guard=None) -> dict:
+        return await self._alter(agent, 'cancel_event', event_id, calendar_id, request_id, identity_guard)
+
+    async def _alter(self, agent: str, operation: str, event_id: str, calendar_id: str, request_id: str,
+                     identity_guard, changes: dict | None = None) -> dict:
+        if not valid_request_id(request_id):
+            return {'ok': False, 'reason': REQUEST_ID_RULE}
+        try:
+            calendar_id, event_id = validate_calendar_id(calendar_id), validate_event_id(event_id)
+        except CalendarError as exc:
+            return {'ok': False, 'reason': str(exc)}
+        denied = ('Event change' if changes else 'Event cancellation') + ' denied or approval timed out.'
+        guard = self.guard(agent, 'calendar:write', identity_guard)
+        # Looking the event up comes before the question, so an agent that may not write must not get that far.
+        if not guard() or self.access.hard_denied(agent, 'calendar:write'):
+            self._audit(agent, 'calendar:write', operation, 'denied')
+            return {'ok': False, 'reason': denied}
+        attempt_key = self.attempt_key(agent, request_id)
+        if attempt_key in self._attempts:
+            return {'ok': False, 'reason': self.already_attempted('event')}
+        account = self._connected_account()
+        if account is None:
+            return {'ok': False, 'reason': 'Google Calendar is not connected. Connect it in the AgentGate app.'}
+
+        def still_allowed():
+            if not guard():
+                raise AccessError(ACCESS_CHANGED)
+        try:
+            found = await asyncio.to_thread(self.calendar.call, 'event_details', before_dispatch=still_allowed,
+                                            calendar_id=calendar_id, event_id=event_id)
+            if changes and 'start' in changes and found['event'].get('end_time_unspecified'):
+                # Google may go on treating the end as a placeholder, so the card would promise an end that is not kept.
+                raise CalendarError('That event has no end time set. Change its time in Google Calendar.')
+        except (AccessError, CalendarError) as exc:
+            self._audit(agent, 'calendar:write', operation, 'failed')
+            return {'ok': False, 'reason': str(exc)}
+        except Exception:
+            self._audit(agent, 'calendar:write', operation, 'failed')
+            return {'ok': False, 'reason': 'Google Calendar could not look up that event.'}
+        # Sent with the version that was looked up: if the event is edited meanwhile, Google refuses.
+        arguments = {'calendar_id': calendar_id, 'event_id': event_id, 'etag': found['etag']}
+        review = {'account': account, 'calendar_id': calendar_id, 'event_id': event_id}
+        if changes:
+            arguments['changes'] = changes
+            review['change_event'] = {'now': found['event'], 'change': changes}
+        else:
+            review['cancel_event'] = found['event']
+        return await self.write_once(
+            agent, 'calendar:write', operation, noun='event', attempt_key=attempt_key, review=review,
+            arguments=arguments, guard=guard, denied=denied, looks_first=True,
+            failed='Google Calendar could not ' + ('change' if changes else 'cancel') + ' the event.')
 
 
 def register_calendar_tools(mcp: FastMCP, broker: Broker, calendar: Calendar | None = None, *,
@@ -107,5 +171,31 @@ def register_calendar_tools(mcp: FastMCP, broker: Broker, calendar: Calendar | N
         return await tools.create_event(resolved, summary=summary, start=start, end=end, time_zone=time_zone,
                                         location=location, description=description, calendar_id=calendar_id,
                                         request_id=request_id, identity_guard=guard)
+
+    @mcp.tool(name='calendar.change_event')
+    async def change_event(event_id: str, request_id: str = '', summary: str | None = None, start: str | None = None,
+                           end: str | None = None, time_zone: str = '', location: str | None = None,
+                           description: str | None = None, calendar_id: str = 'primary',
+                           agent: str | None = None) -> dict:
+        """Change one event after explicit operator approval. Leave out what should stay the same; an empty location or
+        description removes it. To move an event give both start and end, as in calendar.create_event. Events with
+        other people and whole repeating series are refused. Use a new request_id for each change."""
+        resolved, guard = resolve_agent(agent)
+        if resolved is None:
+            return missing_identity()
+        return await tools.change_event(resolved, event_id=event_id, calendar_id=calendar_id, request_id=request_id,
+                                        identity_guard=guard, summary=summary, start=start, end=end,
+                                        time_zone=time_zone, location=location, description=description)
+
+    @mcp.tool(name='calendar.cancel_event')
+    async def cancel_event(event_id: str, request_id: str = '', calendar_id: str = 'primary',
+                           agent: str | None = None) -> dict:
+        """Cancel (delete) one event after explicit operator approval. Events with other people and whole repeating
+        series are refused. Use a new request_id for each cancellation."""
+        resolved, guard = resolve_agent(agent)
+        if resolved is None:
+            return missing_identity()
+        return await tools.cancel_event(resolved, event_id=event_id, calendar_id=calendar_id, request_id=request_id,
+                                        identity_guard=guard)
 
     return tools

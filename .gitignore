@@ -3,7 +3,7 @@ __pycache__/
 .env
 data/credentials.json
 state/mode.json
-logs/audit.log
+logs/audit.log*
 .pytest_cache/
 .venv/
 client_secret*.json

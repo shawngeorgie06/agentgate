@@ -1,0 +1,900 @@
+"""Click through the operator app in a real browser, against the real broker and sample data.
+
+Skipped when Playwright's Chromium is not installed. CI sets AGENTGATE_REQUIRE_BROWSER so they cannot be skipped there.
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import socket
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx2 as httpx
+import pytest
+import uvicorn
+
+from broker import state
+from broker.agent_registry import AgentRegistry
+from broker.dashboard import create_dashboard
+from broker.grants import TemporaryGrants
+from broker.http_auth import create_token_file, token_verifier
+from broker.mcp_server import build_mcp
+from broker.notifier import NotifierError
+from tests.test_gmail import make_tools, pending
+
+REQUIRED = bool(os.environ.get('AGENTGATE_REQUIRE_BROWSER'))
+try:
+    from playwright.async_api import Error as BrowserError, async_playwright, expect
+except ImportError:
+    if REQUIRED:
+        raise
+    pytest.skip('Playwright is not installed', allow_module_level=True)
+
+KEY = 'operator-secret-credential'
+
+
+@asynccontextmanager
+async def opened_app(tmp_path, *, key=KEY, width=1280, notifier=None, fragment=''):
+    broker, gmail, _, tools = make_tools(tmp_path)
+    broker.agent_registry = AgentRegistry(tmp_path / 'agents.sqlite3')
+    broker.agent_registry.register('local-agent')
+    broker.temporary_grants = TemporaryGrants(broker.agent_registry)
+    broker.notifier = notifier
+    create_token_file(str(tmp_path / 'agent-token'))
+    mcp = build_mcp(broker, auth=token_verifier(str(tmp_path / 'agent-token')), gmail_tools=tools,
+                    trusted_agent='local-agent')
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        url = f'http://127.0.0.1:{listener.getsockname()[1]}/app'
+        server = uvicorn.Server(uvicorn.Config(create_dashboard(mcp.http_app(path='/mcp'), broker, tools, KEY),
+                                               lifespan='on', log_level='error', timeout_graceful_shutdown=1))
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with async_playwright() as playwright:
+                try:
+                    browser = await playwright.chromium.launch()
+                except BrowserError as error:
+                    # Any other failure to start is a real problem, not a missing browser.
+                    if REQUIRED or "Executable doesn't exist" not in str(error):
+                        raise
+                    pytest.skip('Chromium is not installed: run "playwright install chromium"')
+                page = await browser.new_page(viewport={'width': width, 'height': 900})
+                page.set_default_timeout(8000)
+                errors = []
+                page.on('pageerror', lambda error: errors.append(str(error)))
+                await page.goto(url + (f'#key={key}{fragment}' if key else ''))
+                yield SimpleNamespace(page=page, broker=broker, gmail=gmail, tools=tools)
+                assert errors == []
+                await browser.close()
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(serving, 10)
+
+
+def sends(gmail):
+    return [call for call in gmail.calls if call[1] == 'send']
+
+
+@pytest.mark.parametrize('button, sent', [('Approve send', 1), ('Reject', 0)])
+async def test_email_is_sent_only_after_clicking_approve(tmp_path, button, sent):
+    async with opened_app(tmp_path) as app:
+        request = asyncio.create_task(app.tools.send_draft('local-agent', 'draft-1'))
+        await pending(app.broker)
+        await app.page.click('[data-view=approvals]')
+        card = app.page.locator('#approval-card')
+        for text in ('Test subject', 'recipient@example.test', 'Hello!', 'local-agent'):
+            await expect(card).to_contain_text(text)
+        await expect(app.page.locator('#approval-badge')).to_have_text('1')
+        assert sends(app.gmail) == []
+        await card.get_by_role('button', name=button).click()
+        result = await asyncio.wait_for(request, 8)
+        assert result['ok'] is bool(sent) and len(sends(app.gmail)) == sent
+        await expect(card).to_contain_text('All clear')
+
+
+@pytest.mark.parametrize('width', [1280, 420])
+async def test_comment_approval_shows_the_whole_text_and_names_hidden_characters(tmp_path, width):
+    body = 'Looks good\u202e <b>not bold</b>\n\n' + 'word ' * 400 + 'the end'
+    review = {'comment': {'account': 'octocat', 'owner': 'octo', 'repo': 'demo', 'number': 7,
+                          'url': 'https://github.com/octo/demo/issues/7', 'body': body}}
+    async with opened_app(tmp_path, width=width) as app:
+        request = asyncio.create_task(app.broker.approvals.submit('local-agent', 'github:write', 30, json.dumps(review)))
+        await app.page.click('[data-view=approvals]')
+        card = app.page.locator('#approval-card')
+        await expect(card.get_by_role('heading')).to_have_text('Comment on octo/demo #7')
+        await expect(card).to_contain_text('octocat')
+        assert await card.locator('.request-details').text_content() == body.replace('\u202e', '[U+202E]')
+        await card.get_by_role('button', name='Approve comment').click()
+        assert await asyncio.wait_for(request, 8) is True
+
+
+@pytest.mark.parametrize('width', [1280, 390])
+async def test_a_calendar_change_shows_what_is_there_now_and_what_would_be(tmp_path, width):
+    async with opened_app(tmp_path, width=width) as app:
+        card = app.page.locator('#approval-card')
+        now = {'summary': 'Dentist', 'start': {'dateTime': '2026-11-20T14:00:00Z', 'timeZone': 'America/New_York'},
+               'end': {'dateTime': '2026-11-20T15:00:00Z', 'timeZone': 'Mars/Base'}, 'location': 'Main St', 'description': 'Bring\u202e forms', 'one_of_a_series': True,
+               'video_call': True, 'attachments': ['notes.pdf']}
+        common = {'account': 'me@example.test', 'calendar_id': 'primary', 'event_id': 'event12345'}
+        change = {'start': {'date': '2026-11-21', 'dateTime': None, 'timeZone': None},
+                  'end': {'date': '2026-11-22', 'dateTime': None, 'timeZone': None}, 'location': ''}
+        ask = lambda extra: asyncio.create_task(app.broker.approvals.submit('local-agent', 'calendar:write', 60, json.dumps({**common, **extra}), True))
+        asked = ask({'change_event': {'now': now, 'change': change}})
+        await expect(card.locator('h2')).to_have_text('Change event: Dentist')
+        for words in ('9:00 AM EST · America/New_York', '2026-11-20T15:00:00Z · Mars/Base', 'me@example.test', 'This date only', '2026-11-21 (all day)', 'Before 2026-11-22 (all day)', 'Main St', 'Location will be', 'event12345', 'a video call', 'notes.pdf', 'Anyone who can see this calendar', 'Bring[U+202E] forms'):
+            await expect(card).to_contain_text(words)
+        assert await card.locator('.changed').count() == 3
+        assert await app.page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        await card.get_by_role('button', name='Approve change').click()
+        assert await asked is True
+        asked = ask({'cancel_event': now})
+        await expect(card.locator('h2')).to_have_text('Cancel event: Dentist')
+        await expect(card).to_contain_text('Bring[U+202E] forms')
+        await card.get_by_role('button', name='Reject').click()
+        assert await asked is False
+
+
+@pytest.mark.parametrize('answered_in', ['another place', 'this page', 'this page during a status check'])
+async def test_a_click_cannot_land_on_a_request_that_just_replaced_another(tmp_path, answered_in):
+    async with opened_app(tmp_path) as app:
+        first = asyncio.create_task(app.broker.approvals.submit('local-agent', 'first-key', 30))
+        second = asyncio.create_task(app.broker.approvals.submit('local-agent', 'second-key', 30))
+        await app.page.click('[data-view=approvals]')
+        card = app.page.locator('#approval-card')
+        await expect(card).to_contain_text('first-key')
+        # Record the button's state the moment the second request appears.
+        await app.page.evaluate('''() => {
+          new MutationObserver((_, observer) => {
+            const card = document.getElementById('approval-card');
+            if (!card.textContent.includes('second-key')) return;
+            window.disabledAtFirst = [...card.querySelectorAll('.actions button')].map(b => b.disabled);
+            const shownAt = performance.now();
+            card.addEventListener('click', () => { window.answerableAfter = performance.now() - shownAt; }, true);
+            observer.disconnect();
+          }).observe(document.getElementById('approval-card'), {childList: true});
+        }''')
+        if answered_in == 'another place':
+            app.broker.approvals.resolve(app.broker.approvals.get_pending(), False)
+        elif answered_in == 'this page':
+            await card.get_by_role('button', name='Reject').click()
+        else:
+            # Hold one status check open while the first request is answered, then let it report the second.
+            held, release = asyncio.Event(), asyncio.Event()
+
+            async def hold(route):
+                held.set()
+                await release.wait()
+                await route.continue_()
+            await app.page.route('**/api/status*', hold)
+            await asyncio.wait_for(held.wait(), 8)
+            await card.get_by_role('button', name='Reject').click()
+            await expect(app.page.locator('#notice')).to_contain_text('Request rejected')
+            release.set()
+        await expect(card).to_contain_text('second-key')
+        assert await app.page.evaluate('window.disabledAtFirst') == [True, True]
+        await card.get_by_role('button', name='Approve access').click()  # waits until it is enabled
+        assert await asyncio.wait_for(asyncio.gather(first, second), 8) == [False, True]
+        assert await app.page.evaluate('window.answerableAfter') >= 950
+
+
+async def test_the_focus_moves_on_when_its_button_goes_away(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, card = app.page, app.page.locator('#approval-card')
+        asks = [asyncio.create_task(app.broker.approvals.submit('local-agent', name)) for name in ('first-key', 'second-key')]
+        for ask in asks:
+            reject = card.get_by_role('button', name='Reject')
+            await expect(reject).to_be_enabled()
+            await reject.press('Enter')
+            assert await ask is False
+            # The next request, or the words that nothing is left. Never one of its buttons.
+            await expect(card.locator('h2, .empty')).to_be_focused()
+        await expect(card.locator('.empty')).to_be_focused()
+        await page.click('[data-view=agents]')
+        await page.locator('.agent-card').get_by_role('button', name='Remove access').press('Enter')
+        await page.locator('#confirm-revoke').press('Enter')
+        await expect(page.locator('#agents-view h2').first).to_be_focused()
+
+
+async def test_the_focus_follows_a_confirmation_that_opens_on_the_page(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page = app.page
+        await page.route('**/api/imessage', lambda route: route.fulfill(json={'ok': True, 'data': {
+            'available': True, 'enabled': False, 'paired': True, 'running': False, 'approvals': False, 'connected': False,
+            'agent': {'id': 'local-agent', 'name': 'local-agent'}, 'model': {'available': True}, 'pairing': None, 'recent': [],
+            'style': {'messages': 0, 'learning': True, 'needed': 5}, 'error': None, 'grant_path': None}}))
+        await page.click('[data-view=agents]')
+        await page.click('[data-view=imessage]')
+        await page.get_by_role('button', name='Unpair…').press('Enter')
+        await expect(page.locator('.imessage-confirm')).to_be_focused()
+        await page.get_by_role('button', name='Keep paired').press('Enter')
+        await expect(page.get_by_role('button', name='Unpair…')).to_be_focused()
+        # Anything else that is only hidden leaves the focus on the heading.
+        await page.evaluate("document.activeElement.parentElement.hidden = true")
+        await expect(page.locator('#imessage-view h2')).to_be_focused()
+
+
+async def test_an_expired_request_leaves_the_screen(tmp_path):
+    async with opened_app(tmp_path) as app:
+        await app.page.click('[data-view=approvals]')
+        card = app.page.locator('#approval-card')
+        await expect(card).to_contain_text('All clear')
+        request = asyncio.create_task(app.broker.approvals.submit('local-agent', 'short-lived', 6))
+        await expect(card).to_contain_text('Expires if unanswered')
+        with pytest.raises(asyncio.TimeoutError):
+            await request
+        await expect(card).to_contain_text('All clear')
+        await expect(card.get_by_role('button')).to_have_count(0)
+
+
+async def test_mode_button_switches_and_cancels_waiting_requests(tmp_path):
+    async with opened_app(tmp_path) as app:
+        label = app.page.locator('#mode-label')
+        await expect(label).to_have_text('Agents follow your saved permissions')
+        waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'some-key', 30))
+        await expect(app.page.locator('#approval-badge')).to_have_text('1')
+        await app.page.click('[data-view=agents]')
+        await app.page.click('#mode-button')
+        await expect(label).to_have_text('Agents ask you every time')
+        assert await asyncio.wait_for(waiting, 8) is False
+        assert state.read_mode(app.broker.config.state_path) == 'manual'
+
+
+async def test_permissions_change_only_after_the_review_is_confirmed(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, policies = app.page, app.broker.config.policies_path
+        before = open(policies, 'rb').read()
+        await page.click('[data-view=agents]')
+        await page.click('[data-view=permissions]')
+        view = page.locator('#permissions-view')
+        await view.get_by_role('radio', name='GitHub').check()
+        read = view.get_by_role('group', name='Read repositories, files, issues and pull requests')
+        write = view.get_by_role('group', name='Create issues and comments')
+        # Writes can never be allowed without asking.
+        await expect(write.get_by_role('radio')).to_have_count(2)
+        await read.get_by_role('radio', name='Allow').check()
+        await write.get_by_role('radio', name='Never').check()
+        save, dialog = view.get_by_role('button', name='Review changes'), view.locator('dialog')
+        await save.click()
+        await expect(dialog).to_contain_text('local-agent and GitHub, at all times')
+        await expect(dialog).to_contain_text('come before every earlier rule for local-agent and GitHub, even one that says never')
+        assert await dialog.locator('dt, dd').all_text_contents() == [
+            'Read repositories, files, issues and pull requests', 'Allow', 'Create issues and comments', 'Never']
+        await dialog.get_by_role('button', name='Cancel').click()
+        assert open(policies, 'rb').read() == before
+        await save.click()
+        await dialog.get_by_role('button', name='Save permissions').click()
+        await expect(page.locator('#notice')).to_contain_text('Permissions saved')
+        assert app.broker.engine.evaluate('local-agent', 'github:read').auto_approve is True
+        write = app.broker.engine.evaluate('local-agent', 'github:write')
+        assert not write.auto_approve and not write.escalate
+
+
+async def test_an_agent_is_added_and_described_in_plain_words(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page = app.page
+        await page.click('[data-view=agents]')
+        first = page.locator('.agent-card', has_text='local-agent')
+        await expect(first).to_contain_text('Read Gmail, work on Gmail drafts')
+        await page.click('#agent-register summary')
+        await page.fill('#agent-form [name=name]', 'research-helper')
+        await page.select_option('#agent-form [name=ttl_hours]', '24')
+        await page.get_by_role('button', name='Add agent').click()
+        await expect(page.locator('#registration-result')).to_contain_text('research-helper')
+        card = page.locator('.agent-card', has_text='research-helper')
+        await expect(card).to_be_visible()
+        agent = next(row for row in app.broker.agent_registry.list_agents() if row['name'] == 'research-helper')
+        assert (datetime.datetime.fromisoformat(agent['expires_at']) - datetime.datetime.fromisoformat(agent['created_at'])).days == 1
+        # Its button opens the permissions of that agent, not of the first one.
+        await card.get_by_role('button', name='Permissions').press('Enter')
+        await expect(page.locator('#permissions-view select')).to_have_value(agent['id'])
+        await expect(page.locator('#permissions-view h2').first).to_be_focused()
+        await page.click('[data-view=agents]')
+        await card.get_by_role('button', name='Remove access').click()
+        await page.click('#confirm-revoke')
+        await page.get_by_text('1 without access').click()
+        await expect(page.locator('.past .agent-card')).to_contain_text('Removed')
+        await expect(page.locator('.past .agent-card').get_by_role('button')).to_have_count(0)
+
+
+async def test_the_agents_page_follows_a_change_of_mode(tmp_path):
+    async with opened_app(tmp_path) as app:
+        await app.page.click('[data-view=agents]')
+        card = app.page.locator('.agent-card')
+        await expect(card.locator('.detail-value').first).to_contain_text('Read Gmail')
+        await app.page.click('#mode-button')
+        await expect(card.locator('.detail-value').first).to_have_text('Nothing')
+        await expect(card.locator('.detail-value').nth(1)).to_contain_text('Read Gmail')
+        await app.page.click('#mode-button')
+        await expect(card.locator('.detail-value').first).to_contain_text('Read Gmail')
+
+
+async def test_temporary_access_is_granted_and_revoked(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, view = app.page, app.page.locator('#grants-view')
+        agent_id = app.broker.agent_registry.list_agents()[0]['id']
+        await page.click('[data-view=agents]')
+        await page.click('[data-view=grants]')
+        await view.locator('[name=resource]').select_option('github:write')
+        # Writes can never be granted without asking.
+        assert await view.locator('[name=permission] option').all_text_contents() == ['Ask me each time']
+        await view.locator('[name=resource]').select_option('github:read')
+        await view.locator('[name=permission]').select_option('allow')
+        await expect(view).to_contain_text('still asks while you have agents ask you every time')
+        await view.get_by_role('button', name='Review').click()
+        await expect(view.locator('dialog')).to_contain_text('Without asking, unless agents ask you every time')
+        assert app.broker.temporary_grants.active_grant(agent_id, 'github:read') is None
+        await view.locator('dialog .primary').click()
+        revoke = view.get_by_role('button', name='End now')
+        await expect(revoke).to_be_visible()
+        assert app.broker.temporary_grants.active_grant(agent_id, 'github:read') is not None
+        await revoke.click()
+        await view.get_by_role('button', name='End access').click()
+        await expect(revoke).to_have_count(0)
+        assert app.broker.temporary_grants.active_grant(agent_id, 'github:read') is None
+
+
+@pytest.mark.parametrize('key', [None, 'wrong-key'])
+async def test_without_the_right_key_nothing_is_shown(tmp_path, key):
+    async with opened_app(tmp_path, key=key) as app:
+        waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'private-name', 30))
+        await expect(app.page.locator('#notice')).to_be_visible()
+        await app.page.wait_for_timeout(1500)
+        assert 'private-name' not in await app.page.content()
+        assert app.page.url.endswith('/app')  # the key never stays in the address
+        waiting.cancel()
+
+
+async def test_mac_notifications_are_switched_in_approvals_and_problems_are_shown(tmp_path):
+    class Notifier:
+        value, refuse, ask = {'enabled': False, 'problem': None}, True, True
+
+        def status(self):
+            return self.value
+
+        async def enable(self):
+            if self.refuse:
+                self.value = {'enabled': False, 'problem': 'macOS is blocking them.'}
+                raise NotifierError('macOS is blocking them.')
+            if self.ask:
+                self.value = {'enabled': False, 'asking': True, 'problem': 'macOS is asking you.'}
+                return self.value
+            self.value = {'enabled': True, 'problem': None}
+            return self.value
+
+        async def disable(self):
+            self.value = {'enabled': False, 'problem': None}
+            return self.value
+
+    notifier = Notifier()
+    # A click on a notification opens the page straight at Approvals.
+    async with opened_app(tmp_path, notifier=notifier, fragment='&view=approvals') as app:
+        button, notice = app.page.locator('#notify-button'), app.page.locator('#notice')
+        await expect(button).to_have_text('Turn on Mac notifications')
+        # How to answer macOS is there before it asks, and gives way to what is wrong.
+        how, problem = app.page.locator('#notify-how'), app.page.locator('#notify-problem')
+        await expect(how).to_be_visible()
+        await expect(how).to_contain_text('Options, then Allow')
+        await button.click()
+        await expect(notice).to_have_text('macOS is blocking them.')
+        await expect(button).to_have_text('Turn on Mac notifications')
+        await expect(problem).to_have_text('macOS is blocking them.')
+        await expect(how).to_be_hidden()
+        # The same refusal again must still look like something happened.
+        await app.page.evaluate('''() => { window.said = []; new MutationObserver(() => said.push(document.querySelector('#notice').textContent))
+          .observe(document.querySelector('#notice'), {childList: true}); }''')
+        await button.click()
+        await expect(button).to_be_enabled()
+        assert await app.page.evaluate('said') == ['Asking macOS…', 'macOS is blocking them.']
+        # Only the answer is held back, never the request: the page may be closed or reloaded meanwhile.
+        await app.page.evaluate('''() => { const send = window.fetch; window.fetch = (...all) => {
+          if (String(all[0]).includes('mac-notifications')) window.sent = document.querySelector('#notice').textContent;
+          return send(...all); }; }''')
+        await button.click()
+        await expect(button).to_be_enabled()
+        assert await app.page.evaluate('sent') == 'macOS is blocking them.'  # before the page said that it asks
+        notifier.refuse = False
+        await button.click()
+        await expect(notice).to_have_text('macOS is asking you.')
+        await expect(app.page.locator('#notify-problem')).to_have_text('macOS is asking you.')
+        await expect(app.page.locator('#notify-how')).to_be_hidden()
+        await expect(button).to_have_text('Cancel Mac notifications')
+        await button.click()
+        await expect(notice).to_have_text('Mac notifications are off.')
+        await expect(button).to_have_text('Turn on Mac notifications')
+        await button.click()
+        await expect(button).to_have_text('Cancel Mac notifications')
+        # The owner answers macOS later: the page follows without another click.
+        notifier.value = {'enabled': True, 'problem': None}
+        await expect(button).to_have_text('Turn off Mac notifications')
+        await expect(notice).to_contain_text('even when this page is closed')
+        await button.click()
+        await expect(notice).to_have_text('Mac notifications are off.')
+        notifier.ask = False
+        await button.click()
+        await expect(button).to_have_text('Turn off Mac notifications')
+        notifier.value = {'enabled': True, 'problem': 'Allow them in System Settings.'}
+        await expect(app.page.locator('#notify-problem')).to_have_text('Allow them in System Settings.')
+        await button.click()
+        await expect(button).to_have_text('Turn on Mac notifications')
+        await expect(app.page.locator('#notify-problem')).to_be_hidden()
+
+
+async def test_mac_notifications_replace_the_ones_the_browser_shows(tmp_path):
+    notifier = SimpleNamespace(value=None)
+    notifier.status = lambda: notifier.value
+    async with opened_app(tmp_path, notifier=notifier) as app:
+        await app.page.evaluate("""() => {
+          window.open_cards = 0;
+          window.Notification = class { static permission = 'granted';
+            constructor() { window.open_cards++; } close() { window.open_cards--; } };
+          document.hasFocus = () => false;
+          localStorage.setItem('agentgate-notify', 'on');
+        }""")
+
+        async def cards(count):
+            async with asyncio.timeout(8):
+                while await app.page.evaluate('window.open_cards') != count:
+                    await asyncio.sleep(0.05)
+        request = asyncio.create_task(app.broker.approvals.submit('local-agent', 'some-key', 30))
+        await cards(1)
+        # With the Mac app installed, the browser's own can still be turned off.
+        button = app.page.locator('#notify-button')
+        notifier.value = {'enabled': False, 'problem': None}
+        await app.page.click('[data-view=approvals]')
+        await expect(button).to_have_text('Turn off desktop notifications')
+        await button.click()
+        await expect(button).to_have_text('Turn on Mac notifications')
+        assert await app.page.evaluate("localStorage.getItem('agentgate-notify')") == 'off'
+        await app.page.evaluate("localStorage.setItem('agentgate-notify', 'on')")
+        notifier.value = {'enabled': True, 'problem': None}
+        await cards(0)
+        assert await app.page.evaluate("localStorage.getItem('agentgate-notify')") == 'off'
+        app.broker.approvals.resolve(app.broker.approvals.get_pending(), False)
+        await request
+
+
+async def test_the_broker_proves_who_it_is_with_its_real_port(tmp_path):
+    async with opened_app(tmp_path) as app:
+        port, nonce = int(app.page.url.split(':')[2].split('/')[0]), 'ab' * 16
+        async with httpx.AsyncClient() as client:
+            # A program on another port that passes the question on gets an answer for this port, which is refused.
+            reply = await client.get(f'http://127.0.0.1:{port}/api/identity?nonce={nonce}', headers={'Host': '127.0.0.1:9999'})
+        code = reply.json()['code']
+        proof = hmac.new(KEY.encode(), f'agentgate-identity:{port}:{nonce}:{code}'.encode(), hashlib.sha256).hexdigest()
+        assert reply.json() == {'ok': True, 'code': code, 'proof': proof}
+
+
+async def test_a_notification_opens_the_page_once_without_the_key(tmp_path):
+    async with opened_app(tmp_path, key=None) as app:
+        port = int(app.page.url.split(':')[2].split('/')[0])
+        base = f'http://127.0.0.1:{port}'
+        async with httpx.AsyncClient() as client:
+            code = (await client.get(f'{base}/api/identity', params={'nonce': 'cd' * 16})).json()['code']
+            proof = hmac.new(KEY.encode(), f'agentgate-open:{port}:{code}'.encode(), hashlib.sha256).hexdigest()
+            link = f'{base}/app#open={code}.{proof}&view=approvals'
+            await app.page.goto('about:blank')
+            await app.page.goto(link)
+            await expect(app.page.locator('#approvals-view')).to_be_visible()
+            await expect(app.page.locator('#notice')).to_be_hidden()
+            assert app.page.url == f'{base}/app'
+            assert await app.page.evaluate("sessionStorage.getItem('agentgate-operator')") == KEY
+            # The same link again opens nothing in a window without the key.
+            other = await (await app.page.context.browser.new_context()).new_page()
+            await other.goto(link)
+            await expect(other.locator('#notice')).to_contain_text('operator launcher')
+            assert await other.evaluate("sessionStorage.getItem('agentgate-operator')") is None
+            assert (await client.post(f'{base}/api/open', headers={'X-AgentGate-Open': f'{code}.{proof}'})).status_code == 401
+
+
+async def test_an_old_status_does_not_undo_a_click_on_mac_notifications(tmp_path):
+    class Notifier:
+        value = {'enabled': False, 'asking': False, 'problem': None}
+
+        def status(self):
+            return self.value
+
+        async def enable(self):
+            self.value = {**self.value, 'enabled': True}
+            return self.value
+
+    async with opened_app(tmp_path, notifier=Notifier(), fragment='&view=approvals') as app:
+        button = app.page.locator('#notify-button')
+        await expect(button).to_have_text('Turn on Mac notifications')
+        held, release, answered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def hold(route):
+            if held.is_set():
+                return await route.continue_()
+            old = await route.fetch()
+            held.set()
+            await release.wait()
+            await route.fulfill(response=old)
+            answered.set()
+        await app.page.route('**/api/status*', hold)
+        await asyncio.wait_for(held.wait(), 8)
+        await button.click()
+        await expect(button).to_have_text('Turn off Mac notifications')
+        await app.page.evaluate("""() => { window.labels = [];
+          new MutationObserver(() => labels.push(document.querySelector('#notify-button').textContent))
+            .observe(document.querySelector('#notify-button'), {childList: true}); }""")
+        release.set()
+        await asyncio.wait_for(answered.wait(), 8)
+        await asyncio.sleep(0.5)
+        assert await app.page.evaluate('labels') == []
+        await app.page.unroute_all(behavior='wait')
+
+
+GAPS = """() => [...document.querySelectorAll('.map-gate')].length - 1"""
+
+
+async def test_the_map_shows_what_agents_may_do_and_opens_waiting_requests(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, card = app.page, app.page.locator('#approval-card')
+        # local-agent may read everything without asking, but only the sample mail is connected:
+        # one gap in the gate, and one line through it.
+        await expect(page.locator('.map-agent')).to_have_text('local-agent')
+        await expect(page.locator('.map-line')).to_have_count(3)
+        await expect(page.locator('.map-agent')).to_have_attribute('aria-label', 'local-agent. May use without asking: Gmail. Asks first: Gmail.')
+        assert await page.evaluate(GAPS) == 1
+        first = asyncio.create_task(app.broker.approvals.submit('local-agent', 'gmail:send', 30))
+        second = asyncio.create_task(app.broker.approvals.submit('local-agent', 'a-key', 30))
+        labels = page.locator('.map-request')
+        await expect(labels).to_have_count(2)
+        await expect(labels.nth(1)).to_contain_text('a-key')
+        await expect(page.locator('.map-service', has_text='API keys')).to_be_visible()
+        # A label opens its request from any page, and answers nothing.
+        await page.click('[data-view=activity]')
+        await labels.nth(1).click()
+        await expect(page.locator('#approvals-view')).to_be_visible()
+        await expect(card).to_contain_text('a-key')
+        await expect(labels.nth(1)).to_have_attribute('aria-pressed', 'true')
+        assert not first.done() and not second.done()
+        await card.get_by_role('button', name='Approve access').click()
+        assert await asyncio.wait_for(second, 8) is True
+        await expect(labels).to_have_count(1)
+        # Asking every time closes the gate at once, even when the access cannot be loaded again.
+        await page.click('[data-view=agents]')
+        await page.route('**/api/access', lambda route: route.abort())
+        await page.click('#mode-button')
+        assert await asyncio.wait_for(first, 8) is False
+        await expect(page.locator('.map-caption')).to_have_text('Asking you every time')
+        await expect(page.locator('.map-gate')).to_have_count(1)
+
+
+async def test_the_map_moves_when_an_agent_uses_its_access(tmp_path):
+    async with opened_app(tmp_path) as app:
+        line = app.page.locator('.map-line').nth(1)
+        await expect(line).to_be_attached()
+        await app.page.wait_for_function("() => performance.getEntriesByType('resource').some(e => e.name.endsWith('/api/access'))")
+        before = await line.get_attribute('d')
+        assert (await app.tools.execute('local-agent', 'gmail:read', 'search', query='x'))['ok']
+        await expect(line).not_to_have_attribute('d', before, timeout=12000)
+        await expect(line).to_have_attribute('d', before)
+
+
+async def test_a_phone_shows_the_request_without_scrolling_sideways(tmp_path):
+    async with opened_app(tmp_path, width=375) as app:
+        app.broker.agent_registry.register('other-agent')
+        waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'some-key', 30))
+        await expect(app.page.locator('.map-request')).to_have_count(1)
+        await expect(app.page.locator('.map-agent')).to_have_text('local-agent')  # only who is waiting
+        assert await app.page.evaluate('document.documentElement.scrollWidth') == 375
+        assert (await app.page.get_by_role('button', name='Approve access').bounding_box())['y'] < 900
+        waiting.cancel()
+
+
+async def test_every_waiting_request_can_be_chosen_on_the_map(tmp_path):
+    async with opened_app(tmp_path) as app:
+        for number in range(7):
+            app.broker.agent_registry.register(f'agent-{number}')
+        waiting = [asyncio.create_task(app.broker.approvals.submit(f'agent-{number}', f'key-{number}', 30)) for number in range(7)]
+        await expect(app.page.locator('.map-request')).to_have_count(7)
+        more = app.page.locator('.map-more')
+        await expect(more).to_have_text('1 more agent')  # the one that is not waiting
+        await expect(app.page.locator('.map-agent')).to_have_count(7)
+        await more.press('Enter')
+        await expect(app.page.locator('.map-agent')).to_have_count(8)
+        await expect(app.page.locator('#map')).to_be_focused()
+        # Read aloud, each button also says who asks.
+        await app.page.get_by_role('button', name='agent-6: key-6').click()
+        await expect(app.page.locator('#approval-card')).to_contain_text('key-6')
+        for task in waiting:
+            task.cancel()
+
+
+async def test_without_the_access_the_map_shows_requests_but_no_access(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, agent = app.page, app.page.locator('.map-agent')
+        await expect(page.locator('.map-gate')).to_have_count(2)
+        await page.route('**/api/access', lambda route: route.abort())
+        waiting = [asyncio.create_task(app.broker.approvals.submit('local-agent', name, 30)) for name in ('first-key', 'gmail:send')]
+        await expect(page.locator('.map-gate')).to_have_count(1, timeout=12000)
+        await expect(agent).to_have_text('local-agent')
+        assert await agent.get_attribute('aria-label') is None
+        await page.reload()
+        await expect(page.locator('.map-request')).to_have_count(2)
+        await page.locator('.map-request', has_text='Send an email').click()
+        await expect(page.locator('#approval-card')).to_contain_text('gmail:send')
+        for task in waiting:
+            task.cancel()
+
+
+async def test_a_revoked_agent_leaves_the_map(tmp_path):
+    async with opened_app(tmp_path) as app:
+        await expect(app.page.locator('.map-agent')).to_have_count(1)
+        await app.page.click('[data-view=agents]')
+        await app.page.get_by_role('button', name='Remove access').click()
+        await app.page.click('#confirm-revoke')
+        await expect(app.page.locator('.map-agent')).to_have_count(0, timeout=3000)
+        await expect(app.page.locator('.map-empty')).to_contain_text('No agents yet')
+
+
+async def test_out_of_reach_the_map_shows_no_access(tmp_path):
+    async with opened_app(tmp_path) as app:
+        gate = app.page.locator('.map-gate')
+        await expect(gate).to_have_count(2)
+        await app.page.route('**/api/*', lambda route: route.abort())
+        await expect(gate).to_have_count(1)
+        await expect(app.page.locator('#connection-label')).to_contain_text('Not connected')
+        # Opening another page does not bring it back while the status check still fails.
+        await app.page.unroute_all(behavior='wait')
+        await app.page.route('**/api/status*', lambda route: route.abort())
+        await expect(app.page.locator('#connection-label')).to_contain_text('Not connected')
+        await app.page.click('[data-view=activity]')
+        await app.page.wait_for_timeout(2500)
+        await expect(gate).to_have_count(1)
+        await app.page.unroute_all(behavior='wait')
+        await expect(gate).to_have_count(2)
+
+
+async def test_the_map_waits_for_the_first_status_check(tmp_path):
+    async with opened_app(tmp_path) as app:
+        release = asyncio.Event()
+
+        async def hold(route):
+            await release.wait()
+            await route.continue_()
+        await app.page.route('**/api/status*', hold)
+        await app.page.reload()
+        await app.page.wait_for_timeout(1500)
+        await expect(app.page.locator('#connection-label')).to_have_text('Connecting…')
+        await expect(app.page.locator('.map-line')).to_have_count(0)
+        release.set()
+        await expect(app.page.locator('.map-gate')).to_have_count(2)
+
+
+async def test_an_agent_cannot_break_the_map_with_the_name_of_a_key(tmp_path):
+    async with opened_app(tmp_path) as app:
+        names = ['constructor', '__proto__:x', 'toString', 'gmail:custom', 'github']
+        waiting = [asyncio.create_task(app.broker.approvals.submit('local-agent', name, 30)) for name in names]
+        labels = app.page.locator('.map-request')
+        await expect(labels).to_have_count(5)
+        await expect(app.page.locator('.map-service', has_text='API keys')).to_have_count(1)
+        # Every line ends beside "API keys", also for the keys named like a service.
+        assert await app.page.locator('.map-ahead').evaluate_all('''paths => {
+            const keys = [...document.querySelectorAll('.map-service')].find(item => item.textContent === 'API keys');
+            return paths.filter(path => Math.abs(path.getPointAtLength(path.getTotalLength()).y - parseFloat(keys.style.top)) < 30).length === 5;
+        }''')
+        for number, name in enumerate(names):
+            await expect(labels.nth(number)).to_contain_text(name)
+        await labels.nth(2).click()
+        await expect(app.page.locator('#approval-card')).to_contain_text('toString')
+        for task in waiting:
+            task.cancel()
+
+
+async def test_a_stalled_refresh_clears_old_access_while_an_unknown_agent_waits(tmp_path):
+    async with opened_app(tmp_path) as app:
+        gate = app.page.locator('.map-gate')
+        await expect(gate).to_have_count(2)
+        await app.page.route('**/api/access', lambda route: None)  # never answered
+        waiting = asyncio.create_task(app.broker.approvals.submit('new-agent', 'some-key', 60))
+        await expect(app.page.locator('.map-request')).to_have_count(1)
+        # Opening other pages asks again each time, which must not put off the end of the wait.
+        for view in ('activity', 'approvals') * 2:
+            await app.page.click(f'[data-view={view}]')
+            await app.page.wait_for_timeout(3500)
+        await expect(app.page.locator('.map-agent', has_text='local-agent')).to_have_count(0, timeout=2000)
+        waiting.cancel()
+
+
+async def test_old_access_goes_in_time_when_the_status_check_stalls_too(tmp_path):
+    async with opened_app(tmp_path) as app:
+        gate = app.page.locator('.map-gate')
+        await expect(gate).to_have_count(2)
+        await app.page.route('**/api/access', lambda route: None)  # never answered
+        await app.page.click('[data-view=activity]')
+        await app.page.wait_for_timeout(5000)
+        await app.page.route('**/api/status*', lambda route: None)
+        await app.page.click('[data-view=approvals]')
+        await expect(gate).to_have_count(1, timeout=6500)  # before either of these two gives up by itself
+
+
+async def test_the_focus_stays_on_the_map_when_an_agent_stops_being_a_button(tmp_path):
+    async with opened_app(tmp_path) as app:
+        waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'some-key', 60))
+        await expect(app.page.locator('.map-request')).to_have_count(1)
+        await app.page.locator('button.map-agent').focus()
+        await app.page.route('**/api/access', lambda route: route.abort())
+        await expect(app.page.locator('button.map-agent')).to_have_count(0, timeout=12000)
+        await expect(app.page.locator('#map')).to_be_focused()
+        waiting.cancel()
+
+
+async def test_access_that_goes_away_does_not_wait_for_a_movement(tmp_path):
+    async with opened_app(tmp_path) as app:
+        assert await app.page.evaluate("""async () => {
+            const {createMap} = await import('/app/map.js');
+            const target = document.createElement('div'); target.style.width = '900px'; document.body.append(target);
+            const map = createMap(target, {}), agents = [{id: 'worker', name: 'worker', access: {'gmail:read': 'allow'}}];
+            const gates = () => target.querySelectorAll('.map-gate').length, counts = [];
+            map.update({agents, services: [{id: 'gmail', label: 'Gmail', connected: true}], known: true, mode: 'auto', waiting: []});
+            const line = target.querySelector('.map-line'), rest = line.getAttribute('d');
+            map.used('worker', 'gmail:send');  // approved, so not through the gap for reading
+            await new Promise(done => setTimeout(done, 200));
+            if (line.getAttribute('d') !== rest) return 'moved for an approved send';
+            counts.push(gates()); map.used('worker', 'gmail:read');
+            await new Promise(done => setTimeout(done, 200));
+            map.update({agents: [], services: [], known: false}); counts.push(gates());
+            await new Promise(done => setTimeout(done, 300)); counts.push(gates());
+            return counts;
+        }""") == [2, 1, 1]
+
+
+async def test_choosing_a_request_on_a_phone_brings_it_into_view(tmp_path):
+    async with opened_app(tmp_path, width=375) as app:
+        page = app.page
+        waiting = [asyncio.create_task(app.broker.approvals.submit(f'agent-{number}', f'key-{number}', 60)) for number in range(20)]
+        await expect(page.locator('.map-request')).to_have_count(20)
+        heading = page.locator('#approval-card h2')
+        assert (await heading.bounding_box())['y'] > 900
+        await page.locator('.map-request', has_text='key-1').first.click()
+        await expect(heading).to_be_focused()
+        await expect(heading).to_be_in_viewport()
+        await expect(page.locator('#approval-card')).to_contain_text('key-1')
+        # A second tap where the page just moved must not answer it.
+        assert await page.locator('#approval-card .actions button').evaluate_all('buttons => buttons.every(b => b.disabled)')
+        await expect(page.get_by_role('button', name='Approve access')).to_be_enabled()
+        for task in waiting:
+            task.cancel()
+
+
+async def test_waiting_requests_can_be_reviewed_with_the_keyboard_and_without_the_map(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, card = app.page, app.page.locator('#approval-card')
+        waiting = [asyncio.create_task(app.broker.approvals.submit('local-agent', name, 60)) for name in ('first-key', 'second-key')]
+        await page.locator('.map-request', has_text='second-key').press('Enter')
+        await expect(card).to_contain_text('second-key')
+        await expect(card.locator('h2')).to_be_focused()
+        await expect(page.locator('#queue')).to_contain_text('2 requests are waiting.')
+        await page.click('#queue-next')
+        await expect(card).to_contain_text('first-key')
+        await expect(card.locator('h2')).to_be_focused()
+        await page.get_by_role('button', name='Reject').click()
+        await expect(page.locator('#queue-next')).to_be_hidden()
+        await expect(page.get_by_role('status').filter(has_text='1 request is waiting.')).to_have_count(1)
+        await expect(card).to_contain_text('second-key')
+        for task in waiting:
+            task.cancel()
+
+
+async def test_a_waiting_key_does_not_hide_what_else_the_agent_asks_for(tmp_path):
+    async with opened_app(tmp_path) as app:
+        app.broker.set_mode('manual')
+        service = app.page.locator('.map-ahead')
+        await expect(service).to_have_count(1)  # Gmail
+        waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'some-key', 60))
+        await expect(app.page.locator('.map-request')).to_have_count(1)
+        await expect(service).to_have_count(2)  # the key and Gmail
+        waiting.cancel()
+
+
+@pytest.mark.parametrize('status, error', [('unavailable', 'GitHub account status could not be checked.'),
+                                           ('needs_reconnect', 'GitHub authorization needs renewal.')])
+async def test_a_service_that_could_not_be_checked_is_not_called_connected(tmp_path, status, error):
+    async with opened_app(tmp_path) as app:
+        await app.page.route('**/api/connections', lambda route: route.fulfill(json={'ok': True, 'data': {'services': [
+            {'service': 'github', 'status': status, 'account': {'login': 'octocat'},
+             'agents': [{'name': 'reader', 'permissions': {'github:read': 'allow'}, 'temporary_grants': []}], 'reconnecting': False,
+             'error': error}]}}))
+        await app.page.click('[data-view=agents]')
+        await app.page.click('[data-view=connections]')
+        card = app.page.locator('.connection-card')
+        await expect(card).to_contain_text(error + ' The saved account is octocat.')
+        await expect(card).not_to_contain_text('Connected as')
+        await expect(card).to_contain_text('Once it works again, these agents may use it or ask to: reader.')
+
+
+async def test_changing_a_connected_account_needs_a_tick_and_connecting_the_first_does_not(tmp_path):
+    async with opened_app(tmp_path) as app:
+        service = {'agents': [{'name': 'reader', 'permissions': {'gmail:read': 'allow'}, 'temporary_grants': []},
+                              {'name': 'sender', 'permissions': {'gmail:draft': 'deny', 'gmail:send': 'ask'}, 'temporary_grants': []},
+                              {'name': 'nobody', 'permissions': {'gmail:read': 'deny'}, 'temporary_grants': []}], 'reconnecting': False}
+        await app.page.route('**/api/connections', lambda route: route.fulfill(json={'ok': True, 'data': {'services': [
+            {**service, 'service': 'gmail', 'status': 'connected', 'account': {'email': 'me@example.test'}},
+            {**service, 'service': 'calendar', 'status': 'disconnected', 'account': None}]}}))
+        await app.page.click('[data-view=agents]')
+        await app.page.click('[data-view=connections]')
+        gmail, calendar = app.page.locator('.connection-card').first, app.page.locator('.connection-card').last
+        await expect(gmail).to_contain_text('Connected as me@example.test')
+        await expect(gmail).to_contain_text('Agents that may use it or ask to: reader.')
+        await gmail.get_by_text('Sign in again or change the account').click()
+        connect = gmail.get_by_role('button', name='Connect Gmail', exact=True)
+        await expect(connect).to_be_disabled()
+        await gmail.get_by_role('checkbox').check()
+        await expect(connect).to_be_enabled()
+        async with app.page.expect_request('**/api/gmail-reconnect') as sent:
+            await app.page.route('**/api/gmail-reconnect', lambda route: route.fulfill(status=400, json={'ok': False, 'reason': 'Stopped here'}))
+            await connect.click()
+        assert (await sent.value).post_data_json == {'replace': True}
+        await expect(calendar.get_by_role('button', name='Connect Google Calendar')).to_be_enabled()
+        await expect(calendar.get_by_role('button', name='Disconnect')).to_have_count(0)
+
+
+async def test_checking_the_log_says_what_was_changed(tmp_path):
+    async with opened_app(tmp_path) as app:
+        for name in ('gmail:read', 'gmail:send', 'gmail:draft'):
+            app.tools.audit('local-agent', name, 'rule', 'auto', 'denied')
+        await app.page.click('[data-view=activity]')
+        check, result = app.page.get_by_role('button', name='Check the whole log for changes'), app.page.locator('#activity-result')
+        await check.click()
+        await expect(result).to_contain_text('Nothing was changed or removed. Checked 3 records since')
+        await expect(check).to_be_enabled()
+        log = Path(app.broker.config.logs_path)
+        log.write_text(log.read_text().replace('gmail:send', 'gmail:read'))
+        await check.click()
+        await expect(result).to_contain_text('Found 1 problem.')
+        await expect(result.locator('li')).to_have_text('audit.log, line 2: this record was changed.')
+
+
+async def test_activity_is_in_plain_words_that_an_agent_cannot_borrow(tmp_path):
+    async with opened_app(tmp_path) as app:
+        audit = app.tools.audit
+        audit('local-agent', 'gmail:send', 'rule', 'auto', 'escalated')
+        audit('operator', 'agent:revoke', 'old-agent', 'auto', 'completed')
+        audit('local-agent', 'agent:revoke', 'rule', 'auto', 'denied')  # a key an agent asked for by this name
+        await app.page.click('[data-view=activity]')
+        rows = app.page.locator('#activity-list .activity-row')
+        await expect(rows).to_have_count(3)
+        await expect(app.page.locator('.day')).to_have_text('Today')
+        await expect(rows.nth(0)).to_contain_text('agent:revoke')
+        await expect(rows.nth(0)).to_contain_text('Refused')
+        await expect(rows.nth(1)).to_contain_text('Removed an agent')
+        await expect(rows.nth(2)).to_contain_text('Gmail: Send email')
+        await expect(rows.nth(2)).to_contain_text('Asked you')
+
+
+async def test_activity_from_another_year_is_not_called_today(tmp_path):
+    async with opened_app(tmp_path) as app:
+        now = datetime.datetime.now().astimezone()
+        old = now - datetime.timedelta(days=4 * 365 + 1)  # the same day of the month, four years ago
+        rows = [{'timestamp': at.isoformat(), 'agent': 'local-agent', 'credential_requested': 'gmail:read', 'decision': 'approved',
+                 'policy_matched': 'rule'} for at in (now, old)]
+        await app.page.route('**/api/activity', lambda route: route.fulfill(json={'ok': True, 'data': {'activity': rows}}))
+        await app.page.click('[data-view=activity]')
+        days = app.page.locator('.day')
+        await expect(days.first).to_have_text('Today')
+        await expect(app.page.get_by_role('heading', name='Today')).to_have_count(1)
+        await expect(days.last).to_contain_text(str(old.year))
+
+
+async def test_the_inbox_names_senders_and_the_open_email_shows_the_address(tmp_path):
+    async with opened_app(tmp_path) as app:
+        email = {'id': 'm1', 'subject': 'Lunch', 'snippet': 'Hi', 'date': 'Tue, 29 Dec 2026 10:00:00 +0000', 'to': ['me@example.test'],
+                 'parts': [{'type': 'text/plain', 'content': 'Hi'}]}
+        senders = ['"Bank of Money" <thief@evil.test>', 'plain@example.test']
+        await app.page.route('**/api/inbox*', lambda route: route.fulfill(json={'ok': True, 'data': {
+            'messages': [{**email, 'from': [sender]} for sender in senders], 'next_page_token': None}}))
+        await app.page.route('**/api/read*', lambda route: route.fulfill(json={'ok': True, 'data': {**email, 'from': senders[:1]}}))
+        await app.page.click('[data-view=inbox]')
+        await expect(app.page.locator('.mail-row')).to_have_count(2)
+        assert await app.page.locator('.sender span').all_text_contents() == ['Bank of Money', 'plain@example.test']
+        await app.page.locator('.mail-row').first.click()
+        await expect(app.page.locator('#message-detail')).to_contain_text('thief@evil.test')
+        await expect(app.page.locator('#message-detail')).to_contain_text('2026')

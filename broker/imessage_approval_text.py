@@ -33,14 +33,19 @@ _REPEATABLE_HEADERS = frozenset({'to', 'cc', 'bcc'})
 _INVISIBLE = frozenset('͏ᅟᅠ឴឵᠋᠌᠍᠏ㅤﾠ⠀' + '\U00016fe4')
 
 
+def invisible(character: str) -> bool:
+    """True for formatting, variation selectors and blanks that a reader cannot see."""
+    code = ord(character)
+    return (unicodedata.category(character) == 'Cf' or character in _INVISIBLE
+            or 0xFE00 <= code <= 0xFE0F or 0xE0000 <= code <= 0xE0FFF)
+
+
 def _shown_as_written(character: str) -> bool:
     """False for characters the phone hides, replaces, or reorders around (right-to-left letters)."""
     if character == ' ':
         return True
-    code = ord(character)
-    return not (unicodedata.category(character)[0] in 'CZ' or character in _INVISIBLE or character == '\ufffd'
-                or unicodedata.bidirectional(character) in ('R', 'AL', 'AN')
-                or 0xFE00 <= code <= 0xFE0F or 0xE0000 <= code <= 0xE0FFF)
+    return not (invisible(character) or unicodedata.category(character)[0] in 'CZ' or character == '\ufffd'
+                or unicodedata.bidirectional(character) in ('R', 'AL', 'AN'))
 
 
 def _one_line(text: str) -> bool:
@@ -51,10 +56,11 @@ def _one_line(text: str) -> bool:
 
 def _body_lines(text: str):
     """Body lines as written, or None when any line hides characters or layout."""
-    lines = text.replace('\r\n', '\n').rstrip('\n').split('\n')
+    text = text.replace('\r\n', '\n')
+    lines = text.rstrip('\n').split('\n')
     if text and lines == ['']:
         return None
-    if any(not _one_line(line) for line in lines) or '\n\n\n' in '\n'.join(lines):
+    if any(not _one_line(line) for line in lines) or '\n\n\n' in text:
         return None
     return lines if text else []
 
@@ -200,6 +206,20 @@ def _github_names_plain(details) -> bool:
                for key in ('owner', 'repo'))
 
 
+def _comment_text(details):
+    """(head, body) for a GitHub comment, or None when the text cannot show all of it."""
+    comment = details['comment']
+    if (set(details) != {'comment'} or not isinstance(comment, dict)
+            or set(comment) != {'account', 'owner', 'repo', 'number', 'url', 'body'} or not _github_names_plain(comment)
+            or not isinstance(comment['account'], str) or not _PLAIN_GITHUB_NAME.fullmatch(comment['account'])
+            or type(comment['number']) is not int or not isinstance(comment['body'], str)):
+        return None
+    body = _body_lines(comment['body'])
+    if not body:
+        return None
+    return [f'Comment as: {comment["account"]}', f'On: {comment["owner"]}/{comment["repo"]} #{comment["number"]}'], body
+
+
 def _dashboard_text(agent) -> str:
     return f'AgentGate approval needed from {agent}: open the AgentGate dashboard to review it.'
 
@@ -225,6 +245,11 @@ def announcement(pending, agent: str) -> tuple[str, bool]:
         if recipients is None or subject is None or body is None:
             return _dashboard_text(agent), False
         head = recipients + ([f'Subject: {_quoted(subject)}'] if subject else [])
+    elif pending.credential == GITHUB_WRITE and 'comment' in details:
+        shown = _comment_text(details)
+        if shown is None:
+            return _dashboard_text(agent), False
+        head, body = shown
     elif pending.credential == GITHUB_WRITE and _github_names_plain(details):
         title = _field(details, 'title')
         body = _body_lines(details['body']) if isinstance(details.get('body'), str) else None

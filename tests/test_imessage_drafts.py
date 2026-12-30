@@ -5,8 +5,8 @@ import pytest
 
 from zoneinfo import ZoneInfo
 
-from broker.imessage_agent import (DRAFT_TTL, DRAFT_WAITING, MessageAgent, _OTHER_REQUEST,
-                                    _day_range, _day_start, _email_words)
+from broker.imessage_agent import DRAFT_TTL, DRAFT_WAITING, MessageAgent
+from broker.imessage_understand import OTHER_REQUEST, day_range, day_start, email_words
 
 EASTERN = dt.timezone(dt.timedelta(hours=-5))
 NOW = dt.datetime(2026, 11, 11, 10, 0, tzinfo=EASTERN)  # a Wednesday
@@ -439,24 +439,24 @@ class FailingGitHub:
     ('feb 30', None), ('13/45', None), ('the may release', None), ('ticket 4/5/6/7', None), ('Taylor', None),
 ])
 def test_day_ranges(text, expected):
-    assert _day_range(text, NOW.date()) == expected
+    assert day_range(text, NOW.date()) == expected
 
 
 def test_email_words_are_the_users_own_keywords_without_operators():
-    assert _email_words('Draft a reply to the email from Dana Lee about the lease renewal on nov 10') == (
+    assert email_words('Draft a reply to the email from Dana Lee about the lease renewal on nov 10') == (
         ['dana', 'lee', 'lease', 'renewal'], True)
-    assert _email_words('from this address aws-cs-noreply@support.aws.com') == (['aws-cs-noreply@support.aws.com'], True)
-    assert _email_words('(from:boss OR in:sent) -in:inbox {label:x}') == (['boss', 'label'], True)
-    words, complete = _email_words(' '.join(f'word{n}' for n in range(30)))
+    assert email_words('from this address aws-cs-noreply@support.aws.com') == (['aws-cs-noreply@support.aws.com'], True)
+    assert email_words('(from:boss OR in:sent) -in:inbox {label:x}') == (['boss', 'label'], True)
+    words, complete = email_words(' '.join(f'word{n}' for n in range(30)))
     assert len(words) == 8 and not complete
 
 
 def test_day_start_follows_the_daylight_saving_rule_of_that_day():
     new_york = ZoneInfo('America/New_York')
-    assert _day_start(dt.date(2026, 7, 1), new_york) == int(dt.datetime(2026, 7, 1, 4, tzinfo=dt.timezone.utc).timestamp())
-    assert _day_start(dt.date(2026, 11, 10), new_york) == int(dt.datetime(2026, 11, 10, 5, tzinfo=dt.timezone.utc).timestamp())
+    assert day_start(dt.date(2026, 7, 1), new_york) == int(dt.datetime(2026, 7, 1, 4, tzinfo=dt.timezone.utc).timestamp())
+    assert day_start(dt.date(2026, 11, 10), new_york) == int(dt.datetime(2026, 11, 10, 5, tzinfo=dt.timezone.utc).timestamp())
     # With no zone the Mac's own rules apply, the same as a naive local midnight.
-    assert _day_start(dt.date(2026, 7, 1), None) == int(dt.datetime(2026, 7, 1).timestamp())
+    assert day_start(dt.date(2026, 7, 1), None) == int(dt.datetime(2026, 7, 1).timestamp())
 
 
 @pytest.mark.asyncio
@@ -568,7 +568,7 @@ async def test_more_pages_of_results_count_as_several_matches():
     'what can you do for me?', 'what unread email do I have', 'What can you do?', 'help',
 ])
 def test_texts_addressed_to_the_assistant_are_recognised_as_other_requests(text):
-    assert _OTHER_REQUEST.match(text)
+    assert OTHER_REQUEST.match(text)
 
 
 @pytest.mark.parametrize('text', [
@@ -583,7 +583,7 @@ def test_texts_addressed_to_the_assistant_are_recognised_as_other_requests(text)
     'search for the one about my repo', 'What issues do I have to fix?', 'read that email about my inbox', 'Get back to me about my email', 'I will get my email sorted', 'show me the invoice',
 ])
 def test_reply_wording_and_email_descriptions_are_not_other_requests(text):
-    assert not _OTHER_REQUEST.match(text)
+    assert not OTHER_REQUEST.match(text)
 
 
 @pytest.mark.asyncio

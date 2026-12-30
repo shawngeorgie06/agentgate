@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import datetime
 import os
 import json
@@ -14,15 +15,18 @@ from broker.approval import ApprovalQueue, ApprovalQueueFull, issue_token
 from broker.audit import AuditLogger
 from broker.config import Config
 from broker.credential_store import CredentialStore
-from broker.integrations.api_proxy import ApiLinks
+from broker.integrations.api_proxy import ApiLinks, KeyWithheld
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.gmail_tools import register_gmail_tools
-from broker.policy_engine import PolicyEngine, PolicyError
+from broker.policy_engine import PolicyEngine, PolicyError, load_policies, place_policy, replace_policies
+from broker.services import POLICY_PREFIX, reserved_for_actions
 from fastmcp.server.dependencies import get_access_token
 
 
 MAX_CREDENTIAL_NAME = 256
 USE_API_REQUEST = "This key's value is not released. Use api.request to call its API."
+KEYS_WITHHELD = "AgentGate is set never to release API keys. The operator can link this key to its API so that api.request can use it."
+RESERVED_NAME = "This name belongs to an AgentGate action, not a stored key. Use that action's own tool. If a key was stored under this name, the operator can store it under another one."
 TOO_MANY_PENDING = "This agent has too many requests waiting for approval. Wait for the operator to answer them."
 
 
@@ -46,6 +50,7 @@ class Broker:
         self.bootstrap_credential = None  # (agent, path) enrolled from --token-file
         self.temporary_grants = None
         self.policy_revision = 0
+        self.passed = collections.deque(maxlen=20)  # latest uses that needed no approval, for the app's map
         self.total_requests = 0
         self.escalated_requests = 0
         self.start_time = datetime.datetime.now()
@@ -96,8 +101,16 @@ class Broker:
             return {"granted": False, "token": None, "token_expiry": None,
                     "value": None, "reason": "Integration credentials are broker-only."}
 
-        if credential in self.api_links:
-            return self._deny_linked(agent, credential, mode)
+        if reserved_for_actions(credential):
+            self.audit.log(
+                agent=agent, credential_requested=credential, policy_matched="reserved-name",
+                decision="denied", mode=mode, token_expiry=None,
+            )
+            return {"granted": False, "token": None, "token_expiry": None,
+                    "value": None, "reason": RESERVED_NAME}
+
+        if self._withheld(credential):
+            return self._deny_withheld(agent, credential, mode)
 
         if mode == "manual":
             return await self._escalate(agent, credential, mode, policy_name="manual-mode", identity_guard=identity_guard)
@@ -109,19 +122,25 @@ class Broker:
             return self._grant(agent, credential, mode, decision.policy_name)
         return await self._escalate(agent, credential, mode, decision.policy_name, identity_guard=identity_guard)
 
-    def _deny_linked(self, agent: str, credential: str, mode: str) -> dict:
+    def _withheld(self, credential: str) -> bool:
+        return credential in self.api_links or self.api_links.withhold_all
+
+    def _deny_withheld(self, agent: str, credential: str, mode: str) -> dict:
+        linked = credential in self.api_links
         self.audit.log(
-            agent=agent, credential_requested=credential, policy_matched="api-request-only",
+            agent=agent, credential_requested=credential,
+            policy_matched="api-request-only" if linked else "keys-withheld",
             decision="denied", mode=mode, token_expiry=None,
         )
-        return {"granted": False, "token": None, "token_expiry": None, "value": None, "reason": USE_API_REQUEST}
+        return {"granted": False, "token": None, "token_expiry": None, "value": None,
+                "reason": USE_API_REQUEST if linked else KEYS_WITHHELD}
 
     def _grant(self, agent: str, credential: str, mode: str, policy_name: str) -> dict:
-        # Checked again here because the key may have been linked during an approval wait.
-        if credential in self.api_links:
-            return self._deny_linked(agent, credential, mode)
+        # Checked again here because the setting may have changed during an approval wait.
         try:
-            value = self.store.retrieve(credential)
+            value = self.api_links.release(credential)
+        except KeyWithheld:
+            return self._deny_withheld(agent, credential, mode)
         except KeyError:
             self.audit.log(
                 agent=agent,
@@ -226,13 +245,18 @@ class Broker:
             safe_name = "invalid"
         else:
             safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", name.strip())[:64] or "invalid"
-        return f"policy.add:{safe_name}"
+        return f"{POLICY_PREFIX}{safe_name}"
 
     def _audit_policy_add(self, agent: str, resource: str, decision: str) -> None:
         self.audit.log(
             agent=agent, credential_requested=resource, policy_matched="operator-approval",
             decision=decision, mode=state.read_mode(self.config.state_path), token_expiry=None,
         )
+
+    def _refuse_denied_policy(self, agent: str, resource: str, denied_by: str) -> dict:
+        self._audit_policy_add(agent, resource, "denied")
+        return {"added": False, "reason": f"The owner's rule '{denied_by}' denies this, so the policy would have no effect. A proposed policy cannot override it; "
+                                          "the owner can change it in Permissions or the policy file."}
 
     async def add_policy(self, policy: dict, *, identity_guard=None, agent: str = "SYSTEM") -> dict:
         # Hard rule: policy mutation ALWAYS escalates, regardless of mode/policy.
@@ -252,7 +276,22 @@ class Broker:
         if identity_guard is not None and not identity_guard():
             self._audit_policy_add(agent, resource, "denied")
             return {"added": False, "reason": f"Agent identity is no longer active; policy '{resource.removeprefix('policy.add:')}' was not added."}
+        # Refused rather than warned about: the operator would approve a rule wider than it reads.
+        unknown = PolicyEngine.unknown_settings([frozen_policy])
+        if unknown:
+            self._audit_policy_add(agent, resource, "failed")
+            return {"added": False, "reason": "; ".join(unknown[:5])}
         self.total_requests += 1
+        # Malformed proposals fail validation after review, as before.
+        if not PolicyEngine.validate([frozen_policy]):
+            try:
+                _, saved = load_policies(self.config.policies_path)
+            except (OSError, yaml.YAMLError, PolicyError, TypeError, ValueError):
+                self._audit_policy_add(agent, resource, "failed")
+                return {"added": False, "reason": "The policy file could not be read, so nothing can be added to it. The owner needs to fix it first."}
+            _, denied_by = place_policy(saved["policies"], frozen_policy)
+            if denied_by is not None:
+                return self._refuse_denied_policy(agent, resource, denied_by)
         self.escalated_requests += 1
         self._audit_policy_add(agent, resource, "escalated")
         try:
@@ -279,38 +318,26 @@ class Broker:
             self._audit_policy_add(agent, resource, "denied")
             return {"added": False, "reason": f"Agent identity is no longer active; policy '{resource.removeprefix('policy.add:')}' was not added."}
 
-        # Build the candidate doc in memory.
-        policies_dir = os.path.dirname(os.path.abspath(self.config.policies_path))
-        tmp = os.path.join(policies_dir, f".policies_candidate_{os.getpid()}.tmp")
         try:
-            with open(self.config.policies_path, "r", encoding="utf-8") as fh:
-                doc = yaml.safe_load(fh) or {"policies": []}
-            if not isinstance(doc, dict) or not isinstance(doc.get("policies"), list):
-                self._audit_policy_add(agent, resource, "failed")
-                return {"added": False, "reason": f"invalid policy file while adding '{resource.removeprefix('policy.add:')}'"}
-            doc["policies"].insert(0, frozen_policy)
-
-            # Write and validate the candidate before atomically replacing the file.
-            with open(tmp, "w", encoding="utf-8") as fh:
-                yaml.safe_dump(doc, fh)
-            errors = PolicyEngine.validate_file(tmp)
+            errors = PolicyEngine.validate([frozen_policy])
             if errors:
                 self._audit_policy_add(agent, resource, "failed")
                 return {"added": False, "reason": f"invalid policy '{resource.removeprefix('policy.add:')}': {errors}"}
-
-            PolicyEngine.from_file(tmp)
-            os.replace(tmp, self.config.policies_path)
-            self.engine = PolicyEngine.from_file(self.config.policies_path)
+            # Decide from one read of the file, then save only if it still holds the same bytes.
+            raw, doc = load_policies(self.config.policies_path)
+            index, denied_by = place_policy(doc["policies"], frozen_policy)
+            if denied_by is not None:
+                return self._refuse_denied_policy(agent, resource, denied_by)
+            doc["policies"].insert(index, frozen_policy)
+            engine = replace_policies(self.config.policies_path, raw, doc)
+            if engine is None:
+                self._audit_policy_add(agent, resource, "denied")
+                return {"added": False, "reason": "The policy file changed while this was being saved. Request a fresh review."}
+            self.engine = engine
             self.invalidate_agent_requests()
         except (OSError, yaml.YAMLError, PolicyError, TypeError, ValueError):
             self._audit_policy_add(agent, resource, "failed")
             return {"added": False, "reason": f"could not apply policy '{resource.removeprefix('policy.add:')}'"}
-        finally:
-            if os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
         self._audit_policy_add(agent, resource, "completed")
         return {"added": True, "reason": f"policy '{resource.removeprefix('policy.add:')}' added"}
 
@@ -376,7 +403,8 @@ def build_mcp(broker: Broker, *, auth=None, gmail_tools=None, github_tools=None,
         if identity(agent)[0] is None:
             return {"valid": False, "errors": ["Authenticated agent identity is missing, inactive, or does not match the request."]}
         errors = broker.validate_policies()
-        return {"valid": not errors, "errors": errors}
+        warnings = [] if errors else PolicyEngine.from_file(broker.config.policies_path).warnings()
+        return {"valid": not errors, "errors": errors, "warnings": warnings}
 
     @mcp.tool(name="policy.add")
     async def policy_add(policy: dict, agent: str | None = None) -> dict:

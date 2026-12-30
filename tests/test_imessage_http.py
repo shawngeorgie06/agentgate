@@ -33,6 +33,9 @@ class FakeIMessage:
     def status(self):
         return self._record('status')
 
+    def problem(self):
+        return self.status_value['error']
+
     async def snapshot(self):
         return self._record('snapshot')
 
@@ -98,7 +101,7 @@ async def test_missing_or_none_service_reports_unavailable_defaults(tmp_path):
             'approvals': False, 'agent': None,
             'model': {'available': False, 'reason': 'iMessage is not available on this broker.'},
             'pairing': None, 'recent': [], 'style': {'messages': 0, 'learning': True, 'needed': 5},
-            'error': None,
+            'error': None, 'connected': False, 'grant_path': None,
         }
         assert 'imessage_service' not in vars(broker)
         missing = await client.get('/api/imessage')
@@ -230,3 +233,11 @@ async def test_imessage_actions_are_post_only_and_frontend_is_served(tmp_path):
         page = await client.get('/app')
         assert 'data-view="imessage"' in page.text
         assert 'id="imessage-view"' in page.text
+
+
+@pytest.mark.asyncio
+async def test_every_screen_can_show_an_imessage_problem(tmp_path):
+    async with dashboard(tmp_path) as (client, broker, service, tools, mcp, agent_token):
+        assert (await client.get('/api/status')).json()['data']['imessage_problem'] is None
+        broker.imessage_service = FakeIMessage({**STATUS, 'error': 'access_denied'})
+        assert (await client.get('/api/status')).json()['data']['imessage_problem'] == 'access_denied'

@@ -211,6 +211,7 @@ class GoogleConnection:
             self._disconnected = False
             self.provider._connection_generation = getattr(self.provider, '_connection_generation', 0) + 1
             self.provider._suspended = False
+            self.provider.refused = False
             self._committed_job_generation = job_generation
             self._committed_account = {'email': account_email}
 

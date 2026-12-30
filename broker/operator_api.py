@@ -180,6 +180,8 @@ class OperatorApi:
             if service in SERVICES:
                 raise Refused(404, 'That account no longer exists. Reload and choose another.')
             raise ValueError()
+        if 'account_id' in given and found.name and given['account_id'] != self.accounts.identity(service, found.name):
+            raise Refused(409, 'That account was removed, and its name now belongs to another one. Press Refresh.')
         return found
 
     def mode(self):
@@ -262,6 +264,7 @@ class OperatorApi:
                 if not self.accounts.exists(service, account.name):
                     continue  # removed while the services were asked
                 service_info['name'] = account.name
+                service_info['id'] = self.accounts.identity(service, account.name)
             prefix = for_account(SERVICES[service].resources[0], account.name).partition(':')[0] + ':'
             service_agents = []
             for agent in active_agents:
@@ -375,6 +378,8 @@ class OperatorApi:
         account = self.chosen(payload, payload.get('service'))
         if not account.name:
             raise Refused(400, 'The main account can be disconnected, not removed.')
+        if 'account_id' not in payload:
+            raise ValueError()
         async with account.lock:
             if self.connected.get((account.service, account.name)) is not account:
                 raise Refused(404, 'That account no longer exists. Reload and choose another.')

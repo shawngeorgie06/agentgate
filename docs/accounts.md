@@ -25,6 +25,10 @@ Every Gmail, GitHub and Calendar tool takes `account`, and `accounts.list` shows
 .venv/bin/python -m cli.agent --token-file <file> --account work search "in:inbox"
 ```
 
+## Change one
+
+Permissions and temporary access belong to the name, not to the person signed in. If you use **Sign in again or change the account** on a card, agents keep the same access and use it on the new sign-in. For a separate start, remove the account and add it again, or use another name.
+
 ## Remove one
 
 **Remove** on its card deletes its saved sign-in, its permissions and its temporary access. The permission at Google, or the GitHub token, keeps working until you end it there.

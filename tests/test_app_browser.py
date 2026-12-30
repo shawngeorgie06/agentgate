@@ -926,7 +926,7 @@ async def test_an_account_is_added_given_permissions_and_removed(tmp_path):
         await page.route('**/api/gmail-reconnect', lambda route: route.fulfill(status=400, json={'ok': False, 'reason': 'Stopped here'}))
         async with page.expect_request('**/api/gmail-reconnect') as sent:
             await card.get_by_role('button', name='Connect Gmail (work)').click()
-        assert (await sent.value).post_data_json == {'replace': False, 'account': 'work'}
+        assert (await sent.value).post_data_json == {'replace': False, 'account': 'work', 'account_id': app.broker.accounts.identity('gmail', 'work')}
 
         await page.click('[data-view=permissions]')
         form = page.locator('#permissions-view')

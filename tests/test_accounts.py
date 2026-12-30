@@ -44,6 +44,10 @@ def setup(tmp_path, *rules):
     return broker, mcp, main, work
 
 
+def remove_work(broker):
+    return {'service': 'gmail', 'account': 'work', 'account_id': broker.accounts.identity('gmail', 'work')}
+
+
 def decisions(broker):
     with open(broker.config.logs_path) as log:
         return [(row['credential_requested'], row['decision']) for row in map(json.loads, log)]
@@ -135,7 +139,7 @@ async def test_removing_an_account_stops_a_request_that_waits_for_it(tmp_path):
         async with Client(mcp) as client:
             call = asyncio.create_task(client.call_tool('gmail.search', {'query': 'x', 'account': 'work'}))
             await pending(broker)
-            assert (await http.post('/api/account-remove', json={'service': 'gmail', 'account': 'work'})).json()['ok']
+            assert (await http.post('/api/account-remove', json=remove_work(broker))).json()['ok']
             assert not (await call).data['ok'] and not work.calls
 
 
@@ -185,7 +189,7 @@ async def test_a_name_used_again_starts_without_the_old_access(tmp_path):
         provider = broker.accounts.tools('gmail', 'work').provider
         broker.store.store(provider.token_name, '{"refresh_token":"hidden"}')
         broker.store.store(provider.account_name, '{"email":"work@example.test"}')
-        assert (await http.post('/api/account-remove', json={'service': 'gmail', 'account': 'work'})).json()['ok']
+        assert (await http.post('/api/account-remove', json=remove_work(broker))).json()['ok']
         assert not {provider.token_name, provider.account_name} & set(broker.store.list_names())
         # No grant can wait for an account that does not exist.
         refused = await http.post('/api/grant-create', json=grant)
@@ -361,7 +365,8 @@ async def test_a_change_to_the_accounts_finishes_when_the_page_goes_away(tmp_pat
         def slow(*args):
             real(*args); started.set(); go.wait(5)
         setattr(broker.accounts, change, slow)
-        payload = {'service': 'gmail', 'name': name} if change == 'add' else {'service': 'gmail', 'account': name}
+        payload = {'service': 'gmail', 'name': name} if change == 'add' else {
+            'service': 'gmail', 'account': name, 'account_id': broker.accounts.identity('gmail', name)}
         request = asyncio.create_task(getattr(api, f'{change}_account')(payload))
         await asyncio.to_thread(started.wait, 5)
         request.cancel()
@@ -404,8 +409,13 @@ async def test_a_page_opened_before_an_account_was_replaced_cannot_give_access_t
                 'permissions': {'gmail.work:read': 'allow', 'gmail.work:draft': 'allow', 'gmail.work:send': 'ask'}}
         grant = {'agent_id': agent, 'resource': 'gmail.work:read', 'permission': 'allow', 'minutes': 60,
                  'account_id': (await http.get('/api/access')).json()['data']['accounts'][0]['id']}
-        assert (await http.post('/api/account-remove', json={'service': 'gmail', 'account': 'work'})).json()['ok']
+        assert (await http.post('/api/account-remove', json=remove_work(broker))).json()['ok']
         assert (await http.post('/api/account-add', json={'service': 'gmail', 'name': 'work'})).json()['ok']
+        # Nor may its old card on Connections remove the new account or change its sign-in.
+        for action, more in (('account-remove', {}), ('connection-disconnect', {}), ('gmail-reconnect', {'replace': True})):
+            assert (await http.post('/api/' + action, json={'service': 'gmail', 'account': 'work', 'account_id': grant['account_id'], **more})).status_code == 409
+        assert (await http.post('/api/account-remove', json={'service': 'gmail', 'account': 'work'})).status_code == 400
+        assert broker.accounts.exists('gmail', 'work')
         assert (await http.post('/api/permissions', json=save)).status_code == 409
         assert (await http.post('/api/grant-create', json=grant)).status_code == 400
         assert not broker.engine.evaluate(agent, 'gmail.work:read').auto_approve and not broker.temporary_grants.list_grants()

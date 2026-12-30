@@ -41,8 +41,9 @@ export async function renderConnections(container, api) {
     message.classList.toggle('error', failed);
   }
 
-  // The main account has no name, so requests about it leave it out.
-  const about = (account, data = {}) => account ? {...data, account} : data;
+  // The main account has no name, so requests about it leave it out. The id is of the account on the card, not a later one with its name.
+  const ids = {};
+  const about = (service, account, data = {}) => account ? {...data, account, account_id: ids[`${service}.${account}`]} : data;
 
   // The account is shared, so replacing one that works needs a tick first. There is nothing to replace without one.
   function connectForm(connected, fields, submitText, submit) {
@@ -69,7 +70,7 @@ export async function renderConnections(container, api) {
     const hint = service === 'calendar' ? [element('p', 'Calendar has its own Google sign-in, separate from Gmail.', 'hint')] : [];
     return connectForm(connected, hint, `Connect ${name}`, async replace => {
       setMessage('Opening Google sign-in…');
-      await post(`${service}-reconnect`, about(account, {replace}));
+      await post(`${service}-reconnect`, about(service, account, {replace}));
       setMessage('Finish signing in with Google. This page shows the result.');
       pollReconnect(service, account);
     });
@@ -84,7 +85,7 @@ export async function renderConnections(container, api) {
     return connectForm(connected, [hint, docs, label], `Connect ${name}`, async replace => {
       const token = input.value; input.value = '';
       setMessage('Checking the GitHub token…');
-      await post('github-connect', about(account, {token, replace}));
+      await post('github-connect', about('github', account, {token, replace}));
       setMessage(`${name} connected.`); await refresh();
     });
   }
@@ -127,7 +128,7 @@ export async function renderConnections(container, api) {
     control.disabled = true;
     setMessage(`${account ? 'Removing' : 'Disconnecting'} ${label}…`);
     try {
-      await post(action, about(account, {service}));
+      await post(action, about(service, account, {service}));
       setMessage(`${label} ${account ? 'removed' : 'disconnected'}.`);
       await refresh();
       const title = heading.querySelector('h2'); title.tabIndex = -1; title.focus({preventScroll: true});  // the button is gone
@@ -141,7 +142,7 @@ export async function renderConnections(container, api) {
     if (stopPolling) return;
     const label = serviceLabel(service, account);
     try {
-      const job = await api('reconnect-status?' + new URLSearchParams(about(account, {service})));
+      const job = await api('reconnect-status?' + new URLSearchParams(about(service, account, {service})));
       if (job.active) {
         setTimeout(() => pollReconnect(service, account), 700);
       } else {
@@ -178,6 +179,7 @@ export async function renderConnections(container, api) {
 
   async function refresh() {
     const result = await api('connections');
+    for (const row of result.services) if (row.name) ids[`${row.service}.${row.name}`] = row.id;
     list.replaceChildren(...result.services.map(renderService));
     return result;
   }

@@ -70,9 +70,10 @@ export async function renderConnections(container, api) {
     const hint = service === 'calendar' ? [element('p', 'Calendar has its own Google sign-in, separate from Gmail.', 'hint')] : [];
     return connectForm(connected, hint, `Connect ${name}`, async replace => {
       setMessage('Opening Google sign-in…');
-      await post(`${service}-reconnect`, about(service, account, {replace}));
+      const which = about(service, account, {service});  // stays the same until the result, even if Refresh finds a new account with this name
+      await post(`${service}-reconnect`, {...which, replace});
       setMessage('Finish signing in with Google. This page shows the result.');
-      pollReconnect(service, account);
+      pollReconnect(service, account, which);
     });
   }
 
@@ -138,13 +139,13 @@ export async function renderConnections(container, api) {
     }
   }
 
-  async function pollReconnect(service, account) {
+  async function pollReconnect(service, account, which) {
     if (stopPolling) return;
     const label = serviceLabel(service, account);
     try {
-      const job = await api('reconnect-status?' + new URLSearchParams(about(service, account, {service})));
+      const job = await api('reconnect-status?' + new URLSearchParams(which));
       if (job.active) {
-        setTimeout(() => pollReconnect(service, account), 700);
+        setTimeout(() => pollReconnect(service, account, which), 700);
       } else {
         setMessage(job.state === 'completed' ? `${label} connected.` : (job.error || `${label} reconnect finished.`));
         await refresh();

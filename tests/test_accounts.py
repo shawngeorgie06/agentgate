@@ -234,7 +234,7 @@ async def sign_in(http, broker, monkeypatch, email, account):
     monkeypatch.setattr(gmail_module, 'connect', connect)
     assert (await http.post('/api/gmail-reconnect', json={'account': account, 'account_id': broker.accounts.identity('gmail', account)})).json()['ok']
     async with asyncio.timeout(5):
-        while (job := (await http.get('/api/reconnect-status', params={'account': account})).json()['data'])['active']:
+        while (job := (await http.get('/api/reconnect-status', params={'account': account, 'account_id': broker.accounts.identity('gmail', account)})).json()['data'])['active']:
             await asyncio.sleep(0.01)
     return job
 
@@ -420,6 +420,8 @@ async def test_a_page_opened_before_an_account_was_replaced_cannot_give_access_t
         for action, more in (('account-remove', {}), ('connection-disconnect', {}), ('gmail-reconnect', {'replace': True})):
             for which in ({'account_id': grant['account_id']}, {}):
                 assert (await http.post('/api/' + action, json={'service': 'gmail', 'account': 'work', **which, **more})).status_code == 409
+        # Nor does its tab report how the new account's sign-in went.
+        assert (await http.get('/api/reconnect-status', params={'account': 'work', 'account_id': grant['account_id']})).status_code == 409
         assert broker.accounts.exists('gmail', 'work')
         assert (await http.post('/api/permissions', json=save)).status_code == 409
         assert (await http.post('/api/grant-create', json=grant)).status_code == 400

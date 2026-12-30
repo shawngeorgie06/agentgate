@@ -833,7 +833,7 @@ async def test_changing_a_connected_account_needs_a_tick_and_connecting_the_firs
         async with app.page.expect_request('**/api/gmail-reconnect') as sent:
             await app.page.route('**/api/gmail-reconnect', lambda route: route.fulfill(status=400, json={'ok': False, 'reason': 'Stopped here'}))
             await connect.click()
-        assert (await sent.value).post_data_json == {'replace': True}
+        assert (await sent.value).post_data_json == {'service': 'gmail', 'replace': True}
         await expect(calendar.get_by_role('button', name='Connect Google Calendar')).to_be_enabled()
         await expect(calendar.get_by_role('button', name='Disconnect')).to_have_count(0)
 
@@ -926,7 +926,7 @@ async def test_an_account_is_added_given_permissions_and_removed(tmp_path):
         await page.route('**/api/gmail-reconnect', lambda route: route.fulfill(status=400, json={'ok': False, 'reason': 'Stopped here'}))
         async with page.expect_request('**/api/gmail-reconnect') as sent:
             await card.get_by_role('button', name='Connect Gmail (work)').click()
-        assert (await sent.value).post_data_json == {'replace': False, 'account': 'work', 'account_id': app.broker.accounts.identity('gmail', 'work')}
+        assert (await sent.value).post_data_json == {'service': 'gmail', 'replace': False, 'account': 'work', 'account_id': app.broker.accounts.identity('gmail', 'work')}
 
         await page.click('[data-view=permissions]')
         form = page.locator('#permissions-view')
@@ -1021,3 +1021,33 @@ async def test_the_map_and_the_agents_page_show_what_may_be_done_with_an_added_a
         await expect(app.page.locator('.map-service', has_text='a-very-long')).to_contain_text('Not connected')
         assert await app.page.evaluate(GAPS) == 1
         await expect(app.page.locator('.map-service')).to_have_count(5)
+
+
+async def test_a_sign_in_that_runs_keeps_asking_about_its_own_account(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, accounts = app.page, app.broker.accounts
+        await add_account(app, 'gmail', 'work')
+        old, asked = accounts.identity('gmail', 'work'), []
+        await page.route('**/api/gmail-reconnect', lambda route: route.fulfill(json={'ok': True, 'data': {}}))
+        async def status(route):
+            asked.append(route.request.url)
+            await route.fulfill(json={'ok': True, 'data': {'active': True, 'state': 'connecting'}})
+        await page.route('**/api/reconnect-status*', status)
+        await page.click('[data-view=agents]')
+        await page.click('[data-view=connections]')
+        await page.get_by_role('button', name='Connect Gmail (work)').click()
+        await expect(page.locator('.connection-message')).to_contain_text('Finish signing in')
+        # Another tab replaces the account, and this one is refreshed.
+        accounts.remove('gmail', 'work')
+        accounts.add('gmail', 'work')
+        new = accounts.identity('gmail', 'work')
+        await page.route('**/api/connections', lambda route: route.fulfill(json={'ok': True, 'data': {'services': [
+            {'service': 'gmail', 'name': 'work', 'id': new, 'status': 'disconnected', 'account': None, 'agents': [], 'reconnecting': False}]}}))
+        async with page.expect_response('**/api/connections'):
+            await page.locator('#connections-view').get_by_role('button', name='Refresh').click()
+        await expect(page.locator('.connection-card')).to_have_count(1)
+        before = len(asked)
+        async with asyncio.timeout(8):
+            while len(asked) < before + 2:
+                await asyncio.sleep(0.05)
+        assert all(old in url and new not in url for url in asked)

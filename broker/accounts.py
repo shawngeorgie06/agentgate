@@ -72,12 +72,15 @@ class Accounts:
         self._tools = {(service, ''): made for service, made in tools.items()}
         self._ids: dict[tuple[str, str], str] = {}
         for service, name in _saved_names(broker.store):
-            self._make(service, name)
+            self._publish(service, name, self._made(service, name))
 
-    def _make(self, service: str, name: str):
+    def _made(self, service: str, name: str):
         main = self._tools[(service, '')]
+        return type(main)(self.broker, type(main.provider)(self.broker.store, account=name))
+
+    def _publish(self, service: str, name: str, made) -> None:
         self._ids[(service, name)] = uuid.uuid4().hex  # first: once the account can be found, an older page must not match it
-        self._tools = {**self._tools, (service, name): type(main)(self.broker, type(main.provider)(self.broker.store, account=name))}
+        self._tools = {**self._tools, (service, name): made}
 
     def identity(self, service: str, name: str) -> str:
         """Differs once a name is removed and added again, so that a page opened before cannot change the new account."""
@@ -95,13 +98,19 @@ class Accounts:
 
     def connected(self, service: str, name: str) -> bool:
         """Whether a sign-in is saved and was not refused. Asks no service."""
-        provider = self._tools[(service, name)].provider
+        return self._works(self._tools.get((service, name)))
+
+    def _works(self, tools) -> bool:
+        if tools is None:  # removed meanwhile
+            return False
+        provider = tools.provider
         return (not provider._suspended and not provider.refused
                 and (provider.token_name in self.broker.store.list_names() or getattr(provider, '_factory', None) is not None))
 
     def address(self, service: str, name: str) -> str | None:
         """The email address or GitHub login saved for an account."""
-        return _saved_address(self.broker.store, self._tools[(service, name)].provider.account_name)
+        tools = self._tools.get((service, name))
+        return _saved_address(self.broker.store, tools.provider.account_name) if tools is not None else None
 
     def check_new(self, service: object, name: object) -> None:
         """Raise unless an account can be added under this name."""
@@ -117,8 +126,9 @@ class Accounts:
     def add(self, service: str, name: str) -> None:
         with self.lock:
             self.check_new(service, name)
+            made = self._made(service, name)  # before the name is saved: one that cannot be opened would stop the next start
             self._save([*self.added(), (service, name)])
-            self._make(service, name)
+            self._publish(service, name, made)
 
     def remove(self, service: str, name: str) -> None:
         """Forget an added account and its sign-in. What it already sent stays on record, in case the name is used again."""
@@ -136,7 +146,8 @@ class Accounts:
 
     def for_agent(self, agent: str) -> list[dict]:
         """The accounts an agent may use or ask to use. Addresses are left out: an agent learns those by reading."""
-        return [{'service': service, 'account': name or MAIN, 'connected': self.connected(service, name)}
-                for service, name in sorted(self._tools)
-                if not all(self._tools[(service, name)].access.hard_denied(agent, resource)
+        now = self._tools  # an account may be removed meanwhile
+        return [{'service': service, 'account': name or MAIN, 'connected': self._works(now[(service, name)])}
+                for service, name in sorted(now)
+                if not all(now[(service, name)].access.hard_denied(agent, resource)
                            for resource in SERVICES[service].resources)]

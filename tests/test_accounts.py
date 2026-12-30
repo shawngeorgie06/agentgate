@@ -2,8 +2,11 @@
 import asyncio
 import json
 import os
+import subprocess
+import sys
 import threading
 from contextlib import asynccontextmanager, nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx2 as httpx
@@ -17,6 +20,7 @@ from broker.dashboard import create_dashboard
 from broker.grants import TemporaryGrants
 from broker.imessage_approval_text import announcement
 from broker.integrations import gmail as gmail_module
+from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.integrations.github import GitHub
 from broker.main import build_broker
 from broker.mcp_server import build_mcp
@@ -228,7 +232,7 @@ async def sign_in(http, broker, monkeypatch, email, account):
         capture.store(gmail_module.TOKEN_NAME, json.dumps({'refresh_token': f'token-of-{email}'}))
         return email
     monkeypatch.setattr(gmail_module, 'connect', connect)
-    assert (await http.post('/api/gmail-reconnect', json={'account': account})).json()['ok']
+    assert (await http.post('/api/gmail-reconnect', json={'account': account, 'account_id': broker.accounts.identity('gmail', account)})).json()['ok']
     async with asyncio.timeout(5):
         while (job := (await http.get('/api/reconnect-status', params={'account': account})).json()['data'])['active']:
             await asyncio.sleep(0.01)
@@ -255,7 +259,7 @@ async def test_each_sign_in_is_saved_apart_and_one_mailbox_cannot_have_two_names
             assert shown['account'] == {'name': 'work', 'address': 'work@example.test'}
             broker.approvals.resolve(request, False)
             await call
-        assert (await http.post('/api/connection-disconnect', json={'service': 'gmail', 'account': 'work'})).json()['ok']
+        assert (await http.post('/api/connection-disconnect', json=remove_work(broker))).json()['ok']
         assert broker.accounts.exists('gmail', 'work') and provider.token_name not in broker.store.list_names()
         assert gmail_module.TOKEN_NAME in broker.store.list_names()
 
@@ -414,8 +418,8 @@ async def test_a_page_opened_before_an_account_was_replaced_cannot_give_access_t
         assert (await http.post('/api/account-add', json={'service': 'gmail', 'name': 'work'})).json()['ok']
         # Nor may its old card on Connections remove the new account or change its sign-in.
         for action, more in (('account-remove', {}), ('connection-disconnect', {}), ('gmail-reconnect', {'replace': True})):
-            assert (await http.post('/api/' + action, json={'service': 'gmail', 'account': 'work', 'account_id': grant['account_id'], **more})).status_code == 409
-        assert (await http.post('/api/account-remove', json={'service': 'gmail', 'account': 'work'})).status_code == 400
+            for which in ({'account_id': grant['account_id']}, {}):
+                assert (await http.post('/api/' + action, json={'service': 'gmail', 'account': 'work', **which, **more})).status_code == 409
         assert broker.accounts.exists('gmail', 'work')
         assert (await http.post('/api/permissions', json=save)).status_code == 409
         assert (await http.post('/api/grant-create', json=grant)).status_code == 400
@@ -449,7 +453,7 @@ async def test_changes_to_one_name_that_overlap_never_touch_the_later_account(tm
     removal = asyncio.create_task(api.remove_account(remove_work(broker)))
     await asyncio.to_thread(started.wait, 5)
     # Both arrive while the removal is not finished: the first is for the old account, the second makes a new one.
-    disconnect = asyncio.create_task(api.disconnect({'service': 'gmail', 'account': 'work'}))
+    disconnect = asyncio.create_task(api.disconnect(remove_work(broker)))
     addition = asyncio.create_task(api.add_account({'service': 'gmail', 'name': 'work'}))
     await asyncio.sleep(0.05)
     waited = not addition.done()
@@ -489,3 +493,38 @@ def test_a_new_account_can_never_be_found_under_the_id_of_the_one_before(tmp_pat
     accounts._ids = Watched(accounts._ids)
     accounts.add('gmail', 'work')
     assert seen == [False] and accounts.identity('gmail', 'work') != before
+
+
+def test_a_name_whose_send_record_cannot_be_read_is_not_added_and_never_stops_a_start(tmp_path):
+    broker, _, _, _ = setup(tmp_path)
+    broker.accounts.remove('gmail', 'work')
+    broker.store.store(INTERNAL_PREFIX + 'gmail-send-attempts:work', '{"from": "a newer version"}')
+    with pytest.raises(ValueError, match='not readable'):
+        broker.accounts.add('gmail', 'work')
+    assert not broker.accounts.exists('gmail', 'work') and json.loads(broker.store.retrieve(NAMES)) == []
+
+
+def test_agents_can_list_accounts_while_one_is_removed(tmp_path):
+    broker, _, _, _ = setup(tmp_path, rule('gmail.work:read', allow=True), rule('gmail:read', allow=True))
+    accounts = broker.accounts
+    main = accounts.tools('gmail', '').access
+    real = main.hard_denied
+    def removing(*args):
+        if accounts.exists('gmail', 'work'):
+            accounts.remove('gmail', 'work')
+        return real(*args)
+    main.hard_denied = removing
+    assert {'service': 'gmail', 'account': 'main', 'connected': True} in accounts.for_agent(AGENT)
+
+
+def test_a_change_that_is_running_does_not_keep_the_broker_from_stopping():
+    # In a process of its own: without the fix it never ends.
+    code = """
+import asyncio
+from broker.operator_api import _settled
+async def main():
+    asyncio.create_task(_settled(asyncio.sleep(60)))
+    await asyncio.sleep(0.05)
+asyncio.run(main())
+"""
+    assert subprocess.run([sys.executable, '-c', code], timeout=20, cwd=Path(__file__).parents[1]).returncode == 0

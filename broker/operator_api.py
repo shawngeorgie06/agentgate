@@ -94,6 +94,7 @@ class Connected:
     name: str  # '' for the main account
     provider: Any
     google: Any = None  # its Google sign-in; GitHub uses a token
+    id: str = ''  # kept here, so that it always goes with this account and not with a later one of the same name
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     @property
@@ -168,7 +169,8 @@ class OperatorApi:
         # Each Google service has its own sign-in and token; the OAuth client file is shared.
         kind = {'gmail': GmailConnection, 'calendar': CalendarConnection}.get(service)
         self.connected[service, name] = Connected(service, name, provider,
-                                                  kind(self.broker, provider, self.client_file) if kind else None)
+                                                  kind(self.broker, provider, self.client_file) if kind else None,
+                                                  self.accounts.identity(service, name) if name else '')
 
     def chosen(self, given, service) -> Connected:
         """The account a request is about; the main one when it names none."""
@@ -180,7 +182,7 @@ class OperatorApi:
             if service in SERVICES:
                 raise Refused(404, 'That account no longer exists. Reload and choose another.')
             raise ValueError()
-        if 'account_id' in given and found.name and given['account_id'] != self.accounts.identity(service, found.name):
+        if 'account_id' in given and found.name and given['account_id'] != found.id:
             raise Refused(409, 'That account was removed, and its name now belongs to another one. Press Refresh.')
         return found
 
@@ -240,7 +242,7 @@ class OperatorApi:
                 'used': list(self.broker.passed)[::-1],  # newest first; the map shows it as movement
                 'services': [{'id': service.id, 'label': service.label,
                               'connected': self.works(self.connected[service.id, ''], stored)} for service in SERVICES.values()],
-                'accounts': [{'service': account.service, 'name': account.name, 'id': self.accounts.identity(account.service, account.name),
+                'accounts': [{'service': account.service, 'name': account.name, 'id': account.id,
                               'connected': self.works(account, stored)}
                              for account in self.connected.values() if account.name]}
 
@@ -261,10 +263,10 @@ class OperatorApi:
         for account, service_info in zip(shown, infos):
             service = account.service
             if account.name:
-                if not self.accounts.exists(service, account.name):
-                    continue  # removed while the services were asked
+                if self.connected.get((service, account.name)) is not account or not self.accounts.exists(service, account.name):
+                    continue  # removed, and perhaps replaced, while the services were asked
                 service_info['name'] = account.name
-                service_info['id'] = self.accounts.identity(service, account.name)
+                service_info['id'] = account.id
             prefix = for_account(SERVICES[service].resources[0], account.name).partition(':')[0] + ':'
             service_agents = []
             for agent in active_agents:

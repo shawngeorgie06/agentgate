@@ -419,3 +419,20 @@ async def test_a_page_opened_before_an_account_was_replaced_cannot_give_access_t
         assert (await http.post('/api/permissions', json=save)).status_code == 409
         assert (await http.post('/api/grant-create', json=grant)).status_code == 400
         assert not broker.engine.evaluate(agent, 'gmail.work:read').auto_approve and not broker.temporary_grants.list_grants()
+
+
+async def test_a_refresh_during_a_replacement_never_shows_the_old_sign_in_as_the_new_account(tmp_path):
+    broker, mcp, _, _ = setup(tmp_path)
+    api = OperatorApi(broker, broker.accounts.tools('gmail', ''))
+    started, go = threading.Event(), threading.Event()
+    def slow():
+        started.set(); go.wait(5)
+        return {'service': 'gmail', 'status': 'connected', 'account': {'email': 'old@example.test'}}
+    api.connected['gmail', 'work'].google.info = slow
+    refresh = asyncio.create_task(api.connections({}))
+    await asyncio.to_thread(started.wait, 5)
+    await api.remove_account(remove_work(broker))
+    await api.add_account({'service': 'gmail', 'name': 'work'})
+    go.set()
+    assert 'old@example.test' not in json.dumps(await refresh)
+    assert next(card for card in (await api.connections({}))['services'] if card.get('name'))['id'] == broker.accounts.identity('gmail', 'work')

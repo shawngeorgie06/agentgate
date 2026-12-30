@@ -32,7 +32,7 @@ A small separate app, **AgentGate Notifier.app**, lets the background service te
 .venv/bin/python -m broker.mac_install --notifier --project-dir "$PWD" --config-dir "$HOME/.config/agentgate" --output "$HOME/Applications/AgentGate Notifier.app"
 ```
 
-In AgentGate, open **Approvals**, choose **Turn on Mac notifications**, and choose **Allow** when macOS asks. You can take your time to answer. If you chose Don't Allow, change it in **System Settings → Notifications → AgentGate**. They are off until you do this. To stop them, or to cancel while macOS is still asking, use the same button.
+In AgentGate, open **Approvals**, choose **Turn on Mac notifications**, and answer the message macOS shows at the top right of your screen: point at it and choose **Options**, then **Allow**. Do not click the message itself, because macOS takes that as a no and opens System Settings. You can take your time to answer; if the message goes away, click the date and time to find it. After a no, macOS does not ask again: turn on **Allow notifications** in **System Settings → Notifications → AgentGate**, then choose **Turn on Mac notifications** again. They are off until you do this. To stop them, or to cancel while macOS is still asking, use the same button.
 
 - A notification shows the agent, what it wants to do and when the request expires, never the content. For anything other than Gmail, GitHub and Calendar it only says that access is asked for, because the agent can choose the name. It can appear on a locked screen, depending on your macOS settings.
 - It cannot approve or deny anything. Click it to open Approvals in your browser and review the request there. The link holds a code that works once and only with your running AgentGate, never the operator key.

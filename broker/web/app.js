@@ -232,6 +232,7 @@ const notifications = {
       : this.enabled ? 'Turn off desktop notifications' : `Turn on ${this.mac ? 'Mac' : 'desktop'} notifications`;
     if (button.textContent !== text) button.textContent = text;
     const problemText = this.mac?.problem || '';
+    $('notify-how').hidden = !!problemText || !text.startsWith('Turn on Mac');  // before macOS asks: its message goes away quickly
     if (problem.textContent !== problemText) problem.textContent = problemText;
     problem.hidden = !problemText;
   },
@@ -240,6 +241,10 @@ async function toggleMacNotifications() {
   const button = $('notify-button'), enabled = !notifications.mac.enabled && !notifications.mac.asking;
   button.disabled = true; notifications.asking = false; notifications.changes++;
   try {
+    if (enabled) {  // long enough to be seen: the answer can come at once and be the same as last time
+      notice('Asking macOS…');
+      await new Promise(done => setTimeout(done, 400));
+    }
     const mac = notifications.mac = await post('mac-notifications', {enabled});
     notifications.asking = mac.asking;
     if (mac.enabled) localStorage.setItem('agentgate-notify', 'off');  // never both kinds

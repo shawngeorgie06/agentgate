@@ -378,10 +378,19 @@ async def test_mac_notifications_are_switched_in_approvals_and_problems_are_show
         await button.click()
         await expect(notice).to_have_text('macOS is blocking them.')
         await expect(button).to_have_text('Turn on Mac notifications')
+        # How to answer macOS is there before it asks, and goes away once there is something else to say.
+        await expect(app.page.locator('#notify-how')).to_contain_text('Options, then Allow')
+        # The same refusal again must still look like something happened.
+        await app.page.evaluate('''() => { window.said = []; new MutationObserver(() => said.push(document.querySelector('#notice').textContent))
+          .observe(document.querySelector('#notice'), {childList: true}); }''')
+        await button.click()
+        await expect(button).to_be_enabled()
+        assert await app.page.evaluate('said') == ['Asking macOS…', 'macOS is blocking them.']
         notifier.refuse = False
         await button.click()
         await expect(notice).to_have_text('macOS is asking you.')
         await expect(app.page.locator('#notify-problem')).to_have_text('macOS is asking you.')
+        await expect(app.page.locator('#notify-how')).to_be_hidden()
         await expect(button).to_have_text('Cancel Mac notifications')
         await button.click()
         await expect(notice).to_have_text('Mac notifications are off.')

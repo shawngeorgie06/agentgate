@@ -15,7 +15,7 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 | Item | Why | Size |
 |---|---|---|
 | Event attendees | Useful, but it sends email to other people, so it needs an approval as strict as Gmail send | M |
-| More than one account per service | Personal and work accounts cannot be connected together. Touches permissions, storage and every connector | L |
+| More than one account per service | **Started.** The broker can hold them; the app cannot add them yet | L |
 | Slack | The [shared connector layer](connectors.md) is ready for it. Posting a message needs approval, like Gmail send | M |
 
 ## Code health

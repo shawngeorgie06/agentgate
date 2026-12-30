@@ -24,7 +24,7 @@ from googleapiclient.errors import HttpError
 from broker.credential_store import CredentialStore
 from broker.integrations.http_headers import own_auth
 from broker.integrations.oauth_logging import quiet_oauth_logs
-from broker.integrations.sign_in import SignInState, remembers_refusal
+from broker.integrations.sign_in import SignInState, remembers_refusal, saved_as
 
 INTERNAL_PREFIX = '__agentgate:'
 TOKEN_NAME = INTERNAL_PREFIX + 'calendar-oauth'
@@ -334,8 +334,10 @@ _WRITES = ('create_event', 'change_event', 'cancel_event')
 
 
 class Calendar(SignInState):
-    def __init__(self, store: CredentialStore, service_factory: Callable | None = None, session=None):
+    def __init__(self, store: CredentialStore, service_factory: Callable | None = None, session=None, *, account: str = ''):
         self.store = store
+        self.account = account
+        self.token_name, self.account_name = saved_as(TOKEN_NAME, account), saved_as(ACCOUNT_NAME, account)
         self._factory = service_factory
         self._session = session or requests
         self._lock = threading.RLock()
@@ -348,7 +350,7 @@ class Calendar(SignInState):
 
     def _load_credentials(self):
         try:
-            saved = json.loads(self.store.retrieve(TOKEN_NAME))
+            saved = json.loads(self.store.retrieve(self.token_name))
         except KeyError:
             raise CalendarError(NOT_CONNECTED) from None
         self._credentials = Credentials(
@@ -383,7 +385,7 @@ class Calendar(SignInState):
         # Never let that refresh write credentials back after local removal.
         if self._suspended:
             raise CalendarError(NOT_CONNECTED)
-        self.store.store(TOKEN_NAME, self._credentials.to_json())
+        self.store.store(self.token_name, self._credentials.to_json())
 
     @remembers_refusal
     def call(self, operation: str, *, before_dispatch: Callable[[], None] | None = None, **arguments):

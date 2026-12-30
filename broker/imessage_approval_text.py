@@ -13,7 +13,7 @@ import re
 import unicodedata
 from email.utils import format_datetime, getaddresses, parsedate_to_datetime
 
-from broker.services import READ_LABELS
+from broker.services import READ_LABELS, base_and_account
 
 EMAIL_SEND = 'gmail:send'
 GITHUB_WRITE = 'github:write'
@@ -232,8 +232,10 @@ def _coded_text(agent, what, summary, code) -> str:
 def announcement(pending, agent: str) -> tuple[str, bool]:
     """(text, approvable) for a pending request from the named agent."""
     code = pending.approval_code
-    if pending.credential in READ_LABELS:
-        return _coded_text(agent, f'to read {READ_LABELS[pending.credential]}', '', code), True
+    resource, account = base_and_account(pending.credential)
+    if resource in READ_LABELS:
+        return _coded_text(agent, f'to read {READ_LABELS[resource]}' + (f' ({account})' if account else ''), '', code), True
+    # Writes on an added account have no code: the texts below are made for the main one.
     details = _details(pending)
     if details is None:
         return _dashboard_text(agent), False

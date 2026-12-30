@@ -25,10 +25,11 @@ from googleapiclient.errors import HttpError
 from broker.credential_store import CredentialStore
 from broker.integrations.http_headers import own_auth
 from broker.integrations.oauth_logging import quiet_oauth_logs
-from broker.integrations.sign_in import SignInState, remembers_refusal
+from broker.integrations.sign_in import SignInState, remembers_refusal, saved_as
 
 INTERNAL_PREFIX = '__agentgate:'
 TOKEN_NAME = INTERNAL_PREFIX + 'gmail-oauth'
+ACCOUNT_NAME = INTERNAL_PREFIX + 'gmail-account'
 SCOPES = [
     'https://www.googleapis.com/auth/gmail.readonly',
     'https://www.googleapis.com/auth/gmail.compose',
@@ -213,8 +214,10 @@ def describe_message(raw: str) -> dict:
 
 
 class Gmail(SignInState):
-    def __init__(self, store: CredentialStore, service_factory: Callable | None = None):
+    def __init__(self, store: CredentialStore, service_factory: Callable | None = None, *, account: str = ''):
         self.store = store
+        self.account = account
+        self.token_name, self.account_name = saved_as(TOKEN_NAME, account), saved_as(ACCOUNT_NAME, account)
         self._factory = service_factory
         self._lock = threading.RLock()
         self._credentials = None
@@ -229,7 +232,7 @@ class Gmail(SignInState):
             return self._factory()
         if self._credentials is None:
             try:
-                saved = json.loads(self.store.retrieve(TOKEN_NAME))
+                saved = json.loads(self.store.retrieve(self.token_name))
             except KeyError:
                 raise GmailError('Gmail is not connected. Connect it in the AgentGate app.') from None
             self._credentials = Credentials(
@@ -255,7 +258,7 @@ class Gmail(SignInState):
         # Never let that refresh write credentials back after local removal.
         if self._suspended:
             raise GmailError('Gmail is not connected. Connect it in the AgentGate app.')
-        self.store.store(TOKEN_NAME, self._credentials.to_json())
+        self.store.store(self.token_name, self._credentials.to_json())
 
     @remembers_refusal
     def call(self, operation: str, *, before_dispatch: Callable[[], None] | None = None, **arguments) -> dict:

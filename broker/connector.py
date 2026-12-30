@@ -18,6 +18,8 @@ from broker import state
 from broker.access import ACCESS_CHANGED, AccessController, AccessError
 from broker.attempts import AttemptLedger
 from broker.integrations.gmail import INTERNAL_PREFIX
+from broker.integrations.sign_in import saved_as
+from broker.services import MAIN, SERVICES
 
 MISSING_IDENTITY = 'Authenticated agent identity is missing, inactive, or does not match the request.'
 REQUEST_ID_RULE = 'request_id must contain 16 to 128 URL-safe letters, numbers, underscores, or hyphens.'
@@ -46,6 +48,26 @@ def agent_resolver(label: str, identity_resolver=None, trusted_agent: str | None
     return resolve
 
 
+def account_caller(broker, main, resolve_agent):
+    """Function mapping (agent, account) to (tools, agent, guard, refusal) for a service's tools.
+
+    Everything an account may do goes through its own tools, which hold its provider and permissions.
+    """
+    def caller(agent: str | None, account: str):
+        resolved, guard = resolve_agent(agent)
+        if resolved is None:
+            return None, None, None, missing_identity()
+        if account in ('', MAIN):
+            return main, resolved, guard, None
+        accounts = getattr(broker, 'accounts', None)
+        tools = accounts.tools(main.service, account) if accounts is not None else None
+        if tools is None:
+            return None, None, None, {'ok': False, 'reason': f'There is no {SERVICES[main.service].label} account with that name. '
+                                                             'accounts.list shows the names.'}
+        return tools, resolved, guard, None
+    return caller
+
+
 class ConnectorTools:
     service: str  # names the saved attempt record
     label: str    # shown to agents, for example "check GitHub before retrying"
@@ -54,13 +76,14 @@ class ConnectorTools:
     def __init__(self, broker, provider):
         self.broker = broker
         self.provider = provider
-        self.access = AccessController(broker)
-        self._ledger_name = f'{INTERNAL_PREFIX}{self.service}-attempts'
+        self.account = getattr(provider, 'account', '')
+        self.access = AccessController(broker, self.account)
+        self._ledger_name = saved_as(f'{INTERNAL_PREFIX}{self.service}-attempts', self.account)
         self._attempts = AttemptLedger(broker.store, self._ledger_name)
 
     def _audit(self, agent: str, resource: str, operation: str, decision: str):
         self.broker.audit.log(
-            agent=agent, credential_requested=resource, policy_matched=operation,
+            agent=agent, credential_requested=self.access.named(resource), policy_matched=operation,
             decision=decision, mode=state.read_mode(self.broker.config.state_path), token_expiry=None,
         )
 

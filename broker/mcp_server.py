@@ -49,6 +49,7 @@ class Broker:
         self.agent_registry = None
         self.bootstrap_credential = None  # (agent, path) enrolled from --token-file
         self.temporary_grants = None
+        self.accounts = None  # set by build_mcp, once the main account's tools exist
         self.policy_revision = 0
         self.passed = collections.deque(maxlen=20)  # latest uses that needed no approval, for the app's map
         self.total_requests = 0
@@ -419,14 +420,23 @@ def build_mcp(broker: Broker, *, auth=None, gmail_tools=None, github_tools=None,
             return {}
         return broker.status()
 
-    if gmail_tools is None:
-        register_gmail_tools(mcp, broker, identity_resolver=identity)
-    else:
-        register_gmail_tools(mcp, broker, tools=gmail_tools, identity_resolver=identity)
+    gmail_tools = register_gmail_tools(mcp, broker, identity_resolver=identity, **({'tools': gmail_tools} if gmail_tools else {}))
     from broker.github_tools import register_github_tools
-    register_github_tools(mcp, broker, tools=github_tools, identity_resolver=identity)
+    github_tools = register_github_tools(mcp, broker, tools=github_tools, identity_resolver=identity)
     from broker.calendar_tools import register_calendar_tools
-    register_calendar_tools(mcp, broker, tools=calendar_tools, identity_resolver=identity)
+    calendar_tools = register_calendar_tools(mcp, broker, tools=calendar_tools, identity_resolver=identity)
+    from broker.accounts import Accounts
+    broker.accounts = Accounts(broker, {'gmail': gmail_tools, 'github': github_tools, 'calendar': calendar_tools})
+
+    @mcp.tool(name="accounts.list")
+    def accounts_list(agent: str | None = None) -> dict:
+        """List the accounts you can use with the gmail, github and calendar tools. Pass a name as account; without
+        one, a tool uses the main account."""
+        resolved = identity(agent)[0]
+        if resolved is None:
+            return unauthorized()
+        return {"ok": True, "data": broker.accounts.for_agent(resolved)}
+
     from broker.api_tools import register_api_tools
     register_api_tools(mcp, broker, identity_resolver=identity)
     return mcp

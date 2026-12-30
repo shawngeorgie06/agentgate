@@ -58,8 +58,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--agent', help='optional identity assertion; must match the authenticated credential')
     parser.add_argument('--timeout', type=positive_number, default=330, help='request timeout in seconds; allow time for terminal approval')
+    parser.add_argument('--account', help='name of an added Gmail, GitHub or Calendar account; see "accounts" (default: the main account)')
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('status', help='check the running broker')
+    commands.add_parser('accounts', help='list the Gmail, GitHub and Calendar accounts you can use')
     search = commands.add_parser('search', help='search Gmail using Gmail query syntax')
     search.add_argument('query')
     search.add_argument('--limit', type=int, default=20)
@@ -178,6 +180,8 @@ async def execute(args: argparse.Namespace) -> dict:
     values = {'agent': args.agent} if args.agent is not None else {}
     if args.command == 'status':
         tool, values = 'broker.status', {}
+    elif args.command == 'accounts':
+        tool = 'accounts.list'
     elif args.command == 'search':
         tool = 'gmail.search'
         values.update(query=args.query, limit=args.limit, page_token=args.page_token)
@@ -270,6 +274,8 @@ async def execute(args: argparse.Namespace) -> dict:
     else:
         tool = 'gmail.send_draft'
         values.update(draft_id=args.draft_id)
+    if args.account is not None:  # left out otherwise, so that this also works with an older broker
+        values['account'] = args.account
     # The address is fixed to loopback so a URL option cannot forward the token.
     dispatched = False
     try:
@@ -286,6 +292,8 @@ def run(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error('--port must be between 1 and 65535')
+    if args.account is not None and args.command in ('status', 'accounts', 'api'):
+        parser.error('--account only applies to Gmail, GitHub and Calendar commands')
     if args.command == 'search' and not 1 <= args.limit <= 100:
         parser.error('--limit must be between 1 and 100')
     if args.command == 'github':

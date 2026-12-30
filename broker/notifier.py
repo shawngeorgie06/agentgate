@@ -17,6 +17,7 @@ from pathlib import Path
 from broker.helper_env import minimal_helper_env
 from broker.imessage_approval_text import invisible
 from broker.imessage_bridge import MessagesBridgeError, verify_helper
+from broker.services import base_and_account
 
 SETTINGS_FILE = 'notifications.json'
 CHECK_SECONDS = 1
@@ -77,7 +78,11 @@ def describe(waiting) -> str:
     if not waiting:
         return ''
     newest = waiting[-1]
-    wants = (_WANTS.get(newest.credential) if newest.connected else None) or 'asks for access. Open AgentGate to see to what.'
+    resource, account = base_and_account(newest.credential)
+    wants = _WANTS.get(resource) if newest.connected else None
+    if wants and account:  # the owner chose this name
+        wants = f'{wants[:-1]} ({account}).'
+    wants = wants or 'asks for access. Open AgentGate to see to what.'
     text = f'{_plain(newest.agent)} {wants}'
     expiring = [request for request in waiting if request.expires_at is not None]
     first = min(expiring, key=lambda request: request.expires_at, default=None)

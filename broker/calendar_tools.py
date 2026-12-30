@@ -8,11 +8,12 @@ from typing import TYPE_CHECKING
 from fastmcp import FastMCP
 
 from broker.access import ACCESS_CHANGED, AccessError
-from broker.connector import REQUEST_ID_RULE, ConnectorTools, agent_resolver, missing_identity, valid_request_id
+from broker.connector import REQUEST_ID_RULE, ConnectorTools, account_caller, agent_resolver, valid_request_id
 from broker.integrations.calendar import (
     ACCOUNT_NAME, Calendar, CalendarError, event_body, event_changes, event_id_for,
     validate_calendar_id, validate_event_id,
 )
+from broker.integrations.sign_in import saved_as
 
 if TYPE_CHECKING:
     from broker.mcp_server import Broker
@@ -29,7 +30,7 @@ class CalendarTools(ConnectorTools):
 
     def _connected_account(self) -> str | None:
         try:
-            saved = json.loads(self.broker.store.retrieve(ACCOUNT_NAME))
+            saved = json.loads(self.broker.store.retrieve(saved_as(ACCOUNT_NAME, self.account)))
         except (KeyError, ValueError, TypeError):
             return None
         email = saved.get('email') if isinstance(saved, dict) else None
@@ -127,47 +128,47 @@ def register_calendar_tools(mcp: FastMCP, broker: Broker, calendar: Calendar | N
                             tools: CalendarTools | None = None, identity_resolver=None,
                             trusted_agent: str | None = None) -> CalendarTools:
     tools = tools or CalendarTools(broker, calendar or Calendar(broker.store))
-    resolve_agent = agent_resolver('Calendar', identity_resolver, trusted_agent)
+    caller = account_caller(broker, tools, agent_resolver('Calendar', identity_resolver, trusted_agent))
 
     @mcp.tool(name='calendar.calendars')
-    async def calendars(limit: int = 50, page_token: str | None = None, agent: str | None = None) -> dict:
+    async def calendars(limit: int = 50, page_token: str | None = None, account: str = '', agent: str | None = None) -> dict:
         """List the calendars the connected Google account can see."""
-        resolved, guard = resolve_agent(agent)
-        if resolved is None:
-            return missing_identity()
+        tools, resolved, guard, refusal = caller(agent, account)
+        if refusal:
+            return refusal
         return await tools.execute(resolved, 'calendar:read', 'calendars', identity_guard=guard,
                                    limit=limit, page_token=page_token)
 
     @mcp.tool(name='calendar.events')
     async def events(time_min: str, time_max: str, calendar_id: str = 'primary', query: str = '',
-                     limit: int = 25, page_token: str | None = None, agent: str | None = None) -> dict:
+                     limit: int = 25, page_token: str | None = None, account: str = '', agent: str | None = None) -> dict:
         """List events between two RFC 3339 times with offsets, expanded and ordered by start (range up to 366 days)."""
-        resolved, guard = resolve_agent(agent)
-        if resolved is None:
-            return missing_identity()
+        tools, resolved, guard, refusal = caller(agent, account)
+        if refusal:
+            return refusal
         return await tools.execute(resolved, 'calendar:read', 'events', identity_guard=guard,
                                    time_min=time_min, time_max=time_max, calendar_id=calendar_id,
                                    query=query, limit=limit, page_token=page_token)
 
     @mcp.tool(name='calendar.freebusy')
     async def freebusy(time_min: str, time_max: str, calendar_ids: list[str] | None = None,
-                       agent: str | None = None) -> dict:
+                       account: str = '', agent: str | None = None) -> dict:
         """Return busy intervals between two RFC 3339 times (range up to 62 days); defaults to the primary calendar."""
-        resolved, guard = resolve_agent(agent)
-        if resolved is None:
-            return missing_identity()
+        tools, resolved, guard, refusal = caller(agent, account)
+        if refusal:
+            return refusal
         return await tools.execute(resolved, 'calendar:read', 'freebusy', identity_guard=guard,
                                    time_min=time_min, time_max=time_max, calendar_ids=calendar_ids)
 
     @mcp.tool(name='calendar.create_event')
     async def create_event(summary: str, start: str, end: str, request_id: str = '', time_zone: str = '',
                            location: str = '', description: str = '', calendar_id: str = 'primary',
-                           agent: str | None = None) -> dict:
+                           account: str = '', agent: str | None = None) -> dict:
         """Create one event after explicit operator approval. Use RFC 3339 times with offsets, or YYYY-MM-DD dates
         for an all-day event (end date exclusive). No attendees are invited. Reuse request_id for retries."""
-        resolved, guard = resolve_agent(agent)
-        if resolved is None:
-            return missing_identity()
+        tools, resolved, guard, refusal = caller(agent, account)
+        if refusal:
+            return refusal
         return await tools.create_event(resolved, summary=summary, start=start, end=end, time_zone=time_zone,
                                         location=location, description=description, calendar_id=calendar_id,
                                         request_id=request_id, identity_guard=guard)
@@ -176,25 +177,25 @@ def register_calendar_tools(mcp: FastMCP, broker: Broker, calendar: Calendar | N
     async def change_event(event_id: str, request_id: str = '', summary: str | None = None, start: str | None = None,
                            end: str | None = None, time_zone: str = '', location: str | None = None,
                            description: str | None = None, calendar_id: str = 'primary',
-                           agent: str | None = None) -> dict:
+                           account: str = '', agent: str | None = None) -> dict:
         """Change one event after explicit operator approval. Leave out what should stay the same; an empty location or
         description removes it. To move an event give both start and end, as in calendar.create_event. Events with
         other people and whole repeating series are refused. Use a new request_id for each change."""
-        resolved, guard = resolve_agent(agent)
-        if resolved is None:
-            return missing_identity()
+        tools, resolved, guard, refusal = caller(agent, account)
+        if refusal:
+            return refusal
         return await tools.change_event(resolved, event_id=event_id, calendar_id=calendar_id, request_id=request_id,
                                         identity_guard=guard, summary=summary, start=start, end=end,
                                         time_zone=time_zone, location=location, description=description)
 
     @mcp.tool(name='calendar.cancel_event')
     async def cancel_event(event_id: str, request_id: str = '', calendar_id: str = 'primary',
-                           agent: str | None = None) -> dict:
+                           account: str = '', agent: str | None = None) -> dict:
         """Cancel (delete) one event after explicit operator approval. Events with other people and whole repeating
         series are refused. Use a new request_id for each cancellation."""
-        resolved, guard = resolve_agent(agent)
-        if resolved is None:
-            return missing_identity()
+        tools, resolved, guard, refusal = caller(agent, account)
+        if refusal:
+            return refusal
         return await tools.cancel_event(resolved, event_id=event_id, calendar_id=calendar_id, request_id=request_id,
                                         identity_guard=guard)
 

@@ -12,7 +12,7 @@ It is for one person running agents on their own computer.
 4. **No answer never means yes.** A request waits for an answer, and running out of time is a denial. `ESCALATION_TIMEOUT_SECONDS` sets the limit: five minutes in the Mac background service, none by default when you start the broker yourself, and required when it runs without a terminal.
 5. **Never repeat a write automatically.** A lost reply may mean it worked. Say the result is uncertain and let the person check. Mail is matched by its draft id, so one draft is sent at most once. GitHub, Calendar and linked APIs use a request id, which is optional only on linked APIs that do not ask.
 6. **A denied permission stays denied until its rule ends or the owner changes it.** For connected accounts and linked APIs, a deny is refused without asking. A rule with a time window denies only inside that window; outside it, later rules apply. Otherwise a deny ends when the owner changes the setting or creates a temporary grant. A policy an agent proposes goes behind every deny it overlaps, even one an earlier rule currently hides, and is refused without asking if that would leave it no effect. Only the hours both rules apply count. The older `credential.request` tool asks the owner instead, except for keys that are linked or withheld, which it always refuses.
-7. **Permissions are per agent.** Connected accounts and linked APIs check them again just before the call.
+7. **Permissions are per agent and per account.** A rule for one account of a service never covers another; only a rule for everything (`*`) does. Connected accounts and linked APIs check them again just before the call.
 
 ## Not goals
 

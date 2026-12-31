@@ -821,7 +821,7 @@ async def test_a_draft_is_uncertain_only_once_it_was_asked_for(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('answer', [{}, {'id': None}, {'id': ''}, None])
+@pytest.mark.parametrize('answer', [{}, {'id': None}, {'id': ''}, {'id': ' '}, None])
 async def test_a_draft_without_an_id_is_not_reported_as_created(tmp_path, monkeypatch, answer):
     broker, service, _, tools = make_tools(tmp_path)
     service.raw = reply_source()

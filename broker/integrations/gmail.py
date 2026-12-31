@@ -468,6 +468,6 @@ class Gmail(SignInState):
                 result = response.json()
             except ValueError:
                 raise GmailError('Gmail returned an unexpected response.') from None
-        if not isinstance(result, dict) or not isinstance(result.get('id'), str) or not result['id']:
+        if not isinstance(result, dict) or not isinstance(result.get('id'), str) or not result['id'].strip():
             raise GmailError('Gmail returned an unexpected response.')
         return result

@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import datetime
-from typing import Any, Callable
+import threading
+from typing import Any, Callable, Coroutine
 
 from broker import state
 from broker.approval import ApprovalQueueFull
@@ -15,6 +16,51 @@ ACCESS_CHANGED = "Agent access is no longer active, or permissions changed or ex
 
 class AccessError(Exception):
     """A captured authorization is no longer valid at the provider boundary."""
+
+
+class Dispatch:
+    """The one moment a change goes out. Whoever asked can still stop it before then, but not after."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._stopped = False
+        self.started = False
+
+    def start(self) -> bool:
+        """Called in the worker thread right before the request. False means that it must not be sent."""
+        with self._lock:
+            self.started = not self._stopped
+            return self.started
+
+    def stop(self) -> bool:
+        """Returns whether it was too late."""
+        with self._lock:
+            self._stopped = True
+            return self.started
+
+
+_carrying_out: set[asyncio.Task] = set()
+
+
+async def to_the_end(work: Coroutine, dispatch: Dispatch, *, record: Callable[[str], object]):
+    """Carry out one change. If whoever asked stops waiting once it is on its way, its result is still recorded.
+
+    ``record`` notes the result when the broker itself stops first: nobody knows it, or nothing was sent.
+    """
+    def done(task):
+        _carrying_out.discard(task)
+        if task.cancelled():  # only the broker does that, perhaps before the work has begun
+            record('uncertain' if dispatch.stop() else 'denied')
+        else:
+            task.exception()  # seen, so that asyncio does not log its text when nobody waits for it any more
+    task = asyncio.create_task(work)
+    _carrying_out.add(task)  # the event loop keeps no reference of its own
+    task.add_done_callback(done)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        dispatch.stop()
+        raise
 
 
 class AccessController:

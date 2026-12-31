@@ -139,6 +139,17 @@ async def test_a_calendar_change_shows_what_is_there_now_and_what_would_be(tmp_p
         await expect(card).to_contain_text('Bring[U+202E] forms')
         await card.get_by_role('button', name='Reject').click()
         assert await asked is False
+        asked = ask({'answer_event': {'now': {**now, 'organizer': 'boss@example.test', 'organizer_name': 'Boss\u202e', 'guests': 12},
+                                      'attendee': {'email': 'alias@example.test', 'displayName': 'Sam\u202e', 'comment': 'Late', 'additionalGuests': 2},
+                                      'answered': 'needsAction', 'answer': 'declined'}})
+        await expect(card.locator('h2')).to_have_text('Answer No to: Dentist')
+        for words in ('boss@example.test', 'Boss[U+202E]', '12', 'alias@example.test', 'Sam[U+202E]', 'Late', '2 more', 'None yet', 'This date only',
+                      'Main St', 'Bring[U+202E] forms', 'Your answer goes to the organizer'):
+            await expect(card).to_contain_text(words)
+        assert (await card.locator('.changed').text_content()).endswith('No')
+        assert await app.page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        await card.get_by_role('button', name='Approve answer').click()
+        assert await asked is True
 
 
 @pytest.mark.parametrize('answered_in', ['another place', 'this page', 'this page during a status check'])
@@ -871,6 +882,16 @@ async def test_activity_is_in_plain_words_that_an_agent_cannot_borrow(tmp_path):
         await expect(rows.nth(2)).to_contain_text('Asked you')
 
 
+async def test_activity_says_what_to_check_when_a_change_was_not_confirmed(tmp_path):
+    async with opened_app(tmp_path, width=390) as app:
+        app.broker.audit.log(agent='local-agent', credential_requested='calendar.school:write', policy_matched='answer_event', decision='uncertain', mode='auto', token_expiry=None)
+        await app.page.click('[data-view=activity]')
+        row = app.page.locator('#activity-list .activity-row').first
+        await expect(row).to_contain_text('Not certain')
+        await expect(row).to_contain_text('It may have worked. Look in Google Calendar (school) before trying again.')
+        assert await app.page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+
 async def test_activity_from_another_year_is_not_called_today(tmp_path):
     async with opened_app(tmp_path) as app:
         now = datetime.datetime.now().astimezone()
@@ -1051,3 +1072,16 @@ async def test_a_sign_in_that_runs_keeps_asking_about_its_own_account(tmp_path):
             while len(asked) < before + 2:
                 await asyncio.sleep(0.05)
         assert all(old in url and new not in url for url in asked)
+
+
+@pytest.mark.parametrize('status,words', [(400, 'A recipient is required.'), (500, 'Operation failed. Check Gmail before saving again; the draft may have been created.')])
+async def test_a_draft_that_was_not_saved_says_to_check_only_when_it_may_exist(tmp_path, status, words):
+    async with opened_app(tmp_path) as app:
+        reason = words.split(' Check Gmail')[0]
+        await app.page.route('**/api/draft', lambda route: route.fulfill(status=status, json={'ok': False, 'reason': reason}))
+        await app.page.click('[data-view=inbox]')
+        await app.page.click('#compose-button')
+        for name in ('to', 'subject', 'body'):
+            await app.page.fill(f'#compose-form [name={name}]', 'x')
+        await app.page.click('#compose-form [type=submit]')
+        await expect(app.page.locator('#notice')).to_have_text(words)

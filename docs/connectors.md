@@ -27,7 +27,7 @@ A service has a main account and up to five more, each with a name the owner cho
 ## Reads and writes
 
 - **Reads** use `execute(...)`. They follow the agent's Allow, Ask or Deny setting.
-- **Writes** use `write_once(...)`. It shows the operator `review`, sends exactly those `arguments`, and saves the attempt just before sending. If the outcome is unknown the attempt stays recorded, so a retry is refused instead of risking a duplicate. If the service answers that it did nothing, raise the error with `nothing_happened` set, so the reply does not call the outcome uncertain.
+- **Writes** use `write_once(...)`. It shows the operator `review`, sends exactly those `arguments`, and saves the attempt just before sending. If the outcome is unknown the attempt stays recorded, so a retry is refused instead of risking a duplicate. An agent that stops waiting before the request goes out stops the write, and its request ID can be used again; after that, the result is still recorded. If the service answers that it did nothing, raise the error with `nothing_happened` set, so the reply does not call the outcome uncertain.
 
 Take the guard with `self.guard(...)` *before* reading anything shown in the approval, such as the account name. A change after that point then cancels the request.
 

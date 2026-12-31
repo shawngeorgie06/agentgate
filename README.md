@@ -9,11 +9,11 @@ It runs on your own machine. On macOS it can run in the background as a login se
 - **Encrypted credential store:** Argon2id key derivation and AES-256-GCM encryption, with a per-credential salt and nonce. Gmail, GitHub and Google Calendar tokens never leave the broker.
 - **Agent identities:** each agent gets its own bearer credential, which can expire, be replaced or be revoked without a restart. A caller can't claim a different identity by passing another agent name.
 - **Policies and permissions:** YAML policies with time windows and auto-approval rules for API keys. Per-agent allow, ask or deny rules for Gmail, GitHub and Google Calendar, plus temporary grants of 1–1440 minutes.
-- **Approvals:** sending email, creating GitHub issues and comments, adding, changing or cancelling calendar events and adding policies always need your approval. Everything else follows the current mode (AUTO or MANUAL) and the matching policy.
+- **Approvals:** sending email, creating GitHub issues and comments, adding, changing or cancelling calendar events, answering invitations and adding policies always need your approval. Everything else follows the current mode (AUTO or MANUAL) and the matching policy.
 - **API keys without exposure:** link a key to one API address and AgentGate makes the calls. Agents never see the key.
 - **Gmail:** search, read and create drafts. Sending a draft needs approval.
 - **GitHub:** list repositories and issues, read files, and read pull requests with their diffs, reviews, comments and Actions runs. Creating an issue or a comment needs approval.
-- **Google Calendar:** list calendars and events and check free/busy times. Adding, changing or cancelling an event needs approval, and no invitations are sent.
+- **Google Calendar:** list calendars and events and check free/busy times. Adding, changing or cancelling an event, or answering an invitation, needs approval. Nobody else is ever invited.
 - **Operator app:** a local browser UI at `http://127.0.0.1:8765/app` for agents, connections, permissions, temporary access, inbox and drafts, approvals and recent activity.
 - **iMessage assistant:** ask about your email, GitHub and calendar, draft email replies, and approve requests by texting yourself. It uses Apple's on-device model.
 - **macOS background service:** a per-user LaunchAgent with the vault unlock saved in your Keychain, plus a small native `AgentGate.app` opener and optional [notifications](docs/background.md#notifications) when a request is waiting.
@@ -127,6 +127,7 @@ Disconnecting only removes the local credential. To revoke access at Google or G
 | `calendar.calendars`, `calendar.events`, `calendar.freebusy` | Calendars, events in a time range, busy intervals |
 | `calendar.create_event` | Create one event with no attendees; always needs approval of the exact event |
 | `calendar.change_event`, `calendar.cancel_event` | Change or cancel one event that involves nobody else; always needs approval |
+| `calendar.answer_invitation` | Accept, decline or tentatively accept one invitation; always needs approval |
 
 Identity comes from the bearer credential (HTTP) or the launcher's configured identity (STDIO). An optional agent-name argument is only an assertion, and it must match.
 
@@ -141,7 +142,7 @@ Agents that don't speak MCP can use `cli.agent` against the running broker:
 .venv/bin/python -m cli.agent --token-file /private/path/agent.token github read-file OWNER REPO README.md
 ```
 
-The commands are `status`, `search`, `read`, `draft`, `send-draft`, `github {account,repos,repo,read-file,issues,create-issue,pulls,pull,pull-files,pull-reviews,pull-review-comments,comments,workflow-runs,comment}`, `api {list,request}` and `calendar {calendars,events,freebusy,create-event,change-event,cancel-event}`. Creating an issue or comment, and any change to a calendar, needs a stable `--request-id`. Reuse that same ID when you check on an uncertain request: an encrypted ledger blocks a second dispatch, even across restarts. AgentGate never retries a send, a new issue or comment, or a calendar change automatically.
+The commands are `status`, `search`, `read`, `draft`, `send-draft`, `github {account,repos,repo,read-file,issues,create-issue,pulls,pull,pull-files,pull-reviews,pull-review-comments,comments,workflow-runs,comment}`, `api {list,request}` and `calendar {calendars,events,freebusy,create-event,change-event,cancel-event,answer}`. Creating an issue or comment, and any change to a calendar, needs a stable `--request-id`. Reuse that same ID when you check on an uncertain request: an encrypted ledger blocks a second dispatch, even across restarts. AgentGate never retries a send, a new issue or comment, or a calendar change automatically.
 
 ## iMessage assistant
 
@@ -200,7 +201,7 @@ Sends, new issues and comments, calendar changes, and policy changes always ask,
 {"timestamp": "2026-06-24T14:32:05Z", "agent": "claude-code", "credential_requested": "anthropic-api-key", "policy_matched": "claude-code-anthropic", "decision": "approved", "mode": "auto", "token_expiry": "2026-06-24T15:32:05Z", "number": 12, "seal": "5b0c…"}
 ```
 
-`decision` is one of `approved`, `denied`, `escalated`, `expired`, `completed` or `failed`. The last two record the outcome of an operation that was carried out, such as a Gmail send, an issue, comment or event creation, a policy change, a mode change or a service being connected or disconnected. For entries that aren't API-key requests, `credential_requested` holds the resource instead, such as `github:write` or `imessage:gmail_search`. Credential values and issued tokens are never written.
+`decision` is one of `approved`, `denied`, `escalated`, `expired`, `completed`, `failed` or `uncertain`. The last three record how an operation ended, such as a Gmail send, an issue, comment or event creation, a policy change, a mode change or a service being connected or disconnected. `uncertain` means that a change was sent but not confirmed, so check the service. For entries that aren't API-key requests, `credential_requested` holds the resource instead, such as `github:write` or `imessage:gmail_search`. Credential values and issued tokens are never written.
 
 Times are in UTC. Entries written by older versions have no `Z` and are in the computer's local time.
 

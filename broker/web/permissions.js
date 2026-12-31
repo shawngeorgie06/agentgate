@@ -57,7 +57,7 @@ export async function renderPermissions(container, api, {agent = null, notice, s
       return group;
     }));
     help.textContent = (service === 'gmail' ? 'Sending always asks you, and also needs drafts: “Never” there stops sends too. '
-      : service === 'github' ? 'Posting on GitHub always asks you. ' : 'Adding, changing or cancelling an event always asks you. ')
+      : service === 'github' ? 'Posting on GitHub always asks you. ' : 'Adding, changing or cancelling an event, or answering an invitation, always asks you. ')
       + '“Allow” works without asking, unless you have agents ask you every time. What you save here comes before earlier rules, even one that says never.';
     revision = data.revision; review.disabled = data.agent.status !== 'active';
   }

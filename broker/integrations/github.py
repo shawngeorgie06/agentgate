@@ -12,7 +12,7 @@ from urllib.parse import quote
 import requests
 
 from broker.credential_store import CredentialDecryptionError, CredentialStore
-from broker.integrations.http_headers import own_auth
+from broker.integrations.http_headers import answered, own_auth
 from broker.integrations.sign_in import SignInState, remembers_refusal, saved_as
 
 INTERNAL_PREFIX = "__agentgate:"
@@ -123,10 +123,10 @@ class GitHub(SignInState):
         status = response.status_code
         if status < 200 or status >= 300:
             if status == 401:
-                raise GitHubError("GitHub authorization needs renewal. Reconnect GitHub.")
+                raise answered(GitHubError("GitHub authorization needs renewal. Reconnect GitHub."), 401)
             hint = (" The token may be missing a permission, or GitHub's rate limit was reached."
                     if status == 403 else "")
-            raise GitHubError(f"GitHub API request failed (HTTP {status}).{hint}")
+            raise answered(GitHubError(f"GitHub API request failed (HTTP {status}).{hint}"), status)
         try:
             data = response.json()
         except (ValueError, TypeError):

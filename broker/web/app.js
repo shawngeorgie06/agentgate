@@ -4,7 +4,7 @@ import {errorText, renderIMessage} from './imessage.js';
 import {renderApiKeys} from './apikeys.js';
 import {node, detail, preview, shown} from './message.js';
 import {renderPermissions} from './permissions.js';
-import {OUTCOMES, happened, inFull, inShort, parse, serviceLabel} from './words.js';
+import {OUTCOMES, happened, inFull, inShort, parse, serviceLabel, toCheck} from './words.js';
 import {colorOf, createMap, isRule, timeLeft} from './map.js';
 const $ = id => document.getElementById(id);
 const link = new URLSearchParams(location.hash.slice(1));
@@ -27,7 +27,7 @@ async function api(action, options = {}) {
   const response = await fetch('/api/' + action, { ...options, headers: { Authorization: 'Bearer ' + token, ...(options.body ? {'Content-Type': 'application/json'} : {}) } });
   const result = await response.json();
   if (changing) loadAccess();  // it may have changed what agents may do
-  if (!response.ok || !result.ok) throw new Error(result.reason || 'Request failed.');
+  if (!response.ok || !result.ok) throw Object.assign(new Error(result.reason || 'Request failed.'), {answered: response.status !== 500});
   return result.data;
 }
 const TITLES = {inbox:'Inbox', drafts:'Drafts', approvals:'Approvals', activity:'Activity', agents:'Agents', permissions:'Permissions', connections:'Connections', apikeys:'API keys', grants:'Temporary access', imessage:'iMessage'};
@@ -273,8 +273,9 @@ function eventTime(value, ending) {
   try { return at.toLocaleString(undefined, parts) + zone; } catch (_) { return String(value.dateTime) + zone; }  // a zone this browser does not know
 }
 // Everything about the event that is there now and, beside it, everything that would be sent.
+const ANSWERS = {accepted: 'Yes', declined: 'No', tentative: 'Maybe'};
 function eventReview(card, preview) {
-  const now = preview.cancel_event || preview.change_event.now, change = preview.change_event?.change || {};
+  const answers = preview.answer_event, now = preview.cancel_event || (answers || preview.change_event).now, change = preview.change_event?.change || {};
   detail(card, 'Account', preview.account); detail(card, 'Calendar', preview.calendar_id); detail(card, 'Event ID', preview.event_id);
   if (now.one_of_a_series) detail(card, 'Applies to', 'This date only. The rest of the series stays.');
   const read = (key, value) => key === 'start' || key === 'end' ? eventTime(value, key === 'end') : shown(value);
@@ -286,10 +287,21 @@ function eventReview(card, preview) {
     if (change[key] === '') detail(card, `${label} will be`, 'removed'); else detail(card, `${label} after`, read(key, change[key]));
     card.lastElementChild.classList.add('changed');
   }
+  if (answers) {
+    detail(card, 'Organizer', shown(now.organizer));
+    if (now.organizer_name) detail(card, 'Organizer’s name', shown(now.organizer_name));
+    detail(card, 'Guests', now.guests === undefined ? 'Google does not show them all' : String(now.guests));
+    if (answers.attendee.email !== preview.account) detail(card, 'Invited as', shown(answers.attendee.email));
+    if (answers.attendee.displayName) detail(card, 'Your name there', shown(answers.attendee.displayName));
+    if (answers.attendee.comment) detail(card, 'Your note, kept', shown(answers.attendee.comment));
+    if (answers.attendee.additionalGuests) detail(card, 'You bring', `${answers.attendee.additionalGuests} more`);
+    detail(card, 'Answer now', ANSWERS[answers.answered] || 'None yet');
+    detail(card, 'Answer after', ANSWERS[answers.answer] || shown(answers.answer)); card.lastElementChild.classList.add('changed');
+  }
   if (now.attachments) detail(card, 'Attached', shown(now.attachments.join('\n')));
   const also = [now.video_call && 'a video call', now.own_reminders && 'reminders of its own'].filter(Boolean);
   if (also.length) detail(card, 'Also has', also.join(' and '));
-  card.append(node('p', 'Anyone who can see this calendar will see the change, and Google may notify people who asked it to.' + (preview.change_event ? ' The event keeps its reminders.' : ''), 'hint'));
+  card.append(node('p', answers ? 'Your answer goes to the organizer. Other guests may see it too, and Google may email it to people who do not use Google Calendar.' : 'Anyone who can see this calendar will see the change, and Google may notify people who asked it to.' + (preview.change_event ? ' The event keeps its reminders.' : ''), 'hint'));
 }
 function renderApproval(pending, waiting = []) {
   // A request can be answered or expire while it is on screen.
@@ -304,10 +316,10 @@ function renderApproval(pending, waiting = []) {
   const isPolicyChange = typeof pending.credential === 'string' && isRule(pending.credential);
   const card = node('article', undefined, 'card');
   const isEvent = base === 'calendar:write' && typeof pending.preview?.event?.summary === 'string';
-  const cancels = base === 'calendar:write' && pending.preview?.cancel_event, alters = cancels || (base === 'calendar:write' && pending.preview?.change_event);
+  const cancels = base === 'calendar:write' && pending.preview?.cancel_event, answers = base === 'calendar:write' && pending.preview?.answer_event, alters = cancels || answers || (base === 'calendar:write' && pending.preview?.change_event);
   const comment = base === 'github:write' && typeof pending.preview?.comment?.body === 'string' ? pending.preview.comment : null;
   const isApi = !isPolicyChange && typeof pending.preview?.method === 'string' && typeof pending.preview?.url === 'string';
-  const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? 'New event: ' + pending.preview.event.summary : alters ? `${cancels ? 'Cancel' : 'Change'} event: ${(cancels || alters.now).summary || '(No title)'}` : comment ? `Comment on ${comment.owner}/${comment.repo} #${comment.number}` : (isApi ? `${pending.preview.method} ${pending.preview.url}` : 'Access request')));
+  const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? 'New event: ' + pending.preview.event.summary : alters ? `${cancels ? 'Cancel event' : answers ? `Answer ${ANSWERS[answers.answer] || ''} to` : 'Change event'}: ${(cancels || alters.now).summary || '(No title)'}` : comment ? `Comment on ${comment.owner}/${comment.repo} #${comment.number}` : (isApi ? `${pending.preview.method} ${pending.preview.url}` : 'Access request')));
   const head = node('div', undefined, 'card-head'); head.append(node('h2', shown(title)));
   if (pending.expires_at) { const left = node('p', undefined, 'left'), time = node('b', timeLeft(pending.expires_at)); time.id = 'time-left'; left.append(time, ' left'); head.append(left); }
   const own = pending.agent === 'operator', asker = node('p', undefined, 'asker'); asker.append(node('b', own ? 'You' : pending.agent, 'agent-own'), own ? ' asked for this' : ' is asking you'); card.append(head, asker);
@@ -327,7 +339,7 @@ function renderApproval(pending, waiting = []) {
   }
   const actions = node('div', undefined, 'actions');
   for (const approved of [false, true]) {
-    const label = approved ? (isSend ? 'Approve send' : (isPolicyChange ? 'Approve policy change' : (isEvent ? 'Approve event' : alters ? (cancels ? 'Approve cancelling' : 'Approve change') : comment ? 'Approve comment' : (isApi ? 'Approve request' : 'Approve access')))) : 'Reject';
+    const label = approved ? (isSend ? 'Approve send' : (isPolicyChange ? 'Approve policy change' : (isEvent ? 'Approve event' : alters ? (cancels ? 'Approve cancelling' : answers ? 'Approve answer' : 'Approve change') : comment ? 'Approve comment' : (isApi ? 'Approve request' : 'Approve access')))) : 'Reject';
     const button = node('button', label, approved ? 'primary' : 'danger');
     const id = pending.id;
     button.addEventListener('click', async () => {
@@ -356,7 +368,8 @@ async function loadActivity() {
     const own = row.agent === 'operator', item = node('div', undefined, 'activity-row'), what = node('div', shown(happened(row.agent, row.credential_requested))), who = node('small');
     who.append(node('b', own ? 'You' : row.agent, 'agent-' + (own ? 'own' : colorOf(access.agents, row.agent))), row.policy_matched ? ' · ' + shown(row.policy_matched) : '');
     const time = node('time', at.toLocaleTimeString(undefined, {hour: 'numeric', minute: '2-digit'})); time.dateTime = row.timestamp; time.title = at.toLocaleString();
-    what.append(who); item.append(what, time, node('b', OUTCOMES[row.decision] || row.decision, 'is-' + row.decision)); target.append(item);
+    what.append(who); if (row.decision === 'uncertain') what.append(node('small', toCheck(row.credential_requested)));
+    item.append(what, time, node('b', OUTCOMES[row.decision] || row.decision, 'is-' + row.decision)); target.append(item);
   }
 }
 async function checkActivity() {
@@ -536,7 +549,8 @@ $('close-compose').addEventListener('click', () => $('compose-dialog').close());
 $('compose-form').addEventListener('submit', async e => {
   e.preventDefault(); const button = e.target.querySelector('[type=submit]'); button.disabled = true;
   try { await post('draft', Object.fromEntries(new FormData(e.target))); $('compose-dialog').close(); notice('Draft saved to Gmail. Nothing has been sent.'); showView('drafts'); }
-  catch(e) { notice(e.message + ' Check Gmail before saving again; the draft may have been created.', true); $('compose-dialog').close(); }
+  catch(e) { notice(e.message + (e.answered ? '' : ' Check Gmail before saving again; the draft may have been created.'), true);  // an answer says so itself
+    $('compose-dialog').close(); }
 });
 if (!token) { notice('Open AgentGate using the operator launcher to unlock this window.', true); showLocked(); }
 else {

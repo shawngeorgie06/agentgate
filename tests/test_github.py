@@ -417,3 +417,15 @@ def test_a_passing_problem_at_google_is_not_a_refusal(module, name):
     with pytest.raises(Exception, match="could not be reached"):
         service.call("account")
     assert not service.refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,decision", [(401, "failed"), (422, "failed"), (409, "uncertain"), (502, "uncertain")])
+async def test_an_issue_github_refused_is_not_called_uncertain(tmp_path, status, decision):
+    broker, _, tools = broker_tools(tmp_path, [Response(status=status)])
+    task = asyncio.create_task(tools.create_issue("agent-a", owner="octocat", repo="demo", title="T", body="B",
+                                                  request_id="request-1234567890"))
+    broker.approvals.resolve(await pending(broker), True)
+    result = await task
+    assert result["ok"] is False and ("uncertain" in result["reason"]) is (decision == "uncertain")
+    assert json.loads(open(broker.config.logs_path).read().splitlines()[-1])["decision"] == decision

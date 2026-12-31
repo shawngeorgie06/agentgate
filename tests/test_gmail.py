@@ -265,6 +265,7 @@ async def test_send_http_error_is_sanitized_and_not_retried(tmp_path):
     assert not result['ok']
     assert 'secret-value' not in result['reason']
     assert 'uncertain' in result['reason']
+    assert json.loads(open(broker.config.logs_path).read().splitlines()[-1])['decision'] == 'uncertain'
     assert not (await GmailTools(broker, gmail).send_draft('local-agent', 'draft-1'))['ok']
     assert len([call for call in service.calls if call[1] == 'send']) == 1
 
@@ -389,7 +390,15 @@ def test_connect_requires_offline_authorization(tmp_path, monkeypatch):
     assert TOKEN_NAME not in broker.store.list_names()
 
 
-def test_send_transport_does_not_replay_after_response_loss(tmp_path, monkeypatch):
+WRITES = [
+    ('messages/send', 'send', {'snapshot': {'raw': raw_message()}}),
+    ('drafts', 'draft', {'to': 'b@example.test', 'subject': 'Hi', 'body': 'Hello'}),
+    ('drafts', 'reply_draft', {'message_id': 'message-1', 'body': 'Hello'}),
+]
+
+
+@pytest.mark.parametrize('path,operation,arguments', WRITES)
+def test_send_transport_does_not_replay_after_response_loss(tmp_path, monkeypatch, path, operation, arguments):
     """Exercise the real requests transport against a local server losing its response."""
     import threading
     import requests
@@ -409,20 +418,21 @@ def test_send_transport_does_not_replay_after_response_loss(tmp_path, monkeypatc
     worker.start()
     real_post = requests.post
     def local_post(url, **kwargs):
-        assert url == 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send'
+        assert url == f'https://gmail.googleapis.com/gmail/v1/users/me/{path}'
         assert kwargs['allow_redirects'] is False
         assert kwargs['timeout'] == 30
         # Only the test changes the destination; production uses fixed Google URL.
         return real_post(f'http://127.0.0.1:{server.server_port}/send', **kwargs)
     monkeypatch.setattr(module.requests, 'post', local_post)
-    broker, _, _, _ = make_tools(tmp_path)
+    broker, service, _, _ = make_tools(tmp_path)
+    service.raw = reply_source()
     gmail = Gmail(broker.store)
     gmail._credentials = SimpleNamespace(token='dummy-token', valid=True)
-    gmail._service = object()
+    gmail._service = service
     gmail._refresh = lambda: None
     try:
         with pytest.raises(GmailError, match='could not be reached'):
-            gmail.call('send', snapshot={'raw': raw_message()})
+            gmail.call(operation, **arguments)
         assert attempts == [True]
     finally:
         server.shutdown()
@@ -430,12 +440,14 @@ def test_send_transport_does_not_replay_after_response_loss(tmp_path, monkeypatc
         worker.join(timeout=2)
 
 
-def test_send_renews_token_before_dispatch_without_retry(tmp_path, monkeypatch):
+@pytest.mark.parametrize('path,operation,arguments', WRITES)
+def test_a_write_renews_the_token_before_dispatch_without_retry(tmp_path, monkeypatch, path, operation, arguments):
     from broker.integrations import gmail as module
-    broker, _, _, _ = make_tools(tmp_path)
+    broker, service, _, _ = make_tools(tmp_path)
+    service.raw = reply_source()
     gmail = Gmail(broker.store)
     gmail._credentials = SimpleNamespace(token='old-token', valid=True)
-    gmail._service = object()
+    gmail._service = service
     events = []
     def refresh():
         events.append('refresh')
@@ -446,9 +458,10 @@ def test_send_renews_token_before_dispatch_without_retry(tmp_path, monkeypatch):
         return SimpleNamespace(status_code=401)
     gmail._refresh = refresh
     monkeypatch.setattr(module.requests, 'post', post)
-    with pytest.raises(GmailError, match='authorization needs renewal'):
-        gmail.call('send', snapshot={'raw': raw_message()})
-    assert events == ['refresh', 'send']
+    with pytest.raises(GmailError, match='authorization needs renewal') as caught:
+        gmail.call(operation, **arguments)
+    assert events == ['refresh', 'send'] and caught.value.nothing_happened
+    assert not [call for call in service.calls if call[1] in ('create', 'send')]  # never through the library that repeats
     assert gmail.refused  # so the map stops showing Gmail as connected
 
 
@@ -779,3 +792,113 @@ async def test_draft_created_during_access_change_reports_only_its_id(tmp_path, 
     assert result['ok'] is True
     assert result['data'] == {'id': 'draft-1'}
     assert result['access_changed'] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('operation,arguments', [
+    ('draft', {'to': 'b@example.test', 'subject': 'Hi', 'body': 'Hello'}), ('reply_draft', {'message_id': 'message-1', 'body': 'Hello'})])
+@pytest.mark.parametrize('step,error,decision', [
+    ('create', TimeoutError('socket detail'), 'uncertain'), ('create', KeyError('private'), 'uncertain'),
+    ('create', HttpError(SimpleNamespace(status=503, reason='Error'), b'{}'), 'uncertain'),
+    ('create', HttpError(SimpleNamespace(status=403, reason='Error'), b'{}'), 'failed'),
+    ('get', KeyError('raw'), 'failed'), ('get', TimeoutError('socket detail'), 'failed')])
+async def test_a_draft_is_uncertain_only_once_it_was_asked_for(tmp_path, monkeypatch, operation, arguments, step, error, decision):
+    broker, service, _, tools = make_tools(tmp_path)
+    service.raw = raw_message()
+    if operation == 'draft' and step == 'get':
+        pytest.skip('a new draft reads nothing first')
+    if operation == 'reply_draft' and step == 'create':
+        service.raw = reply_source()
+
+    def fails(**kwargs):
+        raise error
+    monkeypatch.setattr(service, step, lambda **kwargs: SimpleNamespace(execute=fails))
+    result = await tools.execute('local-agent', 'gmail:draft', operation, **arguments)
+    assert result['ok'] is False and 'detail' not in result['reason'] and 'private' not in result['reason']
+    assert ('a draft may exist' in result['reason']) is (decision == 'uncertain')
+    assert (result.get('code') == 'draft_not_created') is (operation == 'reply_draft' and decision == 'failed')
+    assert json.loads(open(broker.config.logs_path).read().splitlines()[-1])['decision'] == decision
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('answer', [{}, {'id': None}, {'id': ''}, {'id': ' '}, None])
+async def test_a_draft_without_an_id_is_not_reported_as_created(tmp_path, monkeypatch, answer):
+    broker, service, _, tools = make_tools(tmp_path)
+    service.raw = reply_source()
+    monkeypatch.setattr(service, 'create', lambda **kwargs: SimpleNamespace(execute=lambda: answer))
+    result = await tools.create_reply_draft('local-agent', 'message-1', 'Hello')
+    assert result['ok'] is False and 'a draft may exist' in result['reason'] and 'code' not in result
+    assert json.loads(open(broker.config.logs_path).read().splitlines()[-1])['decision'] == 'uncertain'
+
+
+@pytest.mark.asyncio
+async def test_a_send_google_refused_is_not_called_uncertain(tmp_path):
+    broker, service, _, tools = make_tools(tmp_path)
+    service.error = HttpError(SimpleNamespace(status=401, reason='Error'), b'{}')
+    task = asyncio.create_task(tools.send_draft('local-agent', 'draft-1'))
+    broker.approvals.resolve(await pending(broker), True)
+    result = await task
+    assert result['ok'] is False and 'Nothing was sent.' in result['reason'] and 'uncertain' not in result['reason']
+    assert json.loads(open(broker.config.logs_path).read().splitlines()[-1])['decision'] == 'failed'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('operation', ['agent draft', 'owner draft', 'send'])
+async def test_mail_on_its_way_gets_its_result_recorded_when_the_caller_stops_waiting(tmp_path, monkeypatch, operation):
+    import threading
+    from broker import access
+    broker, service, _, tools = make_tools(tmp_path)
+    started, release = threading.Event(), threading.Event()
+
+    def slowly():
+        started.set()
+        assert release.wait(5)
+        return {'id': 'made-1'}
+    monkeypatch.setattr(service, 'send' if operation == 'send' else 'create', lambda **kwargs: SimpleNamespace(execute=slowly))
+    arguments = {'to': 'b@example.test', 'subject': 'Hi', 'body': 'Hello'}
+    task = asyncio.create_task(tools.send_draft('local-agent', 'draft-1') if operation == 'send' else
+                               tools.save_own_draft(**arguments) if operation == 'owner draft' else
+                               tools.execute('local-agent', 'gmail:draft', 'draft', **arguments))
+    if operation == 'send':
+        broker.approvals.resolve(await pending(broker), True)
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+    async with asyncio.timeout(5):
+        while access._carrying_out:
+            await asyncio.sleep(0.01)
+    assert json.loads(open(broker.config.logs_path).read().splitlines()[-1])['decision'] == 'completed'
+
+
+@pytest.mark.asyncio
+async def test_a_send_the_agent_stops_in_time_is_not_sent_and_can_be_asked_for_again(tmp_path, monkeypatch):
+    import threading
+    from broker import access
+    broker, service, gmail, tools = make_tools(tmp_path)
+    preparing, release, real = threading.Event(), threading.Event(), gmail._post
+
+    def slowly(*args):
+        preparing.set()
+        assert release.wait(5)
+        return real(*args)
+    monkeypatch.setattr(gmail, '_post', slowly)
+    task = asyncio.create_task(tools.send_draft('local-agent', 'draft-1'))
+    broker.approvals.resolve(await pending(broker), True)
+    try:
+        assert await asyncio.to_thread(preparing.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+    async with asyncio.timeout(5):
+        while access._carrying_out:
+            await asyncio.sleep(0.01)
+    assert not [call for call in service.calls if call[1] == 'send']
+    again = asyncio.create_task(tools.send_draft('local-agent', 'draft-1'))
+    broker.approvals.resolve(await pending(broker), True)
+    assert (await again)['ok'] and len([call for call in service.calls if call[1] == 'send']) == 1

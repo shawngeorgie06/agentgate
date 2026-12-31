@@ -12,7 +12,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
-_VALID_DECISIONS = {"approved", "denied", "escalated", "expired", "completed", "failed"}
+_VALID_DECISIONS = {"approved", "denied", "escalated", "expired", "completed", "failed", "uncertain"}
 MAX_BYTES = 10 * 1024 * 1024
 KEEP = 10  # older files, audit.log.1 being the newest
 _TAIL_BYTES = 65536

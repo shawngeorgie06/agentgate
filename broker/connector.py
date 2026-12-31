@@ -15,7 +15,7 @@ import re
 from typing import Any, Callable
 
 from broker import state
-from broker.access import ACCESS_CHANGED, AccessController, AccessError
+from broker.access import ACCESS_CHANGED, AccessController, AccessError, Dispatch, to_the_end
 from broker.attempts import AttemptLedger
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.integrations.sign_in import saved_as
@@ -121,10 +121,9 @@ class ConnectorTools:
         if not await self.access.authorize(agent, resource, details, guard, require_approval=require_approval):
             return {'ok': False, 'reason': denied}
 
-        dispatch_started = False
+        dispatch = Dispatch()
 
         def before_dispatch():
-            nonlocal dispatch_started
             if not guard():
                 raise AccessError(ACCESS_CHANGED)
             if attempt_key is not None:
@@ -136,27 +135,33 @@ class ConnectorTools:
                 # The attempt stays recorded, so a retry is refused rather than duplicated.
                 if not guard():
                     raise AccessError(ACCESS_CHANGED)
-            dispatch_started = True
+            if not dispatch.start():
+                if attempt_key is not None:
+                    self._attempts.discard(attempt_key)  # it is certain that nothing was sent
+                raise AccessError(ACCESS_CHANGED)
 
         def check_access():
             if not guard():
                 raise AccessError(ACCESS_CHANGED)
 
         def failure(reason: str, known: bool = False) -> dict:
-            self._audit(agent, resource, operation, 'failed')
-            uncertain = f' The result may be uncertain; check {self.label} before retrying.' if dispatch_started and not known else ''
-            return {'ok': False, 'reason': reason + uncertain}
+            uncertain = dispatch.started and not known
+            self._audit(agent, resource, operation, 'uncertain' if uncertain else 'failed')
+            check = f' The result may be uncertain; check {self.label} before retrying.' if uncertain else ''
+            return {'ok': False, 'reason': reason + check}
 
-        try:
-            data = await asyncio.to_thread(self.provider.call, operation, before_dispatch=before_dispatch,
-                                           **({'check_access': check_access} if looks_first else {}), **arguments)
-        except AccessError:
-            self._audit(agent, resource, operation, 'denied')
-            return {'ok': False, 'reason': ACCESS_CHANGED}
-        except self.error as exc:
-            return failure(str(exc), getattr(exc, 'nothing_happened', False))
-        except Exception:
-            # Unexpected exception text may contain credentials or private data.
-            return failure(failed)
-        self._audit(agent, resource, operation, 'completed')
-        return {'ok': True, 'data': data}
+        async def carry_out():
+            try:
+                data = await asyncio.to_thread(self.provider.call, operation, before_dispatch=before_dispatch,
+                                               **({'check_access': check_access} if looks_first else {}), **arguments)
+            except AccessError:
+                self._audit(agent, resource, operation, 'denied')
+                return {'ok': False, 'reason': ACCESS_CHANGED}
+            except self.error as exc:
+                return failure(str(exc), getattr(exc, 'nothing_happened', False))
+            except Exception:
+                # Unexpected exception text may contain credentials or private data.
+                return failure(failed)
+            self._audit(agent, resource, operation, 'completed')
+            return {'ok': True, 'data': data}
+        return await to_the_end(carry_out(), dispatch, record=lambda decision: self._audit(agent, resource, operation, decision))

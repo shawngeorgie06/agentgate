@@ -406,6 +406,7 @@ async def test_a_cancellation_shows_the_event_and_is_sent_once(tmp_path):
 @pytest.mark.parametrize('response,words,uncertain', [
     (Response(412), 'nothing was changed', False), (Response(410), 'nothing was changed', False),
     (Response(404), 'nothing was changed', False), (Response(500), 'HTTP 500', True),
+    (Response(401), 'needs renewal', False), (Response(403), 'HTTP 403', False),
     (requests.Timeout('socket detail'), 'could not be reached', True)])
 async def test_a_failed_change_says_whether_it_may_have_happened(tmp_path, response, words, uncertain):
     broker, calendar, _, tools = broker_tools(tmp_path, [response], FakeService(events_get=STORED))
@@ -434,6 +435,117 @@ async def test_events_that_reach_further_than_one_date_of_ones_own_are_refused(t
     assert broker.approvals.get_pending() is None and calendar._session.calls == []
 
 
+# Answering invitations.
+
+ME = {'email': 'alias@example.test', 'self': True, 'responseStatus': 'needsAction', 'comment': 'Late', 'optional': True}
+INVITED = {**STORED, 'organizer': {'email': 'boss@example.test', 'displayName': 'The Boss'},
+           'attendees': [{'email': 'guest@example.test', 'responseStatus': 'accepted'}, ME]}
+ANSWER = {'event_id': 'event12345', 'answer': 'accepted', 'request_id': 'request-1234567890'}
+ANSWERED = {**INVITED, 'attendees': [{**ME, 'responseStatus': 'accepted'}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('approve', [True, False])
+async def test_an_answer_shows_the_invitation_and_sends_only_the_owners_own_entry(tmp_path, approve):
+    broker, calendar, service, tools = broker_tools(tmp_path, [Response(data=ANSWERED)], FakeService(events_get=INVITED))
+    task = asyncio.create_task(tools.answer_event('agent-a', **ANSWER))
+    request = await pending(broker)
+    mine = {key: ME[key] for key in ('email', 'comment', 'optional')}
+    assert request.credential == 'calendar:write'
+    assert json.loads(request.details) == {
+        'account': 'owner@example.test', 'calendar_id': 'primary', 'event_id': 'event12345',
+        'answer_event': {'now': {**NOW, 'organizer': 'boss@example.test', 'organizer_name': 'The Boss', 'guests': 2},
+                         'attendee': mine, 'answered': 'needsAction', 'answer': 'accepted'}}
+    assert calendar._session.calls == []
+    broker.approvals.resolve(request, approve)
+    result = await task
+    assert 'boss' not in json.dumps(result) and 'Dentist' not in json.dumps(result)
+    if not approve:
+        assert result['ok'] is False and calendar._session.calls == []
+        return
+    assert result == {'ok': True, 'data': {'id': 'event12345', 'answer': 'accepted'}}
+    (url, options), = calendar._session.calls
+    assert url == f'{API_BASE}/calendars/primary/events/event12345' and options['method'] == 'patch'
+    assert options['json'] == {'attendeesOmitted': True, 'attendees': [{**mine, 'responseStatus': 'accepted'}]}
+    assert options['params'] == {'sendUpdates': 'externalOnly'} and options['headers']['If-Match'] == STORED['etag']
+    again = await tools.answer_event('agent-a', **ANSWER)
+    assert again['ok'] is False and 'already has an attempt' in again['reason']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stored,words', [
+    ({'attendees': [{'email': 'group@example.test'}]}, 'not on the guest list'), ({'attendees': 'odd'}, 'not on the guest list'),
+    ({'attendees': [ME, ME]}, 'not on the guest list'), ({'attendees': [{'self': True}]}, 'not on the guest list'),
+    ({'organizer': {'email': 'owner@example.test', 'self': True}}, 'not an invitation'),
+    ({'privateCopy': True}, 'private copy'), ({'organizer': None}, 'not an invitation'), ({'organizer': {'displayName': 'Boss'}}, 'does not say who'),
+    ({'recurrence': ['RRULE:FREQ=DAILY']}, 'repeating series'), ({'status': 'cancelled'}, 'already cancelled'),
+    ({'eventType': 'focusTime'}, 'ordinary events'), ({'etag': None}, 'unexpected')])
+async def test_what_is_not_an_open_invitation_to_the_owner_is_refused(tmp_path, stored, words):
+    broker, calendar, _, tools = broker_tools(tmp_path, service=FakeService(events_get={**INVITED, **stored}))
+    result = await asyncio.wait_for(tools.answer_event('agent-a', **ANSWER), 5)
+    assert result['ok'] is False and words in result['reason'] and 'example.test' not in result['reason']
+    assert broker.approvals.get_pending() is None and calendar._session.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('answer', ['accepted', 'declined', 'tentative'])
+async def test_an_agent_that_may_not_read_cannot_find_out_the_answer_already_given(tmp_path, answer):
+    stored = {**INVITED, 'attendees': [{**ME, 'responseStatus': 'accepted'}]}
+    broker, calendar, _, tools = broker_tools(tmp_path, service=FakeService(events_get=stored))
+    broker.engine = PolicyEngine([{'name': 'deny', 'agent': 'agent-a', 'credential': 'calendar:read',
+                                   'auto_approve': False, 'escalate': False}])
+    task = asyncio.create_task(tools.answer_event('agent-a', **{**ANSWER, 'answer': answer}))
+    request = await pending(broker)
+    assert json.loads(request.details)['answer_event']['answered'] == 'accepted'  # only the owner is told
+    broker.approvals.resolve(request, False)
+    assert await task == {'ok': False, 'reason': 'Answer denied or approval timed out.'}
+    assert calendar._session.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('values', [{'answer': 'needsAction'}, {'answer': ''}, {'event_id': '../x'}, {'request_id': 'short'}])
+async def test_an_invalid_answer_never_reaches_google_or_the_owner(tmp_path, values):
+    broker, _, service, tools = broker_tools(tmp_path, service=FakeService(events_get=INVITED))
+    assert (await tools.answer_event('agent-a', **{**ANSWER, **values}))['ok'] is False
+    assert service.calls == [] and broker.approvals.get_pending() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('response,words,uncertain', [
+    (Response(data=INVITED), 'did not confirm', True), (Response(500), 'HTTP 500', True),
+    (Response(412), 'nothing was changed', False)])
+async def test_an_answer_google_does_not_confirm_is_not_reported_as_given(tmp_path, response, words, uncertain):
+    broker, calendar, _, tools = broker_tools(tmp_path, [response], FakeService(events_get=INVITED))
+    task = asyncio.create_task(tools.answer_event('agent-a', **ANSWER))
+    broker.approvals.resolve(await pending(broker), True)
+    result = await task
+    assert result['ok'] is False and words in result['reason'] and ('uncertain' in result['reason']) is uncertain
+    assert len(calendar._session.calls) == 1
+    assert json.loads(open(broker.config.logs_path).read().splitlines()[-1])['decision'] == ('uncertain' if uncertain else 'failed')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('hidden', [{'guestsCanSeeOtherGuests': False}, {'attendeesOmitted': True}])
+async def test_a_guest_list_that_may_be_incomplete_is_not_counted(tmp_path, hidden):
+    broker, _, _, tools = broker_tools(tmp_path, service=FakeService(events_get={**INVITED, 'attendees': [ME], **hidden}))
+    task = asyncio.create_task(tools.answer_event('agent-a', **ANSWER))
+    request = await pending(broker)
+    assert 'guests' not in json.loads(request.details)['answer_event']['now']
+    broker.approvals.resolve(request, False)
+    await task
+
+
+@pytest.mark.asyncio
+async def test_an_invitation_that_changes_while_the_owner_decides_is_not_answered(tmp_path):
+    broker, calendar, service, tools = broker_tools(tmp_path, service=FakeService(events_get=INVITED))
+    task = asyncio.create_task(tools.answer_event('agent-a', **ANSWER))
+    request = await pending(broker)
+    service.results['events.get'] = {**INVITED, 'etag': '"another"'}
+    broker.approvals.resolve(request, True)
+    result = await task
+    assert result['ok'] is False and 'nothing was changed' in result['reason'] and calendar._session.calls == []
+
+
 @pytest.mark.asyncio
 async def test_an_agent_that_may_not_write_cannot_look_an_event_up(tmp_path):
     broker, _, service, tools = broker_tools(tmp_path, service=FakeService(events_get=STORED))
@@ -441,6 +553,7 @@ async def test_an_agent_that_may_not_write_cannot_look_an_event_up(tmp_path):
                                    'auto_approve': False, 'escalate': False}])
     assert (await tools.cancel_event('agent-a', **CHANGE))['ok'] is False
     assert (await tools.change_event('agent-a', **CHANGE, summary='New', identity_guard=lambda: False))['ok'] is False
+    assert (await tools.answer_event('agent-a', **ANSWER))['ok'] is False
     assert service.calls == [] and broker.approvals.get_pending() is None
 
 
@@ -525,7 +638,7 @@ async def test_registration_requires_identity_and_uses_server_resolved_agent(tmp
         names = {tool.name for tool in await client.list_tools()}
         result = (await client.call_tool('calendar.calendars', {'agent': 'attacker', 'limit': 5})).data
     assert {'calendar.calendars', 'calendar.events', 'calendar.freebusy', 'calendar.create_event',
-            'calendar.change_event', 'calendar.cancel_event'} <= names
+            'calendar.change_event', 'calendar.cancel_event', 'calendar.answer_invitation'} <= names
     assert result['ok'] is True
     assert service.calls == [('calendarList.list', {'maxResults': 5})]
 

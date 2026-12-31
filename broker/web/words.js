@@ -3,7 +3,7 @@ export const SERVICES = {
   __proto__: null,
   gmail: {label: 'Gmail', actions: {'gmail:read': 'Read and search email', 'gmail:draft': 'Create and open drafts', 'gmail:send': 'Send email'}},
   github: {label: 'GitHub', actions: {'github:read': 'Read repositories, files, issues and pull requests', 'github:write': 'Create issues and comments'}},
-  calendar: {label: 'Google Calendar', actions: {'calendar:read': 'See calendars, events and free time', 'calendar:write': 'Add, change and cancel events'}},
+  calendar: {label: 'Google Calendar', actions: {'calendar:read': 'See calendars, events and free time', 'calendar:write': 'Add, change and cancel events, and answer invitations'}},
 };
 // "gmail.work:read" is "gmail:read" for the account the owner called "work". Agents name keys freely, so any other name stays whole.
 const NAMED = /^(gmail|github|calendar)\.([a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?):([a-z]+)$/;
@@ -33,7 +33,8 @@ export const inFull = resource => {
 };
 
 // The activity list.
-export const OUTCOMES = {__proto__: null, approved: 'Allowed', denied: 'Refused', escalated: 'Asked you', expired: 'No answer in time', completed: 'Done', failed: 'Failed'};
+export const OUTCOMES = {__proto__: null, approved: 'Allowed', denied: 'Refused', escalated: 'Asked you', expired: 'No answer in time', completed: 'Done', failed: 'Failed', uncertain: 'Not certain'};
+export const toCheck = resource => { const {service, account} = parse(resource); return `It may have worked. Look in ${service ? serviceLabel(service, account) : 'the service'} before trying again.`; };
 const OPERATOR = {
   __proto__: null,
   'agent:register': 'Added an agent', 'agent:reissue': 'Made a new sign-in file', 'agent:revoke': 'Removed an agent', 'permissions:update': 'Changed permissions',

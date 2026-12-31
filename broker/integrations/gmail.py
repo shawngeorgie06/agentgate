@@ -23,7 +23,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from broker.credential_store import CredentialStore
-from broker.integrations.http_headers import own_auth
+from broker.integrations.http_headers import answered, own_auth
 from broker.integrations.oauth_logging import quiet_oauth_logs
 from broker.integrations.sign_in import SignInState, remembers_refusal, saved_as
 
@@ -39,6 +39,8 @@ TOKEN_URI = 'https://oauth2.googleapis.com/token'
 
 class GmailError(Exception):
     """A safe error message that can be returned to an agent."""
+
+    nothing_happened = False  # the service answered that it did not carry out the write
 
 
 class GmailSetupError(GmailError):
@@ -272,7 +274,7 @@ class Gmail(SignInState):
                     raise GmailError('Gmail is not connected. Connect it in the AgentGate app.')
                 if before_dispatch is not None:
                     before_dispatch()
-                if operation in ('send', 'reply_draft'):
+                if operation in ('send', 'draft', 'reply_draft'):
                     arguments['before_dispatch'] = before_dispatch
                 return getattr(self, '_' + operation)(service, **arguments)
             except RefreshError as exc:
@@ -283,8 +285,8 @@ class Gmail(SignInState):
                 raise GmailError('Google authorization needs renewal. Reconnect Gmail.') from None
             except HttpError as exc:
                 if exc.resp.status == 401:
-                    raise GmailError('Google authorization needs renewal. Reconnect Gmail.') from None
-                raise GmailError(http_error(exc.resp.status)) from None
+                    raise answered(GmailError('Google authorization needs renewal. Reconnect Gmail.'), 401) from None
+                raise answered(GmailError(http_error(exc.resp.status)), exc.resp.status) from None
             except (OSError, TimeoutError, TransportError, httplib2.HttpLib2Error, requests.RequestException):
                 raise GmailError('Gmail could not be reached. Check your connection.') from None
 
@@ -337,7 +339,8 @@ class Gmail(SignInState):
             drafts.append({'id': item['id'], **preview})
         return {'drafts': drafts, 'next_page_token': result.get('nextPageToken')}
 
-    def _draft(self, service, to: str, subject: str, body: str, cc: str = '', bcc: str = ''):
+    def _draft(self, service, to: str, subject: str, body: str, cc: str = '', bcc: str = '',
+               before_dispatch: Callable[[], None] | None = None, on_dispatch: Callable[[], None] | None = None):
         if not to.strip():
             raise GmailError('A recipient is required.')
         message = EmailMessage()
@@ -352,9 +355,9 @@ class Gmail(SignInState):
             raise GmailError('Email headers must not contain newlines.') from None
         message.set_content(body)
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode('ascii')
-        return service.users().drafts().create(userId='me', body={'message': {'raw': raw}}).execute()
+        return self._post(service, 'drafts', {'message': {'raw': raw}}, before_dispatch, on_dispatch)
 
-    def _reply_draft(self, service, message_id: str, body: str, before_dispatch=None):
+    def _reply_draft(self, service, message_id: str, body: str, before_dispatch=None, on_dispatch=None):
         from email.utils import getaddresses
         from email.headerregistry import Address
         from email.errors import HeaderParseError
@@ -412,9 +415,7 @@ class Gmail(SignInState):
             raise ReplyDraftValidationError('The source has unsafe reply headers.') from None
         message.set_content(body)
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode('ascii')
-        if before_dispatch is not None:
-            before_dispatch()
-        result = service.users().drafts().create(userId='me', body={'message': {'raw': raw, 'threadId': thread}}).execute()
+        result = self._post(service, 'drafts', {'message': {'raw': raw, 'threadId': thread}}, before_dispatch, on_dispatch)
         return {'id': result['id'], 'to': address.addr_spec, 'subject': subject}
 
     def _snapshot(self, service, draft_id: str):
@@ -426,41 +427,47 @@ class Gmail(SignInState):
 
     def _send(self, service, snapshot: dict, before_dispatch: Callable[[], None] | None = None,
               on_dispatch: Callable[[], None] | None = None):
-        # ``before_dispatch`` may run more than once; ``on_dispatch`` runs once, right before the POST.
         payload = {'raw': snapshot['raw']}
         if snapshot.get('threadId'):
             payload['threadId'] = snapshot['threadId']
         # Sending the approved bytes avoids draft edits changing an approved email.
         # Keep the original draft: deleting it could discard concurrent user edits.
-        if self._factory is not None:
-            if before_dispatch is not None:
-                before_dispatch()
-            if on_dispatch is not None:
-                on_dispatch()
-            return service.users().messages().send(userId='me', body=payload).execute()
-        # Renew immediately before dispatch so an approval wait or near-expiry
-        # token does not require retrying a non-idempotent send.
-        self._refresh()
+        return self._post(service, 'messages/send', payload, before_dispatch, on_dispatch)
+
+    def _post(self, service, path: str, payload: dict, before_dispatch: Callable[[], None] | None,
+              on_dispatch: Callable[[], None] | None) -> dict:
+        """Send mail or create a draft with one request that is never repeated.
+
+        ``before_dispatch`` may run more than once; ``on_dispatch`` runs once, right before the POST.
+        """
+        if self._factory is None:
+            # Renew immediately before dispatch so an approval wait or near-expiry
+            # token does not require retrying a non-idempotent request.
+            self._refresh()
         if before_dispatch is not None:
             before_dispatch()
         if on_dispatch is not None:
             on_dispatch()
-        # httplib2 can replay POSTs after response loss. Requests' stock adapter
-        # disables retries; disable redirects too, so this dispatch happens once.
-        response = requests.post(
-            'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
-            headers={'Authorization': f'Bearer {self._credentials.token}'},
-            auth=own_auth,
-            json=payload, timeout=30, allow_redirects=False,
-        )
-        if response.status_code == 401:
-            raise GmailError('Google authorization needs renewal. Reconnect Gmail.')
-        if response.status_code != 200:
-            raise GmailError(http_error(response.status_code))
-        try:
-            result = response.json()
-        except ValueError:
-            raise GmailError('Gmail returned an unexpected send response.') from None
-        if not isinstance(result, dict) or not result.get('id'):
-            raise GmailError('Gmail returned an unexpected send response.')
+        if self._factory is not None:
+            users = service.users()
+            result = (users.messages().send if path == 'messages/send' else users.drafts().create)(userId='me', body=payload).execute()
+        else:
+            # httplib2 can replay POSTs after response loss. Requests' stock adapter
+            # disables retries; disable redirects too, so this dispatch happens once.
+            response = requests.post(
+                f'https://gmail.googleapis.com/gmail/v1/users/me/{path}',
+                headers={'Authorization': f'Bearer {self._credentials.token}'},
+                auth=own_auth,
+                json=payload, timeout=30, allow_redirects=False,
+            )
+            if response.status_code == 401:
+                raise answered(GmailError('Google authorization needs renewal. Reconnect Gmail.'), 401)
+            if response.status_code != 200:
+                raise answered(GmailError(http_error(response.status_code)), response.status_code)
+            try:
+                result = response.json()
+            except ValueError:
+                raise GmailError('Gmail returned an unexpected response.') from None
+        if not isinstance(result, dict) or not isinstance(result.get('id'), str) or not result['id'].strip():
+            raise GmailError('Gmail returned an unexpected response.')
         return result

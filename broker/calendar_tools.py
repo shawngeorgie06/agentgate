@@ -10,7 +10,7 @@ from fastmcp import FastMCP
 from broker.access import ACCESS_CHANGED, AccessError
 from broker.connector import REQUEST_ID_RULE, ConnectorTools, account_caller, agent_resolver, valid_request_id
 from broker.integrations.calendar import (
-    ACCOUNT_NAME, Calendar, CalendarError, event_body, event_changes, event_id_for,
+    ACCOUNT_NAME, ANSWERS, Calendar, CalendarError, event_body, event_changes, event_id_for,
     validate_calendar_id, validate_event_id,
 )
 from broker.integrations.sign_in import saved_as
@@ -74,15 +74,21 @@ class CalendarTools(ConnectorTools):
                            identity_guard=None) -> dict:
         return await self._alter(agent, 'cancel_event', event_id, calendar_id, request_id, identity_guard)
 
+    async def answer_event(self, agent: str, *, event_id: str, answer: str, request_id: str, identity_guard=None) -> dict:
+        """Answer an invitation. Only on the account's own calendar: on a shared one, it would answer for someone else."""
+        if answer not in ANSWERS:
+            return {'ok': False, 'reason': 'answer must be accepted, declined or tentative.'}
+        return await self._alter(agent, 'answer_event', event_id, 'primary', request_id, identity_guard, answer=answer)
+
     async def _alter(self, agent: str, operation: str, event_id: str, calendar_id: str, request_id: str,
-                     identity_guard, changes: dict | None = None) -> dict:
+                     identity_guard, changes: dict | None = None, answer: str | None = None) -> dict:
         if not valid_request_id(request_id):
             return {'ok': False, 'reason': REQUEST_ID_RULE}
         try:
             calendar_id, event_id = validate_calendar_id(calendar_id), validate_event_id(event_id)
         except CalendarError as exc:
             return {'ok': False, 'reason': str(exc)}
-        denied = ('Event change' if changes else 'Event cancellation') + ' denied or approval timed out.'
+        denied = ('Event change' if changes else 'Answer' if answer else 'Event cancellation') + ' denied or approval timed out.'
         guard = self.guard(agent, 'calendar:write', identity_guard)
         # Looking the event up comes before the question, so an agent that may not write must not get that far.
         if not guard() or self.access.hard_denied(agent, 'calendar:write'):
@@ -99,7 +105,7 @@ class CalendarTools(ConnectorTools):
             if not guard():
                 raise AccessError(ACCESS_CHANGED)
         try:
-            found = await asyncio.to_thread(self.calendar.call, 'event_details', before_dispatch=still_allowed,
+            found = await asyncio.to_thread(self.calendar.call, 'invitation_details' if answer else 'event_details', before_dispatch=still_allowed,
                                             calendar_id=calendar_id, event_id=event_id)
             if changes and 'start' in changes and found['event'].get('end_time_unspecified'):
                 # Google may go on treating the end as a placeholder, so the card would promise an end that is not kept.
@@ -116,12 +122,17 @@ class CalendarTools(ConnectorTools):
         if changes:
             arguments['changes'] = changes
             review['change_event'] = {'now': found['event'], 'change': changes}
+        elif answer:
+            # Asked even if this is the answer already: refusing here would tell an agent that may not read what it is.
+            arguments.update(attendee=found['attendee'], answer=answer)
+            review['answer_event'] = {'now': found['event'], 'attendee': found['attendee'],
+                                      'answered': found['answer'], 'answer': answer}
         else:
             review['cancel_event'] = found['event']
         return await self.write_once(
             agent, 'calendar:write', operation, noun='event', attempt_key=attempt_key, review=review,
             arguments=arguments, guard=guard, denied=denied, looks_first=True,
-            failed='Google Calendar could not ' + ('change' if changes else 'cancel') + ' the event.')
+            failed='Google Calendar could not ' + ('change' if changes else 'answer' if answer else 'cancel') + ' the event.')
 
 
 def register_calendar_tools(mcp: FastMCP, broker: Broker, calendar: Calendar | None = None, *,
@@ -197,6 +208,18 @@ def register_calendar_tools(mcp: FastMCP, broker: Broker, calendar: Calendar | N
         if refusal:
             return refusal
         return await tools.cancel_event(resolved, event_id=event_id, calendar_id=calendar_id, request_id=request_id,
+                                        identity_guard=guard)
+
+    @mcp.tool(name='calendar.answer_invitation')
+    async def answer_invitation(event_id: str, answer: str, request_id: str = '', account: str = '',
+                                agent: str | None = None) -> dict:
+        """Answer one invitation on the account's own calendar after explicit operator approval. answer is accepted,
+        declined or tentative. It goes to the organizer, and other guests may see it. For a repeating event it answers one date.
+        Use a new request_id for each answer."""
+        tools, resolved, guard, refusal = caller(agent, account)
+        if refusal:
+            return refusal
+        return await tools.answer_event(resolved, event_id=event_id, answer=answer, request_id=request_id,
                                         identity_guard=guard)
 
     return tools

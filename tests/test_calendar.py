@@ -477,7 +477,6 @@ async def test_an_answer_shows_the_invitation_and_sends_only_the_owners_own_entr
     ({'attendees': [ME, ME]}, 'not on the guest list'), ({'attendees': [{'self': True}]}, 'not on the guest list'),
     ({'organizer': {'email': 'owner@example.test', 'self': True}}, 'not an invitation'),
     ({'organizer': None}, 'not an invitation'), ({'organizer': {'displayName': 'Boss'}}, 'does not say who'),
-    ({'attendees': [{**ME, 'responseStatus': 'accepted'}]}, 'already answered'),
     ({'recurrence': ['RRULE:FREQ=DAILY']}, 'repeating series'), ({'status': 'cancelled'}, 'already cancelled'),
     ({'eventType': 'focusTime'}, 'ordinary events'), ({'etag': None}, 'unexpected')])
 async def test_what_is_not_an_open_invitation_to_the_owner_is_refused(tmp_path, stored, words):
@@ -485,6 +484,21 @@ async def test_what_is_not_an_open_invitation_to_the_owner_is_refused(tmp_path, 
     result = await asyncio.wait_for(tools.answer_event('agent-a', **ANSWER), 5)
     assert result['ok'] is False and words in result['reason'] and 'example.test' not in result['reason']
     assert broker.approvals.get_pending() is None and calendar._session.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('answer', ['accepted', 'declined', 'tentative'])
+async def test_an_agent_that_may_not_read_cannot_find_out_the_answer_already_given(tmp_path, answer):
+    stored = {**INVITED, 'attendees': [{**ME, 'responseStatus': 'accepted'}]}
+    broker, calendar, _, tools = broker_tools(tmp_path, service=FakeService(events_get=stored))
+    broker.engine = PolicyEngine([{'name': 'deny', 'agent': 'agent-a', 'credential': 'calendar:read',
+                                   'auto_approve': False, 'escalate': False}])
+    task = asyncio.create_task(tools.answer_event('agent-a', **{**ANSWER, 'answer': answer}))
+    request = await pending(broker)
+    assert json.loads(request.details)['answer_event']['answered'] == 'accepted'  # only the owner is told
+    broker.approvals.resolve(request, False)
+    assert await task == {'ok': False, 'reason': 'Answer denied or approval timed out.'}
+    assert calendar._session.calls == []
 
 
 @pytest.mark.asyncio

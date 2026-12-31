@@ -134,7 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
     api_request.add_argument('--query', action='append', default=[], metavar='NAME=VALUE', help='repeat for several values')
     api_request.add_argument('--body-file', help='UTF-8 JSON file, or - to read stdin')
     api_request.add_argument('--request-id', default='', help='stable URL-safe ID; required for changes that need approval')
-    calendar = commands.add_parser('calendar', help='read Google Calendar, or ask to add, change or cancel an event')
+    calendar = commands.add_parser('calendar', help='read Google Calendar, or ask to add, change or cancel an event or answer an invitation')
     calendar_commands = calendar.add_subparsers(dest='calendar_command', required=True)
     calendars = calendar_commands.add_parser('calendars', help='list calendars visible to the connected account')
     calendars.add_argument('--limit', type=int, default=50)

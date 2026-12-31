@@ -300,7 +300,7 @@ function eventReview(card, preview) {
   if (now.attachments) detail(card, 'Attached', shown(now.attachments.join('\n')));
   const also = [now.video_call && 'a video call', now.own_reminders && 'reminders of its own'].filter(Boolean);
   if (also.length) detail(card, 'Also has', also.join(' and '));
-  card.append(node('p', answers ? 'The organizer and the other guests can see your answer. Google may email it to people who do not use Google Calendar.' : 'Anyone who can see this calendar will see the change, and Google may notify people who asked it to.' + (preview.change_event ? ' The event keeps its reminders.' : ''), 'hint'));
+  card.append(node('p', answers ? 'The organizer can see your answer, and so can the other guests unless there are more than 200. Google may email it to people who do not use Google Calendar.' : 'Anyone who can see this calendar will see the change, and Google may notify people who asked it to.' + (preview.change_event ? ' The event keeps its reminders.' : ''), 'hint'));
 }
 function renderApproval(pending, waiting = []) {
   // A request can be answered or expire while it is on screen.

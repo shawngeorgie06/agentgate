@@ -110,8 +110,6 @@ class CalendarTools(ConnectorTools):
             if changes and 'start' in changes and found['event'].get('end_time_unspecified'):
                 # Google may go on treating the end as a placeholder, so the card would promise an end that is not kept.
                 raise CalendarError('That event has no end time set. Change its time in Google Calendar.')
-            if answer and found['answer'] == answer:
-                raise CalendarError(f'That invitation is already answered: {answer}.')
         except (AccessError, CalendarError) as exc:
             self._audit(agent, 'calendar:write', operation, 'failed')
             return {'ok': False, 'reason': str(exc)}
@@ -125,6 +123,7 @@ class CalendarTools(ConnectorTools):
             arguments['changes'] = changes
             review['change_event'] = {'now': found['event'], 'change': changes}
         elif answer:
+            # Asked even if this is the answer already: refusing here would tell an agent that may not read what it is.
             arguments.update(attendee=found['attendee'], answer=answer)
             review['answer_event'] = {'now': found['event'], 'attendee': found['attendee'],
                                       'answered': found['answer'], 'answer': answer}

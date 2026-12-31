@@ -220,3 +220,26 @@ async def test_an_error_nobody_waits_for_is_not_logged_with_its_text(caplog):
     gc.collect()
     await asyncio.sleep(0)
     assert 'secret-detail' not in caplog.text
+
+
+@pytest.mark.filterwarnings('error')
+@pytest.mark.parametrize('steps', range(4))
+def test_a_broker_that_stops_as_a_write_begins_records_one_result(steps):
+    recorded, sent = [], []
+
+    async def main():
+        dispatch = access.Dispatch()
+
+        def call():
+            if dispatch.start():
+                sent.append(True)
+
+        async def work():
+            await asyncio.to_thread(call)
+            recorded.append('completed' if sent else 'denied')
+        asyncio.create_task(access.to_the_end(work(), dispatch, record=recorded.append))
+        for _ in range(steps):
+            await asyncio.sleep(0)
+    asyncio.run(main())
+    assert len(recorded) == 1
+    assert not sent or recorded[0] != 'denied'

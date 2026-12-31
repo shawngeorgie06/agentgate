@@ -166,13 +166,16 @@ async def test_a_write_on_its_way_gets_its_result_recorded_when_someone_stops(tm
 @pytest.mark.asyncio
 @pytest.mark.parametrize('stops', ['the agent', 'the broker'])
 async def test_a_write_that_is_still_being_prepared_is_not_sent_when_someone_stops(tmp_path, stops):
-    preparing, release = threading.Event(), threading.Event()
+    preparing, release, finished = threading.Event(), threading.Event(), threading.Event()
 
     class SlowStart(Provider):
         def call(self, operation, *, before_dispatch, **arguments):
             preparing.set()  # renewing a sign-in, for example
             assert release.wait(5)
-            return super().call(operation, before_dispatch=before_dispatch, **arguments)
+            try:
+                return super().call(operation, before_dispatch=before_dispatch, **arguments)
+            finally:
+                finished.set()
     broker = build_broker(_cfg(tmp_path), 'pw')
     tools = SampleTools(broker, SlowStart())
     task = asyncio.create_task(write(tools))
@@ -188,9 +191,12 @@ async def test_a_write_that_is_still_being_prepared_is_not_sent_when_someone_sto
     async with asyncio.timeout(5):
         while access._carrying_out:
             await asyncio.sleep(0.01)
-    await asyncio.get_running_loop().shutdown_default_executor()
+    assert await asyncio.to_thread(finished.wait, 5)
     decisions = [json.loads(line)['decision'] for line in Path(broker.config.logs_path).read_text().splitlines()]
-    assert tools.provider.sent == [] and not {'completed', 'uncertain'} & set(decisions)
+    assert tools.provider.sent == [] and decisions.count('denied') == 1 and not {'completed', 'uncertain'} & set(decisions)
+    # Nothing was sent, so the same request ID can be used again, also after a restart.
+    again = await approve(broker, write(SampleTools(broker, Provider())))
+    assert again['ok'] is True
 
 
 @pytest.mark.asyncio
@@ -201,7 +207,7 @@ async def test_an_error_nobody_waits_for_is_not_logged_with_its_text(caplog):
     async def work():
         await release.wait()
         raise KeyError('secret-detail')
-    task = asyncio.create_task(access.to_the_end(work(), access.Dispatch(), uncertain=lambda: None))
+    task = asyncio.create_task(access.to_the_end(work(), access.Dispatch(), record=lambda decision: None))
     await asyncio.sleep(0)
     await asyncio.sleep(0)
     task.cancel()

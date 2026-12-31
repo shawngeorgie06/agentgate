@@ -94,7 +94,8 @@ class GmailTools:
             return {'ok': True, 'data': data}
         if operation not in _CREATES:
             return await carry_out()
-        return await to_the_end(carry_out(), dispatch, uncertain=lambda: self._failure(agent, resource, operation, '', True))
+        return await to_the_end(carry_out(), dispatch, record=lambda decision: self.audit(
+            agent, resource, operation, state.read_mode(self.broker.config.state_path), decision))
 
     def _failure(self, agent: str, resource: str, operation: str, reason: str, uncertain: bool) -> dict:
         self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'uncertain' if uncertain else 'failed')
@@ -121,7 +122,8 @@ class GmailTools:
                 return self._failure('operator', 'gmail:draft', 'draft', 'Gmail operation failed.', True)
             self.audit('operator', 'gmail:draft', 'draft', state.read_mode(self.broker.config.state_path), 'completed')
             return {'ok': True, 'data': data}
-        return await to_the_end(carry_out(), dispatch, uncertain=lambda: self._failure('operator', 'gmail:draft', 'draft', '', True))
+        return await to_the_end(carry_out(), dispatch, record=lambda decision: self.audit(
+            'operator', 'gmail:draft', 'draft', state.read_mode(self.broker.config.state_path), decision))
 
     async def create_reply_draft(self, agent: str, message_id: str, body: str, *, identity_guard=None) -> dict:
         read_guard = self.access_guard(agent, 'gmail:read', identity_guard)
@@ -210,7 +212,7 @@ class GmailTools:
                 return failure('Gmail send failed.')
             audit_send('completed')
             return {'ok': True, 'data': data, 'draft_retained': True}
-        return await to_the_end(carry_out(), dispatch, uncertain=lambda: audit_send('uncertain'))
+        return await to_the_end(carry_out(), dispatch, record=audit_send)
 
 
 _CREATES = frozenset({'draft', 'reply_draft'})

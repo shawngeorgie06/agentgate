@@ -42,17 +42,16 @@ class Dispatch:
 _carrying_out: set[asyncio.Task] = set()
 
 
-async def to_the_end(work: Coroutine, dispatch: Dispatch, *, uncertain: Callable[[], object]):
+async def to_the_end(work: Coroutine, dispatch: Dispatch, *, record: Callable[[str], object]):
     """Carry out one change. If whoever asked stops waiting once it is on its way, its result is still recorded.
 
-    ``uncertain`` records that nobody knows, for when the broker itself stops at that point.
+    ``record`` notes the result when the broker itself stops first: nobody knows it, or nothing was sent.
     """
     async def whole():
         try:
             return await work
         except asyncio.CancelledError:
-            if dispatch.stop():
-                uncertain()
+            record('uncertain' if dispatch.stop() else 'denied')
             raise
 
     def done(task):

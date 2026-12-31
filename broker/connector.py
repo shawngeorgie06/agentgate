@@ -136,6 +136,8 @@ class ConnectorTools:
                 if not guard():
                     raise AccessError(ACCESS_CHANGED)
             if not dispatch.start():
+                if attempt_key is not None:
+                    self._attempts.discard(attempt_key)  # it is certain that nothing was sent
                 raise AccessError(ACCESS_CHANGED)
 
         def check_access():
@@ -162,4 +164,4 @@ class ConnectorTools:
                 return failure(failed)
             self._audit(agent, resource, operation, 'completed')
             return {'ok': True, 'data': data}
-        return await to_the_end(carry_out(), dispatch, uncertain=lambda: self._audit(agent, resource, operation, 'uncertain'))
+        return await to_the_end(carry_out(), dispatch, record=lambda decision: self._audit(agent, resource, operation, decision))

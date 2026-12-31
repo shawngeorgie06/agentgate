@@ -172,6 +172,10 @@ def build_parser() -> argparse.ArgumentParser:
     for command in (change_event, cancel_event):
         command.add_argument('--calendar-id', default='primary')
         command.add_argument('--request-id', required=True, help='URL-safe ID for this one change; use a new one for the next')
+    answer = calendar_commands.add_parser('answer', help='request operator approval to answer one invitation')
+    answer.add_argument('event_id')
+    answer.add_argument('answer', choices=('accepted', 'declined', 'tentative'))
+    answer.add_argument('--request-id', required=True, help='URL-safe ID for this one answer; use a new one for the next')
     return parser
 
 
@@ -259,6 +263,9 @@ async def execute(args: argparse.Namespace) -> dict:
         elif args.calendar_command == 'cancel-event':
             tool = 'calendar.cancel_event'
             values.update(event_id=args.event_id, calendar_id=args.calendar_id, request_id=args.request_id)
+        elif args.calendar_command == 'answer':
+            tool = 'calendar.answer_invitation'
+            values.update(event_id=args.event_id, answer=args.answer, request_id=args.request_id)
         else:
             changing = args.calendar_command == 'change-event'
             tool = 'calendar.change_event' if changing else 'calendar.create_event'
@@ -338,7 +345,7 @@ def run(argv: list[str]) -> int:
         result['notice'] = 'Check the service and the broker before retrying; the request may have been carried out. If you gave a request ID, reusing it never sends a duplicate.'
     if uncertain and args.command == 'calendar' and args.calendar_command == 'create-event':
         result['notice'] = 'Check Google Calendar and the broker terminal before retrying. Reuse the same request ID, which never creates a duplicate; the event may have been created. Use a new ID only once you have confirmed that it was not.'
-    if uncertain and args.command == 'calendar' and args.calendar_command in ('change-event', 'cancel-event'):
+    if uncertain and args.command == 'calendar' and args.calendar_command in ('change-event', 'cancel-event', 'answer'):
         result['notice'] = 'Check Google Calendar and the broker before retrying; the event may have been changed. Reusing the same request ID never sends it twice.'
     print(json.dumps(result, ensure_ascii=True))
     return 0 if result.get('ok') else 1

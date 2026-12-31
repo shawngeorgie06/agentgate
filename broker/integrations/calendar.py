@@ -261,6 +261,39 @@ def validate_event_id(value: object) -> str:
 
 def _changeable(item: object) -> dict:
     """The event as it is now, in full, or an error when a change could reach other people or more than one date."""
+    now = _one_ordinary_event(item)
+    attendees, organizer = item.get('attendees') or [], item.get('organizer')
+    if (item.get('attendeesOmitted') or not isinstance(attendees, list)
+            or any(not isinstance(person, dict) or person.get('self') is not True for person in attendees)
+            or (organizer is not None and (not isinstance(organizer, dict) or organizer.get('self') is not True))):
+        raise CalendarError('That event involves other people. Change it in Google Calendar.')
+    return {'etag': item['etag'], 'event': now}
+
+
+def _answerable(item: object) -> dict:
+    """An invitation as it is now, with the owner's own place on the guest list, or an error if it is not one."""
+    now = _one_ordinary_event(item)
+    attendees, organizer = item.get('attendees') or [], item.get('organizer')
+    mine = [person for person in attendees if isinstance(person, dict) and person.get('self') is True] if isinstance(attendees, list) else []
+    if len(mine) != 1 or not isinstance(mine[0].get('email'), str) or not mine[0]['email']:
+        raise CalendarError('You are not on the guest list of that event yourself, so there is nothing to answer.')
+    if not isinstance(organizer, dict) or organizer.get('self') is True or mine[0].get('organizer') is True:
+        raise CalendarError('That is not an invitation from someone else.')
+    if not isinstance(organizer.get('email'), str) or not organizer['email']:
+        raise CalendarError('Google Calendar does not say who organizes that event. Answer it in Google Calendar.')
+    now['organizer'] = organizer['email']
+    if isinstance(organizer.get('displayName'), str) and organizer['displayName']:
+        now['organizer_name'] = organizer['displayName']
+    if item.get('attendeesOmitted') is not True:
+        now['guests'] = len(attendees)
+    # A list that is sent replaces what was there, so the owner's own entry goes back with everything they can set in it.
+    kinds = {'email': str, 'displayName': str, 'optional': bool, 'comment': str, 'additionalGuests': int}
+    return {'etag': item['etag'], 'event': now, 'answer': mine[0].get('responseStatus'),
+            'attendee': {key: mine[0][key] for key, kind in kinds.items() if isinstance(mine[0].get(key), kind)}}
+
+
+def _one_ordinary_event(item: object) -> dict:
+    """What the owner is shown of one event, or an error when it is not a single ordinary one."""
     event = _event(item)
     if not isinstance(item.get('id'), str) or not isinstance(item.get('etag'), str) or not item['etag'].isascii():
         raise CalendarError('Google Calendar returned an unexpected event.')
@@ -270,11 +303,6 @@ def _changeable(item: object) -> dict:
         raise CalendarError('AgentGate can only change ordinary events. Change this one in Google Calendar.')
     if item.get('recurrence'):
         raise CalendarError('AgentGate cannot change a whole repeating series. Use the ID of one occurrence.')
-    attendees, organizer = item.get('attendees') or [], item.get('organizer')
-    if (item.get('attendeesOmitted') or not isinstance(attendees, list)
-            or any(not isinstance(person, dict) or person.get('self') is not True for person in attendees)
-            or (organizer is not None and (not isinstance(organizer, dict) or organizer.get('self') is not True))):
-        raise CalendarError('That event involves other people. Change it in Google Calendar.')
     now = {key: event[key] for key in ('summary', 'start', 'end', 'location') if event.get(key)}
     if isinstance(item.get('description'), str) and item['description']:
         now['description'] = item['description']  # in full: it is shown to the owner, never to the agent
@@ -292,7 +320,7 @@ def _changeable(item: object) -> dict:
     reminders = item.get('reminders')
     if isinstance(reminders, dict) and reminders.get('overrides'):
         now['own_reminders'] = True
-    return {'etag': item['etag'], 'event': now}
+    return now
 
 
 def _when(value: object) -> dict:
@@ -330,7 +358,9 @@ def _event(item: object) -> dict:
 
 _EDITED = ('The event was edited after approval was asked for, so nothing was changed. '
            'Ask again with a new request ID.')
-_WRITES = ('create_event', 'change_event', 'cancel_event')
+_WRITES = ('create_event', 'change_event', 'cancel_event', 'answer_event')
+_ONE_EVENT = ('event_details', 'invitation_details', 'change_event', 'cancel_event', 'answer_event')
+ANSWERS = ('accepted', 'declined', 'tentative')
 
 
 class Calendar(SignInState):
@@ -395,7 +425,7 @@ class Calendar(SignInState):
                 if self._suspended:
                     raise CalendarError(NOT_CONNECTED)
                 handler = getattr(self, '_' + operation, None) if operation in (
-                    'account', 'calendars', 'events', 'freebusy', 'event_details', *_WRITES) else None
+                    'account', 'calendars', 'events', 'freebusy', 'event_details', 'invitation_details', *_WRITES) else None
                 if handler is None:
                     raise CalendarError('Unsupported Google Calendar operation.')
                 service = self._get_service()
@@ -419,7 +449,7 @@ class Calendar(SignInState):
                 if status == 401:
                     raise CalendarError('Google authorization needs renewal. Reconnect Google Calendar.') from None
                 if status == 404:
-                    raise CalendarError(('That event was not found.' if operation in ('event_details', 'change_event', 'cancel_event') else
+                    raise CalendarError(('That event was not found.' if operation in _ONE_EVENT else
                                          'That calendar was not found or is not shared with this account.')) from None
                 raise CalendarError(http_error(status)) from None
             except (OSError, TimeoutError, TransportError, httplib2.HttpLib2Error, requests.RequestException):
@@ -529,6 +559,11 @@ class Calendar(SignInState):
         arguments = {'calendarId': validate_calendar_id(calendar_id), 'eventId': validate_event_id(event_id)}
         return lambda: _changeable(service.events().get(**arguments).execute())
 
+    def _invitation_details(self, service, *, calendar_id: str, event_id: str):
+        """What the owner sees before an answer. Not an agent tool."""
+        arguments = {'calendarId': validate_calendar_id(calendar_id), 'eventId': validate_event_id(event_id)}
+        return lambda: _answerable(service.events().get(**arguments).execute())
+
     def _change_event(self, service, *, calendar_id: str, event_id: str, etag: str, changes: dict,
                       check_access: Callable[[], None], before_dispatch: Callable[[], None] | None = None):
         self._check_unchanged(service, calendar_id, event_id, etag, check_access)
@@ -545,6 +580,20 @@ class Calendar(SignInState):
         if response.status_code not in (200, 204):
             self._written(response)
         return {'id': event_id, 'cancelled': True}
+
+    def _answer_event(self, service, *, calendar_id: str, event_id: str, etag: str, attendee: dict, answer: str,
+                      check_access: Callable[[], None], before_dispatch: Callable[[], None] | None = None):
+        if answer not in ANSWERS:
+            raise CalendarError('The answer must be accepted, declined or tentative.')
+        self._check_unchanged(service, calendar_id, event_id, etag, check_access)
+        # With attendeesOmitted, Google changes only this guest's answer and leaves the rest of the list alone.
+        # An organizer outside Google Calendar hears of the answer by email only, so 'none' would lose it.
+        response = self._write('patch', calendar_id, event_id, before_dispatch, etag=etag, notify='externalOnly',
+                               json={'attendeesOmitted': True, 'attendees': [{**attendee, 'responseStatus': answer}]})
+        self._refuse_if_gone_or_changed(response)
+        if _event(self._written(response)).get('my_response') != answer:
+            raise CalendarError('Google Calendar did not confirm the answer.')
+        return {'id': event_id, 'answer': answer}
 
     def _check_unchanged(self, service, calendar_id: str, event_id: str, etag: str, check_access: Callable[[], None]):
         """Look again just before sending. Google documents If-Match for deleting, but not for a partial change."""
@@ -568,8 +617,9 @@ class Calendar(SignInState):
         # token does not require retrying a write.
         self._refresh()
 
-    def _write(self, method: str, calendar_id: str, event_id: str, before_dispatch, *, etag: str | None = None, json=None):
-        """Send one request that changes the calendar, exactly once and without telling anyone else."""
+    def _write(self, method: str, calendar_id: str, event_id: str, before_dispatch, *, etag: str | None = None, json=None,
+               notify: str = 'none'):
+        """Send one request that changes the calendar, exactly once. ``notify`` says whom Google emails: by default nobody."""
         path = f'{API_BASE}/calendars/{quote(validate_calendar_id(calendar_id), safe="")}/events'
         if event_id:
             path += '/' + quote(validate_event_id(event_id), safe='')
@@ -584,7 +634,7 @@ class Calendar(SignInState):
         # redirects disabled is sent once. For a new event, the fixed event ID makes
         # Google reject any duplicate with HTTP 409.
         return getattr(self._session, method)(
-            path, params={'sendUpdates': 'none'}, headers=headers, auth=own_auth,
+            path, params={'sendUpdates': notify}, headers=headers, auth=own_auth,
             **({} if json is None else {'json': json}), timeout=30, allow_redirects=False,
         )
 

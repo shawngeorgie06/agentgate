@@ -273,8 +273,9 @@ function eventTime(value, ending) {
   try { return at.toLocaleString(undefined, parts) + zone; } catch (_) { return String(value.dateTime) + zone; }  // a zone this browser does not know
 }
 // Everything about the event that is there now and, beside it, everything that would be sent.
+const ANSWERS = {accepted: 'Yes', declined: 'No', tentative: 'Maybe'};
 function eventReview(card, preview) {
-  const now = preview.cancel_event || preview.change_event.now, change = preview.change_event?.change || {};
+  const answers = preview.answer_event, now = preview.cancel_event || (answers || preview.change_event).now, change = preview.change_event?.change || {};
   detail(card, 'Account', preview.account); detail(card, 'Calendar', preview.calendar_id); detail(card, 'Event ID', preview.event_id);
   if (now.one_of_a_series) detail(card, 'Applies to', 'This date only. The rest of the series stays.');
   const read = (key, value) => key === 'start' || key === 'end' ? eventTime(value, key === 'end') : shown(value);
@@ -286,10 +287,20 @@ function eventReview(card, preview) {
     if (change[key] === '') detail(card, `${label} will be`, 'removed'); else detail(card, `${label} after`, read(key, change[key]));
     card.lastElementChild.classList.add('changed');
   }
+  if (answers) {
+    detail(card, 'Organizer', shown(now.organizer));
+    if (now.organizer_name) detail(card, 'Organizer’s name', shown(now.organizer_name));
+    detail(card, 'Guests', now.guests === undefined ? 'Google does not show them all' : String(now.guests));
+    if (answers.attendee.email !== preview.account) detail(card, 'Invited as', shown(answers.attendee.email));
+    if (answers.attendee.comment) detail(card, 'Your note, kept', shown(answers.attendee.comment));
+    if (answers.attendee.additionalGuests) detail(card, 'You bring', `${answers.attendee.additionalGuests} more`);
+    detail(card, 'Answer now', ANSWERS[answers.answered] || 'None yet');
+    detail(card, 'Answer after', ANSWERS[answers.answer] || shown(answers.answer)); card.lastElementChild.classList.add('changed');
+  }
   if (now.attachments) detail(card, 'Attached', shown(now.attachments.join('\n')));
   const also = [now.video_call && 'a video call', now.own_reminders && 'reminders of its own'].filter(Boolean);
   if (also.length) detail(card, 'Also has', also.join(' and '));
-  card.append(node('p', 'Anyone who can see this calendar will see the change, and Google may notify people who asked it to.' + (preview.change_event ? ' The event keeps its reminders.' : ''), 'hint'));
+  card.append(node('p', answers ? 'The organizer and the other guests can see your answer. Google may email it to people who do not use Google Calendar.' : 'Anyone who can see this calendar will see the change, and Google may notify people who asked it to.' + (preview.change_event ? ' The event keeps its reminders.' : ''), 'hint'));
 }
 function renderApproval(pending, waiting = []) {
   // A request can be answered or expire while it is on screen.
@@ -304,10 +315,10 @@ function renderApproval(pending, waiting = []) {
   const isPolicyChange = typeof pending.credential === 'string' && isRule(pending.credential);
   const card = node('article', undefined, 'card');
   const isEvent = base === 'calendar:write' && typeof pending.preview?.event?.summary === 'string';
-  const cancels = base === 'calendar:write' && pending.preview?.cancel_event, alters = cancels || (base === 'calendar:write' && pending.preview?.change_event);
+  const cancels = base === 'calendar:write' && pending.preview?.cancel_event, answers = base === 'calendar:write' && pending.preview?.answer_event, alters = cancels || answers || (base === 'calendar:write' && pending.preview?.change_event);
   const comment = base === 'github:write' && typeof pending.preview?.comment?.body === 'string' ? pending.preview.comment : null;
   const isApi = !isPolicyChange && typeof pending.preview?.method === 'string' && typeof pending.preview?.url === 'string';
-  const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? 'New event: ' + pending.preview.event.summary : alters ? `${cancels ? 'Cancel' : 'Change'} event: ${(cancels || alters.now).summary || '(No title)'}` : comment ? `Comment on ${comment.owner}/${comment.repo} #${comment.number}` : (isApi ? `${pending.preview.method} ${pending.preview.url}` : 'Access request')));
+  const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? 'New event: ' + pending.preview.event.summary : alters ? `${cancels ? 'Cancel event' : answers ? `Answer ${ANSWERS[answers.answer] || ''} to` : 'Change event'}: ${(cancels || alters.now).summary || '(No title)'}` : comment ? `Comment on ${comment.owner}/${comment.repo} #${comment.number}` : (isApi ? `${pending.preview.method} ${pending.preview.url}` : 'Access request')));
   const head = node('div', undefined, 'card-head'); head.append(node('h2', shown(title)));
   if (pending.expires_at) { const left = node('p', undefined, 'left'), time = node('b', timeLeft(pending.expires_at)); time.id = 'time-left'; left.append(time, ' left'); head.append(left); }
   const own = pending.agent === 'operator', asker = node('p', undefined, 'asker'); asker.append(node('b', own ? 'You' : pending.agent, 'agent-own'), own ? ' asked for this' : ' is asking you'); card.append(head, asker);
@@ -327,7 +338,7 @@ function renderApproval(pending, waiting = []) {
   }
   const actions = node('div', undefined, 'actions');
   for (const approved of [false, true]) {
-    const label = approved ? (isSend ? 'Approve send' : (isPolicyChange ? 'Approve policy change' : (isEvent ? 'Approve event' : alters ? (cancels ? 'Approve cancelling' : 'Approve change') : comment ? 'Approve comment' : (isApi ? 'Approve request' : 'Approve access')))) : 'Reject';
+    const label = approved ? (isSend ? 'Approve send' : (isPolicyChange ? 'Approve policy change' : (isEvent ? 'Approve event' : alters ? (cancels ? 'Approve cancelling' : answers ? 'Approve answer' : 'Approve change') : comment ? 'Approve comment' : (isApi ? 'Approve request' : 'Approve access')))) : 'Reject';
     const button = node('button', label, approved ? 'primary' : 'danger');
     const id = pending.id;
     button.addEventListener('click', async () => {

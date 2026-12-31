@@ -23,6 +23,7 @@ The app looks for the client file at `GMAIL_CLIENT_PATH`, or `oauth-client.json`
 | `calendar.create_event` | `calendar:write` | Create one event. Always needs approval |
 | `calendar.change_event` | `calendar:write` | Change the title, time, location or description of one event. Always needs approval |
 | `calendar.cancel_event` | `calendar:write` | Cancel one event. Always needs approval |
+| `calendar.answer_invitation` | `calendar:write` | Answer one invitation: `accepted`, `declined` or `tentative`. Always needs approval |
 
 Times are RFC 3339 with an offset, such as `2026-11-20T09:00:00-05:00` or `2026-11-20T14:00:00Z`. For an all-day event, give `start` and `end` as `YYYY-MM-DD`. The end date is exclusive, so a one-day event on 20 November ends on `2026-11-21`. `time_zone` is optional and takes an IANA name such as `America/New_York`. An event can last at most 31 days.
 
@@ -32,7 +33,7 @@ Results contain only the fields an agent needs: ID, status, title, location, lin
 
 Every event needs your approval, in AUTO and MANUAL mode alike. The approval card shows the connected Google account, the exact calendar, and the event body that will be sent. Changing the request after it is submitted has no effect. If Google Calendar is reconnected or disconnected after you approve, the event is not created.
 
-Version 1 cannot add attendees, so no invitations are ever sent; AgentGate also passes `sendUpdates=none`. New events turn off the calendar's default reminders (`reminders.useDefault: false`), because those can include email notifications.
+Agents cannot add attendees, so no invitations are ever sent; for new, changed and cancelled events AgentGate also passes `sendUpdates=none`. New events turn off the calendar's default reminders (`reminders.useDefault: false`), because those can include email notifications.
 
 Each request needs a stable `request_id` of 16–128 letters, numbers, underscores or hyphens. AgentGate derives the Google event ID from the agent and request ID, and records a hashed attempt in the encrypted ledger just before the single request goes to Google. If the result is uncertain, for example because the connection dropped, check Google Calendar first. The ledger refuses that request ID from then on, even after a restart, and Google rejects a duplicate event ID. If the event is there, you are done. If you have confirmed it is not, submit it again with a new request ID. Do not use a new ID while the outcome is still unknown, because that could create a duplicate. Failures before the request goes out, such as an expired Google sign-in, are not recorded, so the same ID still works. One exception is access changing in the instant the attempt is being recorded. Nothing is sent, but the ID is used up, so confirm the event is missing and submit a new ID. AgentGate never retries event creation on its own.
 
@@ -49,6 +50,18 @@ AgentGate looks the event up first, and the approval card shows its title, times
 
 These tools take a `request_id` like event creation does, and use the same record: one ID is sent at most once. When Google says that nothing was changed, the reply says that too; ask again with a new ID. The reply never contains the event itself, because the agent may not be allowed to read your calendar. An agent that may write but not read can still learn from a refusal that an event exists and why it was refused, but only if it already has the event's ID.
 
+## Answering invitations
+
+The approval card shows the event as above, who organizes it, how many people are on the guest list, your answer now and the new one. If the invitation went to another address of yours, it shows that too.
+
+- **Only your own answer is sent.** AgentGate uses the form of the request that Google documents for updating one participant's response (`attendeesOmitted`), so the rest of the guest list stays as it is. A note you left with an earlier answer is kept and shown. An agent cannot write one.
+- **Others see it.** The organizer and the other guests can see your answer. AgentGate passes `sendUpdates=externalOnly`, because an organizer who does not use Google Calendar hears of it only by email.
+- **Only on the account's main calendar.** On a calendar someone shares with you, it would answer for them.
+- **For a repeating event**, only a single date can be answered, and the card says so. Answer the whole series in Google Calendar.
+- **Refused without asking you:** events you organize, events where you are invited only through a group, and an answer you have already given.
+- If anything in the event changes while you decide, including another guest's answer, nothing is sent and the agent has to ask again.
+- If Google's reply does not confirm the new answer, the result is reported as uncertain.
+
 ## Agent commands
 
 ```bash
@@ -60,6 +73,7 @@ These tools take a `request_id` like event creation does, and use the same recor
 .venv/bin/python -m cli.agent --token-file /private/path/agent.token calendar change-event EVENT_ID \
   --start 2026-11-21T09:00:00-05:00 --end 2026-11-21T10:00:00-05:00 --request-id dentist-move-to-the-21st
 .venv/bin/python -m cli.agent --token-file /private/path/agent.token calendar cancel-event EVENT_ID --request-id dentist-cancel-0001
+.venv/bin/python -m cli.agent --token-file /private/path/agent.token calendar answer EVENT_ID accepted --request-id team-lunch-yes-0001
 ```
 
 `change-event` takes `--summary`, `--start` and `--end`, `--time-zone`, `--location`, `--description-file` and `--calendar-id`. `create-event` also takes `--time-zone`, `--location`, `--description-file` and `--calendar-id`. `events` and `freebusy` take `--calendar-id`; `freebusy` accepts it more than once.

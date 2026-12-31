@@ -139,6 +139,17 @@ async def test_a_calendar_change_shows_what_is_there_now_and_what_would_be(tmp_p
         await expect(card).to_contain_text('Bring[U+202E] forms')
         await card.get_by_role('button', name='Reject').click()
         assert await asked is False
+        asked = ask({'answer_event': {'now': {**now, 'organizer': 'boss@example.test', 'organizer_name': 'Boss\u202e', 'guests': 12},
+                                      'attendee': {'email': 'alias@example.test', 'comment': 'Late', 'additionalGuests': 2},
+                                      'answered': 'needsAction', 'answer': 'declined'}})
+        await expect(card.locator('h2')).to_have_text('Answer No to: Dentist')
+        for words in ('boss@example.test', 'Boss[U+202E]', '12', 'alias@example.test', 'Late', '2 more', 'None yet', 'This date only',
+                      'Main St', 'Bring[U+202E] forms', 'The organizer and the other guests can see your answer'):
+            await expect(card).to_contain_text(words)
+        assert (await card.locator('.changed').text_content()).endswith('No')
+        assert await app.page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        await card.get_by_role('button', name='Approve answer').click()
+        assert await asked is True
 
 
 @pytest.mark.parametrize('answered_in', ['another place', 'this page', 'this page during a status check'])

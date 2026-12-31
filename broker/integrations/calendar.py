@@ -22,7 +22,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from broker.credential_store import CredentialStore
-from broker.integrations.http_headers import own_auth
+from broker.integrations.http_headers import answered, own_auth
 from broker.integrations.oauth_logging import quiet_oauth_logs
 from broker.integrations.sign_in import SignInState, remembers_refusal, saved_as
 
@@ -553,7 +553,7 @@ class Calendar(SignInState):
         if response.status_code == 409:
             raise CalendarError('An event for this request already exists in Google Calendar.')
         if response.status_code == 404:
-            raise CalendarError('That calendar was not found or is not shared with this account.')
+            raise answered(CalendarError('That calendar was not found or is not shared with this account.'), 404)
         return _event(self._written(response))
 
     def _event_details(self, service, *, calendar_id: str, event_id: str):
@@ -643,9 +643,9 @@ class Calendar(SignInState):
     @staticmethod
     def _written(response) -> dict:
         if response.status_code == 401:
-            raise CalendarError('Google authorization needs renewal. Reconnect Google Calendar.')
+            raise answered(CalendarError('Google authorization needs renewal. Reconnect Google Calendar.'), 401)
         if response.status_code != 200:
-            raise CalendarError(http_error(response.status_code))
+            raise answered(CalendarError(http_error(response.status_code)), response.status_code)
         try:
             result = response.json()
         except ValueError:

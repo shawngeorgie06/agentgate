@@ -392,15 +392,15 @@ class MessageAgent:
         try:
             result = await self._gmail.create_reply_draft(agent, message_id, body.strip(), identity_guard=guard)
         except Exception:
-            return 'Draft creation could not be confirmed. Check Gmail Drafts before asking again; nothing was sent.', 'failed'
+            return 'Draft creation could not be confirmed. Check Gmail Drafts before asking again; nothing was sent.', 'uncertain'
         if isinstance(result, dict) and result.get('code') == 'draft_not_created':
             reason = CONTROL.sub(' ', plain_text(result.get('reason'), 300))
             return 'No draft was created: ' + reason, 'failed'
         if not isinstance(result, dict) or result.get('ok') is not True:
-            return 'Draft creation was denied or could not be confirmed. Check draft permissions and Gmail Drafts before asking again. Nothing was sent.', 'failed'
+            return 'Draft creation was denied or could not be confirmed. Check draft permissions and Gmail Drafts before asking again. Nothing was sent.', 'uncertain'
         data = result.get('data', {})
         if not isinstance(data, dict) or not isinstance(data.get('id'), str):
-            return 'Draft creation could not be confirmed. Check Gmail Drafts before asking again; nothing was sent.', 'failed'
+            return 'Draft creation could not be confirmed. Check Gmail Drafts before asking again; nothing was sent.', 'uncertain'
         if result.get('access_changed') is True:
             # The draft exists, but Gmail access changed (it may now be a different
             # account), so no details are shown and it must not be created again.

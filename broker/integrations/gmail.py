@@ -23,7 +23,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from broker.credential_store import CredentialStore
-from broker.integrations.http_headers import own_auth
+from broker.integrations.http_headers import answered, own_auth
 from broker.integrations.oauth_logging import quiet_oauth_logs
 from broker.integrations.sign_in import SignInState, remembers_refusal, saved_as
 
@@ -39,6 +39,8 @@ TOKEN_URI = 'https://oauth2.googleapis.com/token'
 
 class GmailError(Exception):
     """A safe error message that can be returned to an agent."""
+
+    nothing_happened = False  # the service answered that it did not carry out the write
 
 
 class GmailSetupError(GmailError):
@@ -278,13 +280,14 @@ class Gmail(SignInState):
             except RefreshError as exc:
                 self._credentials = None
                 self._service = None
+                # A sign-in is renewed before a request, or after Google refused one, so nothing was carried out.
                 if exc.retryable:  # Google had a problem of its own, so the sign-in may be fine
-                    raise GmailError('Gmail could not be reached. Check your connection.') from None
-                raise GmailError('Google authorization needs renewal. Reconnect Gmail.') from None
+                    raise answered(GmailError('Gmail could not be reached. Check your connection.'), 401) from None
+                raise answered(GmailError('Google authorization needs renewal. Reconnect Gmail.'), 401) from None
             except HttpError as exc:
                 if exc.resp.status == 401:
-                    raise GmailError('Google authorization needs renewal. Reconnect Gmail.') from None
-                raise GmailError(http_error(exc.resp.status)) from None
+                    raise answered(GmailError('Google authorization needs renewal. Reconnect Gmail.'), 401) from None
+                raise answered(GmailError(http_error(exc.resp.status)), exc.resp.status) from None
             except (OSError, TimeoutError, TransportError, httplib2.HttpLib2Error, requests.RequestException):
                 raise GmailError('Gmail could not be reached. Check your connection.') from None
 
@@ -337,7 +340,8 @@ class Gmail(SignInState):
             drafts.append({'id': item['id'], **preview})
         return {'drafts': drafts, 'next_page_token': result.get('nextPageToken')}
 
-    def _draft(self, service, to: str, subject: str, body: str, cc: str = '', bcc: str = ''):
+    def _draft(self, service, to: str, subject: str, body: str, cc: str = '', bcc: str = '',
+               on_dispatch: Callable[[], None] | None = None):
         if not to.strip():
             raise GmailError('A recipient is required.')
         message = EmailMessage()
@@ -352,9 +356,11 @@ class Gmail(SignInState):
             raise GmailError('Email headers must not contain newlines.') from None
         message.set_content(body)
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode('ascii')
+        if on_dispatch is not None:
+            on_dispatch()
         return service.users().drafts().create(userId='me', body={'message': {'raw': raw}}).execute()
 
-    def _reply_draft(self, service, message_id: str, body: str, before_dispatch=None):
+    def _reply_draft(self, service, message_id: str, body: str, before_dispatch=None, on_dispatch=None):
         from email.utils import getaddresses
         from email.headerregistry import Address
         from email.errors import HeaderParseError
@@ -414,6 +420,8 @@ class Gmail(SignInState):
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode('ascii')
         if before_dispatch is not None:
             before_dispatch()
+        if on_dispatch is not None:
+            on_dispatch()
         result = service.users().drafts().create(userId='me', body={'message': {'raw': raw, 'threadId': thread}}).execute()
         return {'id': result['id'], 'to': address.addr_spec, 'subject': subject}
 
@@ -454,9 +462,9 @@ class Gmail(SignInState):
             json=payload, timeout=30, allow_redirects=False,
         )
         if response.status_code == 401:
-            raise GmailError('Google authorization needs renewal. Reconnect Gmail.')
+            raise answered(GmailError('Google authorization needs renewal. Reconnect Gmail.'), 401)
         if response.status_code != 200:
-            raise GmailError(http_error(response.status_code))
+            raise answered(GmailError(http_error(response.status_code)), response.status_code)
         try:
             result = response.json()
         except ValueError:

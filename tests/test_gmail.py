@@ -780,3 +780,40 @@ async def test_draft_created_during_access_change_reports_only_its_id(tmp_path, 
     assert result['ok'] is True
     assert result['data'] == {'id': 'draft-1'}
     assert result['access_changed'] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('operation,arguments', [
+    ('draft', {'to': 'b@example.test', 'subject': 'Hi', 'body': 'Hello'}), ('reply_draft', {'message_id': 'message-1', 'body': 'Hello'})])
+@pytest.mark.parametrize('step,error,decision', [
+    ('create', TimeoutError('socket detail'), 'uncertain'), ('create', KeyError('private'), 'uncertain'),
+    ('create', HttpError(SimpleNamespace(status=503, reason='Error'), b'{}'), 'uncertain'),
+    ('create', HttpError(SimpleNamespace(status=403, reason='Error'), b'{}'), 'failed'),
+    ('get', KeyError('raw'), 'failed'), ('get', TimeoutError('socket detail'), 'failed')])
+async def test_a_draft_is_uncertain_only_once_it_was_asked_for(tmp_path, monkeypatch, operation, arguments, step, error, decision):
+    broker, service, _, tools = make_tools(tmp_path)
+    service.raw = raw_message()
+    if operation == 'draft' and step == 'get':
+        pytest.skip('a new draft reads nothing first')
+    if operation == 'reply_draft' and step == 'create':
+        service.raw = reply_source()
+
+    def fails(**kwargs):
+        raise error
+    monkeypatch.setattr(service, step, lambda **kwargs: SimpleNamespace(execute=fails))
+    result = await tools.execute('local-agent', 'gmail:draft', operation, **arguments)
+    assert result['ok'] is False and 'detail' not in result['reason'] and 'private' not in result['reason']
+    assert ('a draft may exist' in result['reason']) is (decision == 'uncertain')
+    assert (result.get('code') == 'draft_not_created') is (operation == 'reply_draft' and decision == 'failed')
+    assert json.loads(open(broker.config.logs_path).read().splitlines()[-1])['decision'] == decision
+
+
+@pytest.mark.asyncio
+async def test_a_send_google_refused_is_not_called_uncertain(tmp_path):
+    broker, service, _, tools = make_tools(tmp_path)
+    service.error = HttpError(SimpleNamespace(status=401, reason='Error'), b'{}')
+    task = asyncio.create_task(tools.send_draft('local-agent', 'draft-1'))
+    broker.approvals.resolve(await pending(broker), True)
+    result = await task
+    assert result['ok'] is False and 'Nothing was sent.' in result['reason'] and 'uncertain' not in result['reason']
+    assert json.loads(open(broker.config.logs_path).read().splitlines()[-1])['decision'] == 'failed'

@@ -406,6 +406,7 @@ async def test_a_cancellation_shows_the_event_and_is_sent_once(tmp_path):
 @pytest.mark.parametrize('response,words,uncertain', [
     (Response(412), 'nothing was changed', False), (Response(410), 'nothing was changed', False),
     (Response(404), 'nothing was changed', False), (Response(500), 'HTTP 500', True),
+    (Response(401), 'needs renewal', False), (Response(403), 'HTTP 403', False),
     (requests.Timeout('socket detail'), 'could not be reached', True)])
 async def test_a_failed_change_says_whether_it_may_have_happened(tmp_path, response, words, uncertain):
     broker, calendar, _, tools = broker_tools(tmp_path, [response], FakeService(events_get=STORED))

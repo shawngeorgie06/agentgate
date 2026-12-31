@@ -279,6 +279,8 @@ def _answerable(item: object) -> dict:
         raise CalendarError('You are not on the guest list of that event yourself, so there is nothing to answer.')
     if not isinstance(organizer, dict) or organizer.get('self') is True or mine[0].get('organizer') is True:
         raise CalendarError('That is not an invitation from someone else.')
+    if item.get('privateCopy'):  # Google passes nothing on from these, so an answer would look given and reach nobody
+        raise CalendarError('That is a private copy of the event, so its organizer would not get an answer.')
     if not isinstance(organizer.get('email'), str) or not organizer['email']:
         raise CalendarError('Google Calendar does not say who organizes that event. Answer it in Google Calendar.')
     now['organizer'] = organizer['email']

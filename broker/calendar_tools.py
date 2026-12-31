@@ -214,7 +214,7 @@ def register_calendar_tools(mcp: FastMCP, broker: Broker, calendar: Calendar | N
     async def answer_invitation(event_id: str, answer: str, request_id: str = '', account: str = '',
                                 agent: str | None = None) -> dict:
         """Answer one invitation on the account's own calendar after explicit operator approval. answer is accepted,
-        declined or tentative. The organizer and other guests can see it. For a repeating event it answers one date.
+        declined or tentative. It goes to the organizer, and other guests may see it. For a repeating event it answers one date.
         Use a new request_id for each answer."""
         tools, resolved, guard, refusal = caller(agent, account)
         if refusal:

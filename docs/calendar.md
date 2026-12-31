@@ -55,10 +55,10 @@ These tools take a `request_id` like event creation does, and use the same recor
 The approval card shows the event as above, who organizes it, how many people are on the guest list, your answer now and the new one. If the invitation went to another address of yours, it shows that too.
 
 - **Only your own answer is sent.** AgentGate uses the form of the request that Google documents for updating one participant's response (`attendeesOmitted`), so the rest of the guest list stays as it is. A note you left with an earlier answer is kept and shown. An agent cannot write one.
-- **Others see it.** The organizer can see your answer, and so can the other guests unless there are more than 200. AgentGate passes `sendUpdates=externalOnly`, because an organizer who does not use Google Calendar hears of it only by email.
+- **Others see it.** Your answer goes to the organizer. Other guests may see it too, unless the organizer hides the guest list or there are more than 200. AgentGate passes `sendUpdates=externalOnly`, because an organizer who does not use Google Calendar hears of it only by email.
 - **Only on the account's main calendar.** On a calendar someone shares with you, it would answer for them.
 - **For a repeating event**, only a single date can be answered, and the card says so. Answer the whole series in Google Calendar.
-- **Refused without asking you:** events you organize, and events where you are invited only through a group.
+- **Refused without asking you:** events you organize, events where you are invited only through a group, and private copies of an event, because Google passes no answer on from those.
 - **An answer you have already given** still asks you. Refusing it would tell an agent that may not read your calendar what you answered.
 - If anything in the event changes while you decide, including another guest's answer, nothing is sent and the agent has to ask again.
 - If Google's reply does not confirm the new answer, the result is reported as uncertain.

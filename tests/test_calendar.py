@@ -476,7 +476,7 @@ async def test_an_answer_shows_the_invitation_and_sends_only_the_owners_own_entr
     ({'attendees': [{'email': 'group@example.test'}]}, 'not on the guest list'), ({'attendees': 'odd'}, 'not on the guest list'),
     ({'attendees': [ME, ME]}, 'not on the guest list'), ({'attendees': [{'self': True}]}, 'not on the guest list'),
     ({'organizer': {'email': 'owner@example.test', 'self': True}}, 'not an invitation'),
-    ({'organizer': None}, 'not an invitation'), ({'organizer': {'displayName': 'Boss'}}, 'does not say who'),
+    ({'privateCopy': True}, 'private copy'), ({'organizer': None}, 'not an invitation'), ({'organizer': {'displayName': 'Boss'}}, 'does not say who'),
     ({'recurrence': ['RRULE:FREQ=DAILY']}, 'repeating series'), ({'status': 'cancelled'}, 'already cancelled'),
     ({'eventType': 'focusTime'}, 'ordinary events'), ({'etag': None}, 'unexpected')])
 async def test_what_is_not_an_open_invitation_to_the_owner_is_refused(tmp_path, stored, words):

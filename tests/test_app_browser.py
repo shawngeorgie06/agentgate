@@ -144,7 +144,7 @@ async def test_a_calendar_change_shows_what_is_there_now_and_what_would_be(tmp_p
                                       'answered': 'needsAction', 'answer': 'declined'}})
         await expect(card.locator('h2')).to_have_text('Answer No to: Dentist')
         for words in ('boss@example.test', 'Boss[U+202E]', '12', 'alias@example.test', 'Late', '2 more', 'None yet', 'This date only',
-                      'Main St', 'Bring[U+202E] forms', 'The organizer can see your answer'):
+                      'Main St', 'Bring[U+202E] forms', 'Your answer goes to the organizer'):
             await expect(card).to_contain_text(words)
         assert (await card.locator('.changed').text_content()).endswith('No')
         assert await app.page.evaluate('document.documentElement.scrollWidth <= innerWidth')

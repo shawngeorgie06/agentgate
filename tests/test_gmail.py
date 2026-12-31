@@ -840,3 +840,35 @@ async def test_a_send_google_refused_is_not_called_uncertain(tmp_path):
     result = await task
     assert result['ok'] is False and 'Nothing was sent.' in result['reason'] and 'uncertain' not in result['reason']
     assert json.loads(open(broker.config.logs_path).read().splitlines()[-1])['decision'] == 'failed'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('operation', ['agent draft', 'owner draft', 'send'])
+async def test_mail_on_its_way_gets_its_result_recorded_when_the_caller_stops_waiting(tmp_path, monkeypatch, operation):
+    import threading
+    from broker import access
+    broker, service, _, tools = make_tools(tmp_path)
+    started, release = threading.Event(), threading.Event()
+
+    def slowly():
+        started.set()
+        assert release.wait(5)
+        return {'id': 'made-1'}
+    monkeypatch.setattr(service, 'send' if operation == 'send' else 'create', lambda **kwargs: SimpleNamespace(execute=slowly))
+    arguments = {'to': 'b@example.test', 'subject': 'Hi', 'body': 'Hello'}
+    task = asyncio.create_task(tools.send_draft('local-agent', 'draft-1') if operation == 'send' else
+                               tools.save_own_draft(**arguments) if operation == 'owner draft' else
+                               tools.execute('local-agent', 'gmail:draft', 'draft', **arguments))
+    if operation == 'send':
+        broker.approvals.resolve(await pending(broker), True)
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+    async with asyncio.timeout(5):
+        while access._carrying_out:
+            await asyncio.sleep(0.01)
+    assert json.loads(open(broker.config.logs_path).read().splitlines()[-1])['decision'] == 'completed'

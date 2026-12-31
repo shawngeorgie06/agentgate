@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from fastmcp import FastMCP
 
 from broker import state
-from broker.access import AccessController, AccessError
+from broker.access import AccessController, AccessError, to_the_end
 from broker.attempts import AttemptLedger
 from broker.connector import account_caller, agent_resolver
 from broker.integrations.gmail import Gmail, GmailError, INTERNAL_PREFIX
@@ -64,33 +64,35 @@ class GmailTools:
             nonlocal create_started
             create_started = True
 
-        try:
-            data = await asyncio.to_thread(self.gmail.call, operation, before_dispatch=check_active,
-                                           **({'on_dispatch': on_dispatch} if operation in _CREATES else {}), **arguments)
-            # A revoke, disconnect, or reconnect can land while a call is in flight.
-            # Never release data read under access that is no longer current. A
-            # created draft already exists, so report only its ID: hiding it would
-            # invite a retry that creates a duplicate.
-            if identity_guard is not None and not identity_guard():
-                if operation not in _CREATES:
-                    raise IdentityError()
-                draft_id = data.get('id') if isinstance(data, dict) else None
-                self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'completed')
-                return {'ok': True, 'data': {'id': draft_id}, 'access_changed': True,
-                        'note': 'The draft was created, but access changed before the result could be returned.'}
-        except AccessError:
-            self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'denied')
-            result = {'ok': False, 'reason': 'Agent access is no longer active, or permissions changed.'}
-            if operation == 'reply_draft':
-                result['code'] = 'draft_not_created'
-            return result
-        except GmailError as exc:
-            return self._failure(agent, resource, operation, str(exc), create_started and not exc.nothing_happened)
-        except Exception:
-            # Unexpected provider data must still be audited, without exposing exception text.
-            return self._failure(agent, resource, operation, 'Gmail operation failed.', create_started)
-        self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'completed')
-        return {'ok': True, 'data': data}
+        async def carry_out():
+            try:
+                data = await asyncio.to_thread(self.gmail.call, operation, before_dispatch=check_active,
+                                               **({'on_dispatch': on_dispatch} if operation in _CREATES else {}), **arguments)
+                # A revoke, disconnect, or reconnect can land while a call is in flight.
+                # Never release data read under access that is no longer current. A
+                # created draft already exists, so report only its ID: hiding it would
+                # invite a retry that creates a duplicate.
+                if identity_guard is not None and not identity_guard():
+                    if operation not in _CREATES:
+                        raise IdentityError()
+                    draft_id = data.get('id') if isinstance(data, dict) else None
+                    self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'completed')
+                    return {'ok': True, 'data': {'id': draft_id}, 'access_changed': True,
+                            'note': 'The draft was created, but access changed before the result could be returned.'}
+            except AccessError:
+                self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'denied')
+                result = {'ok': False, 'reason': 'Agent access is no longer active, or permissions changed.'}
+                if operation == 'reply_draft':
+                    result['code'] = 'draft_not_created'
+                return result
+            except GmailError as exc:
+                return self._failure(agent, resource, operation, str(exc), create_started and not exc.nothing_happened)
+            except Exception:
+                # Unexpected provider data must still be audited, without exposing exception text.
+                return self._failure(agent, resource, operation, 'Gmail operation failed.', create_started)
+            self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'completed')
+            return {'ok': True, 'data': data}
+        return await to_the_end(carry_out(), if_stopped=lambda: create_started and self._failure(agent, resource, operation, '', True))
 
     def _failure(self, agent: str, resource: str, operation: str, reason: str, uncertain: bool) -> dict:
         self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'uncertain' if uncertain else 'failed')
@@ -105,16 +107,19 @@ class GmailTools:
         def on_dispatch():
             nonlocal create_started
             create_started = True
-        try:
-            data = await asyncio.to_thread(self.gmail.call, 'draft', on_dispatch=on_dispatch, **arguments)
-        except GmailError as exc:
-            return self._failure('operator', 'gmail:draft', 'draft', str(exc), create_started and not exc.nothing_happened)
-        except Exception:
-            if not create_started:
-                raise  # the app has words of its own for these, such as credentials that cannot be unlocked
-            return self._failure('operator', 'gmail:draft', 'draft', 'Gmail operation failed.', True)
-        self.audit('operator', 'gmail:draft', 'draft', state.read_mode(self.broker.config.state_path), 'completed')
-        return {'ok': True, 'data': data}
+        async def carry_out():
+            try:
+                data = await asyncio.to_thread(self.gmail.call, 'draft', on_dispatch=on_dispatch, **arguments)
+            except GmailError as exc:
+                return self._failure('operator', 'gmail:draft', 'draft', str(exc), create_started and not exc.nothing_happened)
+            except Exception:
+                if not create_started:
+                    self._failure('operator', 'gmail:draft', 'draft', '', False)
+                    raise  # the app has words of its own for these, such as credentials that cannot be unlocked
+                return self._failure('operator', 'gmail:draft', 'draft', 'Gmail operation failed.', True)
+            self.audit('operator', 'gmail:draft', 'draft', state.read_mode(self.broker.config.state_path), 'completed')
+            return {'ok': True, 'data': data}
+        return await to_the_end(carry_out(), if_stopped=lambda: create_started and self._failure('operator', 'gmail:draft', 'draft', '', True))
 
     async def create_reply_draft(self, agent: str, message_id: str, body: str, *, identity_guard=None) -> dict:
         read_guard = self.access_guard(agent, 'gmail:read', identity_guard)
@@ -189,18 +194,20 @@ class GmailTools:
             return {'ok': False, 'reason': reason + (' Delivery may be uncertain; check Gmail before retrying.' if uncertain
                                                      else ' Nothing was sent.')}
 
-        try:
-            data = await asyncio.to_thread(self.gmail.call, 'send', before_dispatch=check_access,
-                                           on_dispatch=on_dispatch, snapshot=snapshot)
-        except IdentityError:
-            audit_send('denied')
-            return {'ok': False, 'reason': _ACCESS_LOST}
-        except GmailError as exc:
-            return failure(str(exc), exc.nothing_happened)
-        except Exception:
-            return failure('Gmail send failed.')
-        audit_send('completed')
-        return {'ok': True, 'data': data, 'draft_retained': True}
+        async def carry_out():
+            try:
+                data = await asyncio.to_thread(self.gmail.call, 'send', before_dispatch=check_access,
+                                               on_dispatch=on_dispatch, snapshot=snapshot)
+            except IdentityError:
+                audit_send('denied')
+                return {'ok': False, 'reason': _ACCESS_LOST}
+            except GmailError as exc:
+                return failure(str(exc), exc.nothing_happened)
+            except Exception:
+                return failure('Gmail send failed.')
+            audit_send('completed')
+            return {'ok': True, 'data': data, 'draft_retained': True}
+        return await to_the_end(carry_out(), if_stopped=lambda: dispatch_started and audit_send('uncertain'))
 
 
 _CREATES = frozenset({'draft', 'reply_draft'})

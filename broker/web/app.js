@@ -27,7 +27,7 @@ async function api(action, options = {}) {
   const response = await fetch('/api/' + action, { ...options, headers: { Authorization: 'Bearer ' + token, ...(options.body ? {'Content-Type': 'application/json'} : {}) } });
   const result = await response.json();
   if (changing) loadAccess();  // it may have changed what agents may do
-  if (!response.ok || !result.ok) throw Object.assign(new Error(result.reason || 'Request failed.'), {answered: response.status < 500});
+  if (!response.ok || !result.ok) throw Object.assign(new Error(result.reason || 'Request failed.'), {answered: response.status !== 500});
   return result.data;
 }
 const TITLES = {inbox:'Inbox', drafts:'Drafts', approvals:'Approvals', activity:'Activity', agents:'Agents', permissions:'Permissions', connections:'Connections', apikeys:'API keys', grants:'Temporary access', imessage:'iMessage'};

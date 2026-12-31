@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
-from typing import Any, Callable
+from typing import Any, Callable, Coroutine
 
 from broker import state
 from broker.approval import ApprovalQueueFull
@@ -15,6 +15,26 @@ ACCESS_CHANGED = "Agent access is no longer active, or permissions changed or ex
 
 class AccessError(Exception):
     """A captured authorization is no longer valid at the provider boundary."""
+
+
+_carrying_out: set[asyncio.Task] = set()
+
+
+async def to_the_end(work: Coroutine, *, if_stopped: Callable[[], object]):
+    """Carry out ``work`` even if whoever asked stops waiting, so that a change always gets its result recorded.
+
+    A request on its way in a worker thread cannot be called back. ``if_stopped`` runs if the broker itself stops first.
+    """
+    async def whole():
+        try:
+            return await work
+        except asyncio.CancelledError:
+            if_stopped()
+            raise
+    task = asyncio.create_task(whole())
+    _carrying_out.add(task)  # the event loop keeps no reference of its own
+    task.add_done_callback(_carrying_out.discard)
+    return await asyncio.shield(task)
 
 
 class AccessController:

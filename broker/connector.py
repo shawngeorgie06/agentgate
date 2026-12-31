@@ -15,7 +15,7 @@ import re
 from typing import Any, Callable
 
 from broker import state
-from broker.access import ACCESS_CHANGED, AccessController, AccessError
+from broker.access import ACCESS_CHANGED, AccessController, AccessError, to_the_end
 from broker.attempts import AttemptLedger
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.integrations.sign_in import saved_as
@@ -148,16 +148,18 @@ class ConnectorTools:
             check = f' The result may be uncertain; check {self.label} before retrying.' if uncertain else ''
             return {'ok': False, 'reason': reason + check}
 
-        try:
-            data = await asyncio.to_thread(self.provider.call, operation, before_dispatch=before_dispatch,
-                                           **({'check_access': check_access} if looks_first else {}), **arguments)
-        except AccessError:
-            self._audit(agent, resource, operation, 'denied')
-            return {'ok': False, 'reason': ACCESS_CHANGED}
-        except self.error as exc:
-            return failure(str(exc), getattr(exc, 'nothing_happened', False))
-        except Exception:
-            # Unexpected exception text may contain credentials or private data.
-            return failure(failed)
-        self._audit(agent, resource, operation, 'completed')
-        return {'ok': True, 'data': data}
+        async def carry_out():
+            try:
+                data = await asyncio.to_thread(self.provider.call, operation, before_dispatch=before_dispatch,
+                                               **({'check_access': check_access} if looks_first else {}), **arguments)
+            except AccessError:
+                self._audit(agent, resource, operation, 'denied')
+                return {'ok': False, 'reason': ACCESS_CHANGED}
+            except self.error as exc:
+                return failure(str(exc), getattr(exc, 'nothing_happened', False))
+            except Exception:
+                # Unexpected exception text may contain credentials or private data.
+                return failure(failed)
+            self._audit(agent, resource, operation, 'completed')
+            return {'ok': True, 'data': data}
+        return await to_the_end(carry_out(), if_stopped=lambda: dispatch_started and self._audit(agent, resource, operation, 'uncertain'))

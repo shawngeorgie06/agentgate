@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import requests
 
+from broker import access
 from broker.connector import ConnectorTools, agent_resolver
 from broker.integrations.calendar import Calendar
 from broker.integrations.github import GitHub
@@ -123,3 +125,39 @@ def test_a_netrc_login_never_replaces_the_vault_token(tmp_path, monkeypatch):
     gmail._send(None, {'raw': 'eA'})
     calendar._create_event(None, calendar_id='primary', event_id='event', body={})
     assert sent == ['Bearer vault-token'] * 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error,decision', [(None, 'completed'), (SampleError('Safe text.'), 'uncertain')])
+@pytest.mark.parametrize('stops', ['the agent', 'the broker'])
+async def test_a_write_on_its_way_gets_its_result_recorded_when_someone_stops(tmp_path, error, decision, stops):
+    started, release = threading.Event(), threading.Event()
+
+    class SlowProvider(Provider):
+        def call(self, operation, *, before_dispatch, **arguments):
+            before_dispatch()
+            started.set()
+            assert release.wait(5)
+            return super().call(operation, before_dispatch=lambda: None, **arguments)
+    broker = build_broker(_cfg(tmp_path), 'pw')
+    tools = SampleTools(broker, SlowProvider(error))
+    decisions = lambda: [json.loads(line)['decision'] for line in Path(broker.config.logs_path).read_text().splitlines()]
+    task = asyncio.create_task(write(tools))
+    broker.approvals.resolve(await pending(broker), True)
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        if stops == 'the agent':
+            task.cancel()
+        else:  # every task is cancelled then, and the answer comes too late to be recorded
+            decision = 'uncertain'
+            for each in list(access._carrying_out):
+                each.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+    async with asyncio.timeout(5):
+        while access._carrying_out:
+            await asyncio.sleep(0.01)
+    assert decisions()[-1] == decision and len({'completed', 'uncertain'} & set(decisions())) == 1
+    assert 'already has an attempt' in (await write(tools))['reason']

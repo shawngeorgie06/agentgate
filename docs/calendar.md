@@ -60,8 +60,8 @@ The approval card shows the event as above, who organizes it, your answer now an
 - **For a repeating event**, only a single date can be answered, and the card says so. Answer the whole series in Google Calendar.
 - **Refused without asking you:** events you organize, events where you are invited only through a group, and private copies of an event, because Google passes no answer on from those.
 - **An answer you have already given** still asks you. Refusing it would tell an agent that may not read your calendar what you answered.
-- **If the event is edited while you decide**, the same applies as for a [change](#changing-and-cancelling): when AgentGate or Google notices, nothing is sent and the agent has to ask again. Another guest's answer can count as an edit.
-- If Google's reply does not confirm the new answer, the result is reported as uncertain, and Activity shows **Not certain**.
+- **If the event is edited while you decide**, the same applies as for a [change](#changing-and-cancelling): when AgentGate or Google notices, your answer stays as it was and the agent has to ask again. Another guest's answer can count as an edit.
+- If Google neither confirms the new answer nor refuses it, the result is reported as uncertain, and Activity shows **Not certain**.
 
 ## Agent commands
 

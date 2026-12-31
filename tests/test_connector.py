@@ -161,3 +161,56 @@ async def test_a_write_on_its_way_gets_its_result_recorded_when_someone_stops(tm
             await asyncio.sleep(0.01)
     assert decisions()[-1] == decision and len({'completed', 'uncertain'} & set(decisions())) == 1
     assert 'already has an attempt' in (await write(tools))['reason']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stops', ['the agent', 'the broker'])
+async def test_a_write_that_is_still_being_prepared_is_not_sent_when_someone_stops(tmp_path, stops):
+    preparing, release = threading.Event(), threading.Event()
+
+    class SlowStart(Provider):
+        def call(self, operation, *, before_dispatch, **arguments):
+            preparing.set()  # renewing a sign-in, for example
+            assert release.wait(5)
+            return super().call(operation, before_dispatch=before_dispatch, **arguments)
+    broker = build_broker(_cfg(tmp_path), 'pw')
+    tools = SampleTools(broker, SlowStart())
+    task = asyncio.create_task(write(tools))
+    broker.approvals.resolve(await pending(broker), True)
+    try:
+        assert await asyncio.to_thread(preparing.wait, 5)
+        for each in [task] if stops == 'the agent' else list(access._carrying_out):
+            each.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+    async with asyncio.timeout(5):
+        while access._carrying_out:
+            await asyncio.sleep(0.01)
+    await asyncio.get_running_loop().shutdown_default_executor()
+    decisions = [json.loads(line)['decision'] for line in Path(broker.config.logs_path).read_text().splitlines()]
+    assert tools.provider.sent == [] and not {'completed', 'uncertain'} & set(decisions)
+
+
+@pytest.mark.asyncio
+async def test_an_error_nobody_waits_for_is_not_logged_with_its_text(caplog):
+    import gc
+    release = asyncio.Event()
+
+    async def work():
+        await release.wait()
+        raise KeyError('secret-detail')
+    task = asyncio.create_task(access.to_the_end(work(), access.Dispatch(), uncertain=lambda: None))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    release.set()
+    while access._carrying_out:
+        await asyncio.sleep(0.01)
+    del task
+    gc.collect()
+    await asyncio.sleep(0)
+    assert 'secret-detail' not in caplog.text

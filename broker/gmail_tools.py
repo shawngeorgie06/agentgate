@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from fastmcp import FastMCP
 
 from broker import state
-from broker.access import AccessController, AccessError, to_the_end
+from broker.access import AccessController, AccessError, Dispatch, to_the_end
 from broker.attempts import AttemptLedger
 from broker.connector import account_caller, agent_resolver
 from broker.integrations.gmail import Gmail, GmailError, INTERNAL_PREFIX
@@ -58,11 +58,11 @@ class GmailTools:
         def check_active():
             if identity_guard is not None and not identity_guard():
                 raise IdentityError()
-        create_started = False
+        dispatch = Dispatch()
 
         def on_dispatch():
-            nonlocal create_started
-            create_started = True
+            if not dispatch.start():
+                raise IdentityError()
 
         async def carry_out():
             try:
@@ -86,13 +86,15 @@ class GmailTools:
                     result['code'] = 'draft_not_created'
                 return result
             except GmailError as exc:
-                return self._failure(agent, resource, operation, str(exc), create_started and not exc.nothing_happened)
+                return self._failure(agent, resource, operation, str(exc), dispatch.started and not exc.nothing_happened)
             except Exception:
                 # Unexpected provider data must still be audited, without exposing exception text.
-                return self._failure(agent, resource, operation, 'Gmail operation failed.', create_started)
+                return self._failure(agent, resource, operation, 'Gmail operation failed.', dispatch.started)
             self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'completed')
             return {'ok': True, 'data': data}
-        return await to_the_end(carry_out(), if_stopped=lambda: create_started and self._failure(agent, resource, operation, '', True))
+        if operation not in _CREATES:
+            return await carry_out()
+        return await to_the_end(carry_out(), dispatch, uncertain=lambda: self._failure(agent, resource, operation, '', True))
 
     def _failure(self, agent: str, resource: str, operation: str, reason: str, uncertain: bool) -> dict:
         self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'uncertain' if uncertain else 'failed')
@@ -102,24 +104,24 @@ class GmailTools:
 
     async def save_own_draft(self, **arguments) -> dict:
         """Create a draft the owner wrote in the app. It needs no permission, but its outcome is told the same way."""
-        create_started = False
+        dispatch = Dispatch()
 
         def on_dispatch():
-            nonlocal create_started
-            create_started = True
+            if not dispatch.start():
+                raise IdentityError()
         async def carry_out():
             try:
                 data = await asyncio.to_thread(self.gmail.call, 'draft', on_dispatch=on_dispatch, **arguments)
             except GmailError as exc:
-                return self._failure('operator', 'gmail:draft', 'draft', str(exc), create_started and not exc.nothing_happened)
+                return self._failure('operator', 'gmail:draft', 'draft', str(exc), dispatch.started and not exc.nothing_happened)
             except Exception:
-                if not create_started:
+                if not dispatch.started:
                     self._failure('operator', 'gmail:draft', 'draft', '', False)
                     raise  # the app has words of its own for these, such as credentials that cannot be unlocked
                 return self._failure('operator', 'gmail:draft', 'draft', 'Gmail operation failed.', True)
             self.audit('operator', 'gmail:draft', 'draft', state.read_mode(self.broker.config.state_path), 'completed')
             return {'ok': True, 'data': data}
-        return await to_the_end(carry_out(), if_stopped=lambda: create_started and self._failure('operator', 'gmail:draft', 'draft', '', True))
+        return await to_the_end(carry_out(), dispatch, uncertain=lambda: self._failure('operator', 'gmail:draft', 'draft', '', True))
 
     async def create_reply_draft(self, agent: str, message_id: str, body: str, *, identity_guard=None) -> dict:
         read_guard = self.access_guard(agent, 'gmail:read', identity_guard)
@@ -170,11 +172,10 @@ class GmailTools:
                                     trusted_operator=trusted_operator, require_approval=True):
             return {'ok': False, 'reason': 'Send denied or approval timed out.'}
 
-        dispatch_started = False
+        dispatch = Dispatch()
         check_access = _identity_callback(draft_guard, send_guard)
 
         def on_dispatch():
-            nonlocal dispatch_started
             # Record immediately before the single POST: a network failure can leave
             # delivery uncertain, and a non-idempotent send is never retried. A failure
             # before this point, such as a token refresh, leaves the draft sendable.
@@ -186,10 +187,12 @@ class GmailTools:
             except IdentityError:
                 self._sent_drafts.discard(draft_id)
                 raise
-            dispatch_started = True
+            if not dispatch.start():
+                self._sent_drafts.discard(draft_id)
+                raise IdentityError()
 
         def failure(reason: str, known: bool = False) -> dict:
-            uncertain = dispatch_started and not known
+            uncertain = dispatch.started and not known
             audit_send('uncertain' if uncertain else 'failed')
             return {'ok': False, 'reason': reason + (' Delivery may be uncertain; check Gmail before retrying.' if uncertain
                                                      else ' Nothing was sent.')}
@@ -207,7 +210,7 @@ class GmailTools:
                 return failure('Gmail send failed.')
             audit_send('completed')
             return {'ok': True, 'data': data, 'draft_retained': True}
-        return await to_the_end(carry_out(), if_stopped=lambda: dispatch_started and audit_send('uncertain'))
+        return await to_the_end(carry_out(), dispatch, uncertain=lambda: audit_send('uncertain'))
 
 
 _CREATES = frozenset({'draft', 'reply_draft'})

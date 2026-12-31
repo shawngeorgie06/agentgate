@@ -872,3 +872,33 @@ async def test_mail_on_its_way_gets_its_result_recorded_when_the_caller_stops_wa
         while access._carrying_out:
             await asyncio.sleep(0.01)
     assert json.loads(open(broker.config.logs_path).read().splitlines()[-1])['decision'] == 'completed'
+
+
+@pytest.mark.asyncio
+async def test_a_send_the_agent_stops_in_time_is_not_sent_and_can_be_asked_for_again(tmp_path, monkeypatch):
+    import threading
+    from broker import access
+    broker, service, gmail, tools = make_tools(tmp_path)
+    preparing, release, real = threading.Event(), threading.Event(), gmail._post
+
+    def slowly(*args):
+        preparing.set()
+        assert release.wait(5)
+        return real(*args)
+    monkeypatch.setattr(gmail, '_post', slowly)
+    task = asyncio.create_task(tools.send_draft('local-agent', 'draft-1'))
+    broker.approvals.resolve(await pending(broker), True)
+    try:
+        assert await asyncio.to_thread(preparing.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+    async with asyncio.timeout(5):
+        while access._carrying_out:
+            await asyncio.sleep(0.01)
+    assert not [call for call in service.calls if call[1] == 'send']
+    again = asyncio.create_task(tools.send_draft('local-agent', 'draft-1'))
+    broker.approvals.resolve(await pending(broker), True)
+    assert (await again)['ok'] and len([call for call in service.calls if call[1] == 'send']) == 1

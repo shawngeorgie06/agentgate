@@ -15,7 +15,7 @@ import re
 from typing import Any, Callable
 
 from broker import state
-from broker.access import ACCESS_CHANGED, AccessController, AccessError, to_the_end
+from broker.access import ACCESS_CHANGED, AccessController, AccessError, Dispatch, to_the_end
 from broker.attempts import AttemptLedger
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.integrations.sign_in import saved_as
@@ -121,10 +121,9 @@ class ConnectorTools:
         if not await self.access.authorize(agent, resource, details, guard, require_approval=require_approval):
             return {'ok': False, 'reason': denied}
 
-        dispatch_started = False
+        dispatch = Dispatch()
 
         def before_dispatch():
-            nonlocal dispatch_started
             if not guard():
                 raise AccessError(ACCESS_CHANGED)
             if attempt_key is not None:
@@ -136,14 +135,15 @@ class ConnectorTools:
                 # The attempt stays recorded, so a retry is refused rather than duplicated.
                 if not guard():
                     raise AccessError(ACCESS_CHANGED)
-            dispatch_started = True
+            if not dispatch.start():
+                raise AccessError(ACCESS_CHANGED)
 
         def check_access():
             if not guard():
                 raise AccessError(ACCESS_CHANGED)
 
         def failure(reason: str, known: bool = False) -> dict:
-            uncertain = dispatch_started and not known
+            uncertain = dispatch.started and not known
             self._audit(agent, resource, operation, 'uncertain' if uncertain else 'failed')
             check = f' The result may be uncertain; check {self.label} before retrying.' if uncertain else ''
             return {'ok': False, 'reason': reason + check}
@@ -162,4 +162,4 @@ class ConnectorTools:
                 return failure(failed)
             self._audit(agent, resource, operation, 'completed')
             return {'ok': True, 'data': data}
-        return await to_the_end(carry_out(), if_stopped=lambda: dispatch_started and self._audit(agent, resource, operation, 'uncertain'))
+        return await to_the_end(carry_out(), dispatch, uncertain=lambda: self._audit(agent, resource, operation, 'uncertain'))

@@ -1072,3 +1072,16 @@ async def test_a_sign_in_that_runs_keeps_asking_about_its_own_account(tmp_path):
             while len(asked) < before + 2:
                 await asyncio.sleep(0.05)
         assert all(old in url and new not in url for url in asked)
+
+
+@pytest.mark.parametrize('status,words', [(400, 'A recipient is required.'), (500, 'Operation failed. Check Gmail before saving again; the draft may have been created.')])
+async def test_a_draft_that_was_not_saved_says_to_check_only_when_it_may_exist(tmp_path, status, words):
+    async with opened_app(tmp_path) as app:
+        reason = words.split(' Check Gmail')[0]
+        await app.page.route('**/api/draft', lambda route: route.fulfill(status=status, json={'ok': False, 'reason': reason}))
+        await app.page.click('[data-view=inbox]')
+        await app.page.click('#compose-button')
+        for name in ('to', 'subject', 'body'):
+            await app.page.fill(f'#compose-form [name={name}]', 'x')
+        await app.page.click('#compose-form [type=submit]')
+        await expect(app.page.locator('#notice')).to_have_text(words)

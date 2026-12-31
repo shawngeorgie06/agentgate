@@ -64,13 +64,6 @@ class GmailTools:
             nonlocal create_started
             create_started = True
 
-        def failure(reason: str, known: bool = False) -> dict:
-            uncertain = create_started and not known
-            self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path),
-                       'uncertain' if uncertain else 'failed')
-            if uncertain:
-                return {'ok': False, 'reason': reason + ' Check Gmail Drafts before retrying; a draft may exist.'}
-            return {'ok': False, 'reason': reason, **({'code': 'draft_not_created'} if operation == 'reply_draft' else {})}
         try:
             data = await asyncio.to_thread(self.gmail.call, operation, before_dispatch=check_active,
                                            **({'on_dispatch': on_dispatch} if operation in _CREATES else {}), **arguments)
@@ -92,11 +85,35 @@ class GmailTools:
                 result['code'] = 'draft_not_created'
             return result
         except GmailError as exc:
-            return failure(str(exc), exc.nothing_happened)
+            return self._failure(agent, resource, operation, str(exc), create_started and not exc.nothing_happened)
         except Exception:
             # Unexpected provider data must still be audited, without exposing exception text.
-            return failure('Gmail operation failed.')
+            return self._failure(agent, resource, operation, 'Gmail operation failed.', create_started)
         self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'completed')
+        return {'ok': True, 'data': data}
+
+    def _failure(self, agent: str, resource: str, operation: str, reason: str, uncertain: bool) -> dict:
+        self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'uncertain' if uncertain else 'failed')
+        if uncertain:
+            return {'ok': False, 'reason': reason + ' Check Gmail Drafts before retrying; a draft may exist.'}
+        return {'ok': False, 'reason': reason, **({'code': 'draft_not_created'} if operation == 'reply_draft' else {})}
+
+    async def save_own_draft(self, **arguments) -> dict:
+        """Create a draft the owner wrote in the app. It needs no permission, but its outcome is told the same way."""
+        create_started = False
+
+        def on_dispatch():
+            nonlocal create_started
+            create_started = True
+        try:
+            data = await asyncio.to_thread(self.gmail.call, 'draft', on_dispatch=on_dispatch, **arguments)
+        except GmailError as exc:
+            return self._failure('operator', 'gmail:draft', 'draft', str(exc), create_started and not exc.nothing_happened)
+        except Exception:
+            if not create_started:
+                raise  # the app has words of its own for these, such as credentials that cannot be unlocked
+            return self._failure('operator', 'gmail:draft', 'draft', 'Gmail operation failed.', True)
+        self.audit('operator', 'gmail:draft', 'draft', state.read_mode(self.broker.config.state_path), 'completed')
         return {'ok': True, 'data': data}
 
     async def create_reply_draft(self, agent: str, message_id: str, body: str, *, identity_guard=None) -> dict:

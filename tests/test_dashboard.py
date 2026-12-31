@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import httpx2 as httpx
 import pytest
 from fastmcp import Client
+from googleapiclient.errors import HttpError
 
 from broker.dashboard import create_dashboard
 from broker.agent_registry import AgentRegistry
@@ -89,6 +90,23 @@ async def test_app_send_timeout_and_operator_reads_drafts_activity(tmp_path):
         assert (await client.post('/api/draft', content='not json')).status_code == 400
         assert (await client.post('/api/draft', json={'body': []})).status_code == 400
         assert (await client.post('/api/draft', content='x'*262145)).status_code == 413
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error,to,decision', [
+    (TimeoutError('socket detail'), 'b@example.test', 'uncertain'), (KeyError('private'), 'b@example.test', 'uncertain'),
+    (HttpError(SimpleNamespace(status=403, reason='Error'), b'{}'), 'b@example.test', 'failed'), (None, ' ', 'failed')])
+async def test_a_draft_the_owner_saves_says_whether_it_may_exist(tmp_path, monkeypatch, error, to, decision):
+    async with dashboard(tmp_path) as (client, broker, service, *_):
+        def fails():
+            raise error
+        monkeypatch.setattr(service, 'create', lambda **kwargs: SimpleNamespace(execute=fails))
+        answer = await client.post('/api/draft', json={'to': to, 'subject': 'Subject', 'body': 'Body'})
+        assert answer.status_code == 400 and answer.json()['ok'] is False
+        assert ('a draft may exist' in answer.json()['reason']) is (decision == 'uncertain')
+        assert 'detail' not in answer.text and 'private' not in answer.text
+        row = (await client.get('/api/activity')).json()['data']['activity'][0]
+        assert (row['agent'], row['credential_requested'], row['decision']) == ('operator', 'gmail:draft', decision)
 
 
 @pytest.mark.asyncio

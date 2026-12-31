@@ -27,7 +27,7 @@ async function api(action, options = {}) {
   const response = await fetch('/api/' + action, { ...options, headers: { Authorization: 'Bearer ' + token, ...(options.body ? {'Content-Type': 'application/json'} : {}) } });
   const result = await response.json();
   if (changing) loadAccess();  // it may have changed what agents may do
-  if (!response.ok || !result.ok) throw new Error(result.reason || 'Request failed.');
+  if (!response.ok || !result.ok) throw Object.assign(new Error(result.reason || 'Request failed.'), {answered: response.status < 500});
   return result.data;
 }
 const TITLES = {inbox:'Inbox', drafts:'Drafts', approvals:'Approvals', activity:'Activity', agents:'Agents', permissions:'Permissions', connections:'Connections', apikeys:'API keys', grants:'Temporary access', imessage:'iMessage'};
@@ -549,7 +549,8 @@ $('close-compose').addEventListener('click', () => $('compose-dialog').close());
 $('compose-form').addEventListener('submit', async e => {
   e.preventDefault(); const button = e.target.querySelector('[type=submit]'); button.disabled = true;
   try { await post('draft', Object.fromEntries(new FormData(e.target))); $('compose-dialog').close(); notice('Draft saved to Gmail. Nothing has been sent.'); showView('drafts'); }
-  catch(e) { notice(e.message + ' Check Gmail before saving again; the draft may have been created.', true); $('compose-dialog').close(); }
+  catch(e) { notice(e.message + (e.answered ? '' : ' Check Gmail before saving again; the draft may have been created.'), true);  // an answer says so itself
+    $('compose-dialog').close(); }
 });
 if (!token) { notice('Open AgentGate using the operator launcher to unlock this window.', true); showLocked(); }
 else {

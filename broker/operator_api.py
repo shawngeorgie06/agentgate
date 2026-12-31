@@ -661,9 +661,8 @@ class OperatorApi:
         allowed = ('to', 'subject', 'body', 'cc', 'bcc')
         if any(not isinstance(payload.get(k, ''), str) for k in allowed):
             raise ValueError()
-        data = await asyncio.to_thread(self.tools.gmail.call, 'draft', **{k: payload.get(k, '') for k in allowed})
-        self.tools.audit('operator', 'gmail:draft', 'draft', self.mode(), 'completed')
-        return data
+        result = await self.tools.save_own_draft(**{k: payload.get(k, '') for k in allowed})
+        return JSONResponse(result, status_code=200 if result['ok'] else 400)
 
     async def send_draft(self, payload):
         self._main_mail_only(payload)

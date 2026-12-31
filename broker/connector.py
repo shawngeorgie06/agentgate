@@ -143,9 +143,10 @@ class ConnectorTools:
                 raise AccessError(ACCESS_CHANGED)
 
         def failure(reason: str, known: bool = False) -> dict:
-            self._audit(agent, resource, operation, 'failed')
-            uncertain = f' The result may be uncertain; check {self.label} before retrying.' if dispatch_started and not known else ''
-            return {'ok': False, 'reason': reason + uncertain}
+            uncertain = dispatch_started and not known
+            self._audit(agent, resource, operation, 'uncertain' if uncertain else 'failed')
+            check = f' The result may be uncertain; check {self.label} before retrying.' if uncertain else ''
+            return {'ok': False, 'reason': reason + check}
 
         try:
             data = await asyncio.to_thread(self.provider.call, operation, before_dispatch=before_dispatch,

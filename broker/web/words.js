@@ -33,7 +33,8 @@ export const inFull = resource => {
 };
 
 // The activity list.
-export const OUTCOMES = {__proto__: null, approved: 'Allowed', denied: 'Refused', escalated: 'Asked you', expired: 'No answer in time', completed: 'Done', failed: 'Failed'};
+export const OUTCOMES = {__proto__: null, approved: 'Allowed', denied: 'Refused', escalated: 'Asked you', expired: 'No answer in time', completed: 'Done', failed: 'Failed', uncertain: 'Not certain'};
+export const toCheck = resource => { const {service, account} = parse(resource); return `It may have worked. Look in ${service ? serviceLabel(service, account) : 'the service'} before trying again.`; };
 const OPERATOR = {
   __proto__: null,
   'agent:register': 'Added an agent', 'agent:reissue': 'Made a new sign-in file', 'agent:revoke': 'Removed an agent', 'permissions:update': 'Changed permissions',

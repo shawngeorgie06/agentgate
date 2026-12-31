@@ -520,6 +520,18 @@ async def test_an_answer_google_does_not_confirm_is_not_reported_as_given(tmp_pa
     result = await task
     assert result['ok'] is False and words in result['reason'] and ('uncertain' in result['reason']) is uncertain
     assert len(calendar._session.calls) == 1
+    assert json.loads(open(broker.config.logs_path).read().splitlines()[-1])['decision'] == ('uncertain' if uncertain else 'failed')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('hidden', [{'guestsCanSeeOtherGuests': False}, {'attendeesOmitted': True}])
+async def test_a_guest_list_that_may_be_incomplete_is_not_counted(tmp_path, hidden):
+    broker, _, _, tools = broker_tools(tmp_path, service=FakeService(events_get={**INVITED, 'attendees': [ME], **hidden}))
+    task = asyncio.create_task(tools.answer_event('agent-a', **ANSWER))
+    request = await pending(broker)
+    assert 'guests' not in json.loads(request.details)['answer_event']['now']
+    broker.approvals.resolve(request, False)
+    await task
 
 
 @pytest.mark.asyncio

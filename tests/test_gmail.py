@@ -265,6 +265,7 @@ async def test_send_http_error_is_sanitized_and_not_retried(tmp_path):
     assert not result['ok']
     assert 'secret-value' not in result['reason']
     assert 'uncertain' in result['reason']
+    assert json.loads(open(broker.config.logs_path).read().splitlines()[-1])['decision'] == 'uncertain'
     assert not (await GmailTools(broker, gmail).send_draft('local-agent', 'draft-1'))['ok']
     assert len([call for call in service.calls if call[1] == 'send']) == 1
 

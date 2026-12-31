@@ -4,7 +4,7 @@ import {errorText, renderIMessage} from './imessage.js';
 import {renderApiKeys} from './apikeys.js';
 import {node, detail, preview, shown} from './message.js';
 import {renderPermissions} from './permissions.js';
-import {OUTCOMES, happened, inFull, inShort, parse, serviceLabel} from './words.js';
+import {OUTCOMES, happened, inFull, inShort, parse, serviceLabel, toCheck} from './words.js';
 import {colorOf, createMap, isRule, timeLeft} from './map.js';
 const $ = id => document.getElementById(id);
 const link = new URLSearchParams(location.hash.slice(1));
@@ -292,6 +292,7 @@ function eventReview(card, preview) {
     if (now.organizer_name) detail(card, 'Organizer’s name', shown(now.organizer_name));
     detail(card, 'Guests', now.guests === undefined ? 'Google does not show them all' : String(now.guests));
     if (answers.attendee.email !== preview.account) detail(card, 'Invited as', shown(answers.attendee.email));
+    if (answers.attendee.displayName) detail(card, 'Your name there', shown(answers.attendee.displayName));
     if (answers.attendee.comment) detail(card, 'Your note, kept', shown(answers.attendee.comment));
     if (answers.attendee.additionalGuests) detail(card, 'You bring', `${answers.attendee.additionalGuests} more`);
     detail(card, 'Answer now', ANSWERS[answers.answered] || 'None yet');
@@ -367,7 +368,8 @@ async function loadActivity() {
     const own = row.agent === 'operator', item = node('div', undefined, 'activity-row'), what = node('div', shown(happened(row.agent, row.credential_requested))), who = node('small');
     who.append(node('b', own ? 'You' : row.agent, 'agent-' + (own ? 'own' : colorOf(access.agents, row.agent))), row.policy_matched ? ' · ' + shown(row.policy_matched) : '');
     const time = node('time', at.toLocaleTimeString(undefined, {hour: 'numeric', minute: '2-digit'})); time.dateTime = row.timestamp; time.title = at.toLocaleString();
-    what.append(who); item.append(what, time, node('b', OUTCOMES[row.decision] || row.decision, 'is-' + row.decision)); target.append(item);
+    what.append(who); if (row.decision === 'uncertain') what.append(node('small', toCheck(row.credential_requested)));
+    item.append(what, time, node('b', OUTCOMES[row.decision] || row.decision, 'is-' + row.decision)); target.append(item);
   }
 }
 async function checkActivity() {

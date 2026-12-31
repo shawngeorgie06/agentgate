@@ -286,7 +286,7 @@ def _answerable(item: object) -> dict:
     now['organizer'] = organizer['email']
     if isinstance(organizer.get('displayName'), str) and organizer['displayName']:
         now['organizer_name'] = organizer['displayName']
-    if item.get('attendeesOmitted') is not True:
+    if item.get('attendeesOmitted') is not True and item.get('guestsCanSeeOtherGuests') is not False:
         now['guests'] = len(attendees)
     # A list that is sent replaces what was there, so the owner's own entry goes back with everything they can set in it.
     kinds = {'email': str, 'displayName': str, 'optional': bool, 'comment': str, 'additionalGuests': int}

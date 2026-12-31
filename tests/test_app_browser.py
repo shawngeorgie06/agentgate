@@ -140,10 +140,10 @@ async def test_a_calendar_change_shows_what_is_there_now_and_what_would_be(tmp_p
         await card.get_by_role('button', name='Reject').click()
         assert await asked is False
         asked = ask({'answer_event': {'now': {**now, 'organizer': 'boss@example.test', 'organizer_name': 'Boss\u202e', 'guests': 12},
-                                      'attendee': {'email': 'alias@example.test', 'comment': 'Late', 'additionalGuests': 2},
+                                      'attendee': {'email': 'alias@example.test', 'displayName': 'Sam\u202e', 'comment': 'Late', 'additionalGuests': 2},
                                       'answered': 'needsAction', 'answer': 'declined'}})
         await expect(card.locator('h2')).to_have_text('Answer No to: Dentist')
-        for words in ('boss@example.test', 'Boss[U+202E]', '12', 'alias@example.test', 'Late', '2 more', 'None yet', 'This date only',
+        for words in ('boss@example.test', 'Boss[U+202E]', '12', 'alias@example.test', 'Sam[U+202E]', 'Late', '2 more', 'None yet', 'This date only',
                       'Main St', 'Bring[U+202E] forms', 'Your answer goes to the organizer'):
             await expect(card).to_contain_text(words)
         assert (await card.locator('.changed').text_content()).endswith('No')
@@ -880,6 +880,16 @@ async def test_activity_is_in_plain_words_that_an_agent_cannot_borrow(tmp_path):
         await expect(rows.nth(1)).to_contain_text('Removed an agent')
         await expect(rows.nth(2)).to_contain_text('Gmail: Send email')
         await expect(rows.nth(2)).to_contain_text('Asked you')
+
+
+async def test_activity_says_what_to_check_when_a_change_was_not_confirmed(tmp_path):
+    async with opened_app(tmp_path, width=390) as app:
+        app.broker.audit.log(agent='local-agent', credential_requested='calendar.school:write', policy_matched='answer_event', decision='uncertain', mode='auto', token_expiry=None)
+        await app.page.click('[data-view=activity]')
+        row = app.page.locator('#activity-list .activity-row').first
+        await expect(row).to_contain_text('Not certain')
+        await expect(row).to_contain_text('It may have worked. Look in Google Calendar (school) before trying again.')
+        assert await app.page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
 
 async def test_activity_from_another_year_is_not_called_today(tmp_path):

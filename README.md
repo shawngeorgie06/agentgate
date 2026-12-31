@@ -201,7 +201,7 @@ Sends, new issues and comments, calendar changes, and policy changes always ask,
 {"timestamp": "2026-06-24T14:32:05Z", "agent": "claude-code", "credential_requested": "anthropic-api-key", "policy_matched": "claude-code-anthropic", "decision": "approved", "mode": "auto", "token_expiry": "2026-06-24T15:32:05Z", "number": 12, "seal": "5b0c…"}
 ```
 
-`decision` is one of `approved`, `denied`, `escalated`, `expired`, `completed` or `failed`. The last two record the outcome of an operation that was carried out, such as a Gmail send, an issue, comment or event creation, a policy change, a mode change or a service being connected or disconnected. For entries that aren't API-key requests, `credential_requested` holds the resource instead, such as `github:write` or `imessage:gmail_search`. Credential values and issued tokens are never written.
+`decision` is one of `approved`, `denied`, `escalated`, `expired`, `completed`, `failed` or `uncertain`. The last three record how an operation ended, such as a Gmail send, an issue, comment or event creation, a policy change, a mode change or a service being connected or disconnected. `uncertain` means that a change was sent but not confirmed, so check the service. For entries that aren't API-key requests, `credential_requested` holds the resource instead, such as `github:write` or `imessage:gmail_search`. Credential values and issued tokens are never written.
 
 Times are in UTC. Entries written by older versions have no `Z` and are in the computer's local time.
 

@@ -85,7 +85,8 @@ class GmailTools:
             return {'ok': False, 'reason': str(exc)}
         except Exception:
             # Unexpected provider data must still be audited, without exposing exception text.
-            self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'failed')
+            self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path),
+                       'uncertain' if operation in _CREATES else 'failed')
             suffix = ' Check Gmail Drafts before retrying; a draft may exist.' if operation in _CREATES else ''
             return {'ok': False, 'reason': 'Gmail operation failed.' + suffix}
         self.audit(agent, resource, operation, state.read_mode(self.broker.config.state_path), 'completed')
@@ -168,10 +169,10 @@ class GmailTools:
             audit_send('denied')
             return {'ok': False, 'reason': _ACCESS_LOST}
         except GmailError as exc:
-            audit_send('failed')
+            audit_send('uncertain' if dispatch_started else 'failed')
             return {'ok': False, 'reason': str(exc) + uncertain()}
         except Exception:
-            audit_send('failed')
+            audit_send('uncertain' if dispatch_started else 'failed')
             return {'ok': False, 'reason': 'Gmail send failed.' + uncertain()}
         audit_send('completed')
         return {'ok': True, 'data': data, 'draft_retained': True}

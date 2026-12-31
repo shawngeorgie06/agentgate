@@ -76,7 +76,7 @@ async def test_unknown_outcome_is_reported_and_never_resent(tmp_path, error, tex
     result = await approve(broker, write(tools))
     assert result == {'ok': False, 'reason': f'{text} The result may be uncertain; check Sample before retrying.'}
     assert (await write(tools))['ok'] is False and len(tools.provider.sent) == 1
-    assert json.loads(Path(broker.config.logs_path).read_text().splitlines()[-1])['decision'] == 'failed'
+    assert json.loads(Path(broker.config.logs_path).read_text().splitlines()[-1])['decision'] == 'uncertain'
 
 
 @pytest.mark.asyncio

@@ -350,7 +350,8 @@ class MessagesBridge:
                 pass
         reader = self._reader
         try:
-            await asyncio.wait_for(proc.wait(), self._shutdown_timeout)
+            async with asyncio.timeout(self._shutdown_timeout):
+                await proc.wait()
         except asyncio.TimeoutError:
             self._kill(proc)
             await proc.wait()
@@ -505,8 +506,8 @@ class MessagesBridge:
         future = asyncio.get_running_loop().create_future()
         self._pending[request_id] = (future, method)
         try:
-            return await asyncio.wait_for(self._write_and_wait(proc, payload + b'\n', future),
-                                          timeout or self._request_timeout)
+            async with asyncio.timeout(timeout or self._request_timeout):
+                return await self._write_and_wait(proc, payload + b'\n', future)
         except asyncio.TimeoutError:
             raise MessagesBridgeError('timeout')
         finally:

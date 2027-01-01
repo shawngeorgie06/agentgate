@@ -62,7 +62,8 @@ class ApprovalQueue:
         try:
             if timeout is None:
                 return await req.future
-            return await asyncio.wait_for(req.future, timeout)
+            async with asyncio.timeout(timeout):
+                return await req.future
         finally:
             self._remove(req)
 

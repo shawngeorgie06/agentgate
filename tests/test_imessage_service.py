@@ -1769,6 +1769,23 @@ async def test_turning_approvals_off_stops_the_texts_still_to_come(tmp_path, reg
     await asyncio.gather(first, second, return_exceptions=True)
 
 
+@pytest.mark.parametrize('turns', [0, 1, 2])
+async def test_a_stop_as_a_request_arrives_still_stops(tmp_path, registry, monkeypatch, turns):
+    monkeypatch.setattr(svc, 'APPROVAL_POLL_SECONDS', 5)
+    # Python 3.11's asyncio.wait_for drops a cancellation that arrives as its wait ends.
+    world, clock = FakeWorld(), Clock()
+    service, queue = await approvals_on(tmp_path, world, clock, registry)
+    announcing = asyncio.create_task(service._announce(FakeBridge(world, SELF_CHAT)))
+    await asyncio.sleep(0.05)
+    queue.arrived.set()
+    for _ in range(turns):
+        await asyncio.sleep(0)
+    announcing.cancel()
+    done, _ = await asyncio.wait({announcing}, timeout=1)
+    await service.stop()
+    assert done and announcing.cancelled()
+
+
 async def test_a_new_request_is_texted_at_once(tmp_path, registry, monkeypatch):
     monkeypatch.setattr(svc, 'APPROVAL_POLL_SECONDS', 30)
     world, clock = FakeWorld(), Clock()

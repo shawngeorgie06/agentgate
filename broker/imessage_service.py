@@ -734,7 +734,8 @@ class IMessageService:
     async def _say_working(self, bridge, ready):
         """Say once that the answer takes a moment, unless it is ready before that."""
         try:
-            await asyncio.wait_for(ready.wait(), WORKING_AFTER_SECONDS)
+            async with asyncio.timeout(WORKING_AFTER_SECONDS):
+                await ready.wait()
             return
         except asyncio.TimeoutError:
             pass
@@ -751,7 +752,8 @@ class IMessageService:
             while self._approvals_on() and await self._announce_pending(bridge):
                 pass  # checked before each text, because it can be turned off while one is being sent
             try:
-                await asyncio.wait_for(self._approvals.arrived.wait(), APPROVAL_POLL_SECONDS)
+                async with asyncio.timeout(APPROVAL_POLL_SECONDS):
+                    await self._approvals.arrived.wait()
             except asyncio.TimeoutError:
                 pass
 

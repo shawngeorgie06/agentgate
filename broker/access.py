@@ -47,13 +47,21 @@ async def to_the_end(work: Coroutine, dispatch: Dispatch, *, record: Callable[[s
 
     ``record`` notes the result when the broker itself stops first: nobody knows it, or nothing was sent.
     """
+    async def whole():
+        try:
+            return await work
+        except asyncio.CancelledError:
+            dispatch.stop()  # at once: the worker could still send it before done() runs
+            raise
+
     def done(task):
         _carrying_out.discard(task)
         if task.cancelled():  # only the broker does that, perhaps before the work has begun
+            work.close()
             record('uncertain' if dispatch.stop() else 'denied')
         else:
             task.exception()  # seen, so that asyncio does not log its text when nobody waits for it any more
-    task = asyncio.create_task(work)
+    task = asyncio.create_task(whole())
     _carrying_out.add(task)  # the event loop keeps no reference of its own
     task.add_done_callback(done)
     try:

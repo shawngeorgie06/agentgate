@@ -2369,10 +2369,10 @@ async def summary_being_marked(tmp_path, registry, monkeypatch):
     finish_job(jobs, 'Night work')
     started, go_on, mark = threading.Event(), threading.Event(), jobs.mark_told
 
-    def slow_mark(job_ids):
+    def slow_mark(job_ids, choice):
         started.set()
         go_on.wait(3)
-        mark(job_ids)
+        return mark(job_ids, choice)
     jobs.mark_told = slow_mark
     sent = []
 
@@ -2443,4 +2443,40 @@ async def test_no_pairing_is_made_while_the_old_choice_cannot_be_cleared(tmp_pat
     await service.cancel_pairing()
     await pair(service, world)
     assert service.status()['summaries'] is False and Jobs(registry).text_chat is None
+    await service.stop()
+
+
+@pytest.mark.parametrize('pause', ['next_summary', 'mark_told'])
+async def test_a_job_that_finishes_after_summaries_are_on_again_keeps_its_text(tmp_path, registry, monkeypatch, pause):
+    from broker.jobs import Jobs
+    texts_any_time(monkeypatch)
+    jobs, world = Jobs(registry, Clock()), FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry, jobs=jobs)
+    await pair(service, world)
+    await service.enable_summaries()
+    finish_job(jobs, 'Before')
+    started, go_on, real = threading.Event(), threading.Event(), getattr(jobs, pause)
+
+    def paused(*arguments):
+        started.set()
+        go_on.wait(3)
+        return real(*arguments)
+    setattr(jobs, pause, paused)
+    sent = []
+
+    class Bridge:
+        async def send_text(self, text):
+            sent.append(text)
+    sending = asyncio.create_task(service._send_summary(Bridge()))
+    await wait_until(started.is_set)
+    await service.disable_summaries()
+    await service.enable_summaries()
+    finish_job(jobs, 'After')
+    go_on.set()
+    await sending
+    assert sent == []
+    await service._send_summary(Bridge())
+    assert len(sent) == 1 and 'After' in sent[0] and 'Before' not in sent[0]
+    await service._send_summary(Bridge())
+    assert len(sent) == 1
     await service.stop()

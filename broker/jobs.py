@@ -258,10 +258,14 @@ class Jobs:
                 return None
             return [row['id'] for row in rows], summary([self._job(conn, row) for row in rows], working)
 
-    def mark_told(self, job_ids: list[str]) -> None:
+    def mark_told(self, job_ids: list[str], choice: int) -> bool:
+        """Whether they were marked. Not after another ``text_choice``: a later one may still have to tell them."""
         with self._open() as conn:
+            if self.text_choice != choice:
+                return False
             conn.executemany('UPDATE jobs SET told=1 WHERE id=?', [(job_id,) for job_id in job_ids])
         self._not_told.difference_update(job_ids)
+        return True
 
     def not_told(self, job_ids: list[str], choice: int) -> None:
         """Their text was not sent after all. It still comes if this cannot be saved, unless AgentGate ends first.

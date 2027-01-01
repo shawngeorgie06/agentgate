@@ -862,9 +862,10 @@ class IMessageService:
         if due is None or not self._may_summarize():
             return
         job_ids, text = due
-        marking = asyncio.ensure_future(asyncio.to_thread(self._jobs.mark_told, job_ids))
+        marking = asyncio.ensure_future(asyncio.to_thread(self._jobs.mark_told, job_ids, choice))
         try:
-            await asyncio.shield(marking)
+            if not await asyncio.shield(marking):
+                return
         except (sqlite3.Error, ValueError):
             return  # without the mark it could be sent twice
         except asyncio.CancelledError:

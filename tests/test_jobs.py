@@ -306,7 +306,7 @@ def take(jobs):
     due = jobs.next_summary(UTC)
     if due is None:
         return None
-    jobs.mark_told(due[0])
+    assert jobs.mark_told(due[0], jobs.text_choice)
     return due[1]
 
 

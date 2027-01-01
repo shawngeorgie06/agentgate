@@ -36,7 +36,9 @@ class FakeGitHub:
         self.pull = {'state': 'open', 'merged': False, 'draft': False, 'mergeable': True, 'head': {'sha': 'a' * 40}, **(pull or {})}
         self.runs, self.error, self.runs_error, self.calls = list(runs), error, runs_error, []
 
-    def call(self, operation, **arguments):
+    def call(self, operation, before_dispatch=None, **arguments):
+        if before_dispatch is not None:
+            before_dispatch()
         self.calls.append((operation, arguments))
         if operation == 'pull':
             if self.error:
@@ -146,8 +148,13 @@ def test_old_finished_jobs_go_away_but_not_with_an_open_question(jobs, monkeypat
     assert [job['title'] for job in jobs.all()] == ['New', 'Fix it', 'Oldest'] and jobs.open_questions == 1
     jobs.answer(jobs.all()[-1]['questions'][0]['id'], 'Yes')
     jobs.start('helper', 'Newer', '')
+    assert jobs.for_agent('helper', first)[0]['questions'][0]['answer'] == 'Yes'  # a new answer is still to be read
+    for _ in range(3):
+        jobs.clock.advance(minutes=1)
+        finished(jobs)
+    jobs.start('helper', 'Newest', '')
     monkeypatch.setattr('broker.jobs.SHOW', 50)
-    assert 'Oldest' not in [job['title'] for job in jobs.all()] and len(jobs.all()) == 4
+    assert 'Oldest' not in [job['title'] for job in jobs.all()] and len(jobs.all()) == 5
 
 
 def test_an_agent_still_sees_an_old_job_it_has_not_finished(jobs):
@@ -189,7 +196,7 @@ async def test_a_stopped_lookup_asks_github_nothing_more(jobs):
         await task
     go_on.set()
     await asyncio.sleep(0.1)
-    assert [operation for operation, _ in github.calls] == ['pull']
+    assert github.calls == []  # not even the one that was waiting for its turn
 
 
 def test_an_agent_cannot_leave_questions_without_end(jobs, monkeypatch):

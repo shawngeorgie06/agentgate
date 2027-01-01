@@ -854,6 +854,7 @@ class IMessageService:
 
     async def _send_summary(self, bridge):
         """Text what finished jobs reported, if that is due. Each summary is attempted once and never resent."""
+        choice = self._jobs.text_choice
         try:
             due = await asyncio.to_thread(self._jobs.next_summary)
         except (sqlite3.Error, ValueError):
@@ -869,10 +870,11 @@ class IMessageService:
         except asyncio.CancelledError:
             # Stopped before anything was sent, so these jobs are still to be told.
             await asyncio.gather(marking, return_exceptions=True)
-            await asyncio.to_thread(self._jobs.not_told, job_ids)
+            await asyncio.to_thread(self._jobs.not_told, job_ids, choice)
             raise
-        if not self._may_summarize():  # turned off, or a request came, while the mark was being saved
-            await asyncio.to_thread(self._jobs.not_told, job_ids)
+        # The owner may have turned them off, even if on again since, or a request may have come while the mark was saved.
+        if self._jobs.text_choice != choice or not self._may_summarize():
+            await asyncio.to_thread(self._jobs.not_told, job_ids, choice)
             return
         try:
             await bridge.send_text(text)

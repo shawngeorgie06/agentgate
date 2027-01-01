@@ -2369,12 +2369,10 @@ async def summary_being_marked(tmp_path, registry, monkeypatch):
     finish_job(jobs, 'Night work')
     started, go_on, mark = threading.Event(), threading.Event(), jobs.mark_told
 
-    def slow_mark(job_ids, told=True):
-        if not told:
-            raise sqlite3.OperationalError('database is locked')
+    def slow_mark(job_ids):
         started.set()
         go_on.wait(3)
-        mark(job_ids, told)
+        mark(job_ids)
     jobs.mark_told = slow_mark
     sent = []
 
@@ -2386,23 +2384,43 @@ async def summary_being_marked(tmp_path, registry, monkeypatch):
     return service, jobs, sending, go_on, sent
 
 
-async def test_a_summary_stopped_before_it_was_sent_is_still_to_come(tmp_path, registry, monkeypatch):
+@pytest.mark.parametrize('busy', [False, True])
+async def test_a_summary_stopped_before_it_was_sent_is_still_to_come(tmp_path, registry, monkeypatch, busy):
     service, jobs, sending, go_on, sent = await summary_being_marked(tmp_path, registry, monkeypatch)
+    open_file = jobs._open
+
+    def locked(write=True):
+        if write and go_on.is_set():
+            raise sqlite3.OperationalError('database is locked')
+        return open_file(write)
+    if busy:
+        taking_back = jobs.not_told
+
+        def not_told(*arguments):
+            jobs._open = locked
+            taking_back(*arguments)
+            jobs._open = open_file
+        jobs.not_told = not_told
     sending.cancel()
     await asyncio.sleep(0)
     go_on.set()
     with pytest.raises(asyncio.CancelledError):
         await sending
-    assert sent == [] and jobs.next_summary() is not None  # although taking the mark back failed
+    assert sent == [] and jobs.next_summary() is not None
     await service.stop()
 
 
-async def test_a_summary_turned_off_at_the_last_moment_is_not_sent(tmp_path, registry, monkeypatch):
+@pytest.mark.parametrize('on_again', [False, True])
+async def test_a_summary_turned_off_at_the_last_moment_is_not_sent(tmp_path, registry, monkeypatch, on_again):
     service, jobs, sending, go_on, sent = await summary_being_marked(tmp_path, registry, monkeypatch)
     await service.disable_summaries()
+    if on_again:
+        await service.enable_summaries()
     go_on.set()
     await sending
     assert sent == []
+    if on_again:
+        assert jobs.next_summary() is None  # it finished before they were turned on
     await service.stop()
 
 

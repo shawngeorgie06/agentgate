@@ -87,6 +87,7 @@ class Jobs:
         self._file = _JobsFile(registry.path.with_name('jobs.sqlite3'))
         self.clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
         self._not_told = set()  # jobs whose text was stopped after it was marked
+        self.text_choice = 0  # goes up each time the owner turns the summaries on or off
         with self._open() as conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS jobs (
                 id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, title TEXT NOT NULL, goal TEXT NOT NULL,
@@ -141,7 +142,8 @@ class Jobs:
                          (job_id, agent, title, goal, now, now))
             old = [row['id'] for row in conn.execute(
                 """SELECT id FROM jobs WHERE status!='working' AND id NOT IN (SELECT job_id FROM job_questions WHERE answer IS NULL)
-                   ORDER BY finished_at DESC, rowid DESC LIMIT -1 OFFSET ?""", (KEEP_FINISHED,))]
+                   ORDER BY MAX(finished_at, COALESCE((SELECT MAX(answered_at) FROM job_questions WHERE job_id=jobs.id), '')) DESC,
+                   rowid DESC LIMIT -1 OFFSET ?""", (KEEP_FINISHED,))]  # the agent has still to read a new answer
             for item in old:
                 self._delete(conn, item)
         return {'job_id': job_id}
@@ -233,6 +235,7 @@ class Jobs:
     def send_texts_to(self, chat_id: int | None) -> None:
         """Turn the summaries on for one chat, or off. Jobs that finished before are not news."""
         with self._open() as conn:
+            self.text_choice += 1
             if chat_id is not None and chat_id != self.text_chat:
                 conn.execute("UPDATE jobs SET told=1 WHERE status!='working'")
             conn.execute('INSERT OR REPLACE INTO job_texts VALUES (1, ?)', (chat_id,))
@@ -255,18 +258,23 @@ class Jobs:
                 return None
             return [row['id'] for row in rows], summary([self._job(conn, row) for row in rows], working)
 
-    def mark_told(self, job_ids: list[str], told: bool = True) -> None:
+    def mark_told(self, job_ids: list[str]) -> None:
         with self._open() as conn:
-            conn.executemany('UPDATE jobs SET told=? WHERE id=?', [(int(told), job_id) for job_id in job_ids])
+            conn.executemany('UPDATE jobs SET told=1 WHERE id=?', [(job_id,) for job_id in job_ids])
         self._not_told.difference_update(job_ids)
 
-    def not_told(self, job_ids: list[str]) -> None:
-        """Their text was not sent after all. It still comes if this cannot be saved, unless AgentGate ends first."""
-        self._not_told.update(job_ids)
+    def not_told(self, job_ids: list[str], choice: int) -> None:
+        """Their text was not sent after all. It still comes if this cannot be saved, unless AgentGate ends first.
+
+        Not after the owner made another ``text_choice``: then these jobs are old news.
+        """
         try:
-            self.mark_told(job_ids, False)
+            with self._open() as conn:
+                if self.text_choice == choice:
+                    conn.executemany('UPDATE jobs SET told=0 WHERE id=?', [(job_id,) for job_id in job_ids])
         except (sqlite3.Error, ValueError):
-            pass
+            if self.text_choice == choice:
+                self._not_told.update(job_ids)
 
 
 class _Transaction:
@@ -388,10 +396,13 @@ class _Stoppable:
     def __init__(self, github):
         self._github, self.stopped = github, False
 
-    def call(self, operation, **arguments):
+    def _go_on(self):
         if self.stopped:
             raise JobError('The lookup was stopped.')
-        return self._github.call(operation, **arguments)
+
+    def call(self, operation, **arguments):
+        # The client may wait for another request first, so it asks again just before sending.
+        return self._github.call(operation, before_dispatch=self._go_on, **arguments)
 
 
 class JobChecker:

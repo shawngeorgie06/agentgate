@@ -7,7 +7,7 @@ from tests.test_dashboard import dashboard
 
 STATUS = {
     'available': True, 'enabled': False, 'paired': False, 'running': False,
-    'approvals': False, 'agent': None,
+    'approvals': False, 'summaries': False, 'agent': None,
     'model': {'available': True, 'reason': ''},
     'pairing': {'code': 'ABC-123', 'expires_at': '2026-10-12T12:05:00+00:00'},
     'recent': [{'status': 'completed', 'claimed_at': '2026-10-12T12:00:00+00:00',
@@ -63,9 +63,16 @@ class FakeIMessage:
     async def disable_approvals(self):
         return self._record('disable_approvals')
 
+    async def enable_summaries(self):
+        return self._record('enable_summaries')
+
+    async def disable_summaries(self):
+        return self._record('disable_summaries')
+
 
 MUTATIONS = ['imessage-pair-cancel', 'imessage-enable', 'imessage-disable', 'imessage-unpair',
-             'imessage-style-reset', 'imessage-approvals-enable', 'imessage-approvals-disable']
+             'imessage-style-reset', 'imessage-approvals-enable', 'imessage-approvals-disable',
+             'imessage-summaries-enable', 'imessage-summaries-disable']
 
 
 @pytest.mark.asyncio
@@ -98,7 +105,7 @@ async def test_missing_or_none_service_reports_unavailable_defaults(tmp_path):
     async with dashboard(tmp_path) as (client, broker, service, tools, mcp, agent_token):
         expected = {
             'available': False, 'enabled': False, 'paired': False, 'running': False,
-            'approvals': False, 'agent': None,
+            'approvals': False, 'summaries': False, 'agent': None,
             'model': {'available': False, 'reason': 'iMessage is not available on this broker.'},
             'pairing': None, 'recent': [], 'style': {'messages': 0, 'learning': True, 'needed': 5},
             'error': None, 'connected': False, 'grant_path': None,
@@ -180,6 +187,8 @@ async def test_pair_maps_value_error_to_safe_400(tmp_path):
     ('imessage-style-reset', 'reset_style'),
     ('imessage-approvals-enable', 'enable_approvals'),
     ('imessage-approvals-disable', 'disable_approvals'),
+    ('imessage-summaries-enable', 'enable_summaries'),
+    ('imessage-summaries-disable', 'disable_summaries'),
 ])
 async def test_mutation_actions_call_matching_service_method(tmp_path, action, method):
     async with dashboard(tmp_path) as (client, broker, service, tools, mcp, agent_token):

@@ -30,7 +30,8 @@ HALT_CODES = frozenset({ERR_STALE, ERR_REVOKED})
 
 
 def _valid_settings(value) -> bool:
-    if not isinstance(value, dict) or not {'enabled', 'paired'} <= set(value) <= {'enabled', 'paired', 'halted', 'approvals'}:
+    if not isinstance(value, dict) or not {'enabled', 'paired'} <= set(value) <= {
+            'enabled', 'paired', 'halted', 'approvals', 'summaries'}:
         return False
     if type(value['enabled']) is not bool:
         return False
@@ -44,7 +45,7 @@ def _valid_settings(value) -> bool:
 
 def read_settings(path: Path):
     """Return (settings, error). A missing file means unpaired; anything unsafe fails closed."""
-    empty = {'enabled': False, 'paired': None, 'halted': None, 'approvals': False}
+    empty = {'enabled': False, 'paired': None, 'halted': None, 'approvals': False, 'summaries': False}
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_NOFOLLOW', 0))
     except FileNotFoundError:
@@ -71,10 +72,13 @@ def read_settings(path: Path):
     halted = value.get('halted')
     value['halted'] = halted if isinstance(halted, str) and halted in HALT_CODES else None
     value['approvals'] = value.get('approvals') is True
+    value['summaries'] = value.get('summaries') is True
     return value, None
 
 
 def write_settings(config_dir: Path, path: Path, settings) -> None:
+    # Left out while off, so that an older AgentGate can still read the file.
+    settings = {key: value for key, value in settings.items() if key != 'summaries' or value}
     config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=config_dir, prefix='.imessage-', suffix='.tmp')
     try:

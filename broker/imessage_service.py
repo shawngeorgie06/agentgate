@@ -12,6 +12,7 @@ import functools
 import hmac
 import os
 import secrets
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from broker.imessage_state import MessageLedger, MessageLedgerError
 from broker.imessage_style import MIN_MESSAGES, TextingStyle
 
 PAIRING_POLL_SECONDS = 2.0
+SUMMARY_POLL_SECONDS = 15.0
 APPROVAL_POLL_SECONDS = 2.0  # a new request is announced at once; this finds what could not be then
 WORKING_AFTER_SECONDS = 4.0
 APPROVAL_TRACK_LIMIT = 256
@@ -95,7 +97,7 @@ class UnavailableIMessageService:
         self._error = error
 
     def status(self):
-        return {'available': False, 'enabled': False, 'paired': False, 'running': False, 'approvals': False,
+        return {'available': False, 'enabled': False, 'paired': False, 'running': False, 'approvals': False, 'summaries': False,
                 'agent': None,
                 'model': {'available': False, 'reason': 'iMessage is not available on this broker.'},
                 'pairing': None, 'recent': [], 'style': {'messages': 0, 'learning': True, 'needed': MIN_MESSAGES},
@@ -135,6 +137,12 @@ class UnavailableIMessageService:
         return self.status()
 
     async def disable_approvals(self):
+        return self.status()
+
+    async def enable_summaries(self):
+        return self.status()
+
+    async def disable_summaries(self):
         return self.status()
 
 
@@ -188,7 +196,7 @@ class _Halt(Exception):
 class IMessageService:
     def __init__(self, config_dir, registry, gmail_tools, github_tools, *, imsg_path, model_helper_path,
                  audit=None, bridge_factory=None, model=None, clock=None, approvals=None,
-                 calendar_tools=None):
+                 calendar_tools=None, jobs=None):
         self._config_dir = Path(config_dir).expanduser().absolute()
         self._settings_path = self._config_dir / SETTINGS_FILE
         self._registry = registry
@@ -203,6 +211,7 @@ class IMessageService:
                                    calendar_tools=calendar_tools)
         self._audit = audit
         self._approvals = approvals
+        self._jobs = jobs
         self._forget_requests()
         self._cursor = 0
         self._clock = clock or _utcnow
@@ -238,6 +247,7 @@ class IMessageService:
             'paired': paired is not None,
             'running': self._loop_running(),
             'approvals': self._approvals_on(),
+            'summaries': self._summaries_on(),
             'agent': {'id': paired['agent_id'], 'name': paired['agent_id']} if paired else None,
             'model': self._model_availability(),
             'pairing': self._pairing_view(),
@@ -283,6 +293,9 @@ class IMessageService:
 
     def _approvals_on(self):
         return self._approvals is not None and not self._unreadable and self._settings['approvals'] is True
+
+    def _summaries_on(self):
+        return self._jobs is not None and not self._unreadable and self._settings['summaries'] is True
 
     def _loop_running(self):
         return self._loop_task is not None and not self._loop_task.done()
@@ -345,7 +358,8 @@ class IMessageService:
 
     def _settings_with(self, **changes):
         settings = {'enabled': self._settings['enabled'], 'paired': self._settings['paired'],
-                    'halted': self._settings['halted'], 'approvals': self._settings['approvals']}
+                    'halted': self._settings['halted'], 'approvals': self._settings['approvals'],
+                    'summaries': self._settings['summaries']}
         settings.update(changes)
         return settings
 
@@ -448,7 +462,7 @@ class IMessageService:
             return False
         # A new pairing starts with approvals off, so nothing is announced until the owner turns it on again.
         if not self._save({'enabled': False, 'paired': {'chat_id': chat_id, 'agent_id': agent_id}, 'halted': None,
-                           'approvals': False}):
+                           'approvals': False, 'summaries': False}):
             return False
         self._forget_requests()
         self._error = None
@@ -479,7 +493,7 @@ class IMessageService:
         await self._stop_loop()
         await self._cancel_pairing()
         self._forget_requests()
-        if self._save({'enabled': False, 'paired': None, 'halted': None, 'approvals': False}):
+        if self._save({'enabled': False, 'paired': None, 'halted': None, 'approvals': False, 'summaries': False}):
             self._error = None
         else:
             self._stall(self._error)
@@ -502,6 +516,29 @@ class IMessageService:
         if not self._unreadable and self._settings['approvals']:
             saved = self._save(self._settings_with(approvals=False))
             self._audit_operator('imessage:approvals-disable', 'operator-settings', 'completed' if saved else 'failed')
+        return self.status()
+
+    # --- job summaries ---------------------------------------------------------
+
+    @_serialized
+    async def enable_summaries(self):
+        """Text the owner once when jobs finish. Jobs that finished before this moment are not texted."""
+        if self._paired() is None:
+            self._error = ERR_NOT_PAIRED
+            return self.status()
+        if self._jobs is None:
+            return self.status()
+        if not self._summaries_on():
+            self._jobs.forget_untold()
+        saved = self._save(self._settings_with(summaries=True))
+        self._audit_operator('imessage:summaries-enable', 'operator-settings', 'completed' if saved else 'failed')
+        return self.status()
+
+    @_serialized
+    async def disable_summaries(self):
+        if not self._unreadable and self._settings['summaries']:
+            saved = self._save(self._settings_with(summaries=False))
+            self._audit_operator('imessage:summaries-disable', 'operator-settings', 'completed' if saved else 'failed')
         return self.status()
 
     # --- enablement ------------------------------------------------------------
@@ -661,6 +698,7 @@ class IMessageService:
             asyncio.create_task(self._read(bridge, chat_id, agent_id, identity, jobs)),
             asyncio.create_task(self._work(bridge, agent_id, jobs)),
             asyncio.create_task(self._announce(bridge)),
+            asyncio.create_task(self._summarize(bridge)),
         }
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -777,6 +815,23 @@ class IMessageService:
         if approvable:
             self._delivered_requests.add(pending.request_id)
         return True
+
+    async def _summarize(self, bridge):
+        """Text what finished jobs reported. Each summary is attempted once and never resent."""
+        while True:
+            text = None
+            if self._summaries_on():
+                try:
+                    text = self._jobs.take_summary()
+                except (sqlite3.Error, ValueError):
+                    pass  # a busy file: the jobs are still untold, so the next round finds them
+            if text is not None:
+                try:
+                    await bridge.send_text(text)
+                except MessagesBridgeError as error:
+                    if error.code in RESTART_CODES:
+                        raise _Restart()
+            await asyncio.sleep(SUMMARY_POLL_SECONDS)
 
     async def _approval_reply(self, bridge, chat_id, identity, approval):
         message_id, rowid, date, verb, code = approval

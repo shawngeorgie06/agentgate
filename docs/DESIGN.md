@@ -11,6 +11,12 @@ The operator app is where someone decides whether an agent may act. It should be
 - If a request has a time limit, show when it expires. An expired one cannot be approved.
 - If a result is uncertain, say so and say what to check. Do not show it as a success or failure.
 
+## Jobs
+
+- Questions for the owner come first, each with the agent's suggestion and an answer box.
+- An agent's words stand in a shaded box. What AgentGate found stands outside it, and starts with Confirmed, Look at this or Not confirmed.
+- A result without anything to look up says so.
+
 ## Look
 
 - One sky behind everything, and one sheet of paper on it for the page you are using. Dawn in light mode, night in dark mode, following the system setting.

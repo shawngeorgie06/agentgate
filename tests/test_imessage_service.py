@@ -155,7 +155,7 @@ def event(clock, rowid, text, *, chat_id=SELF_CHAT, from_me=True, is_group=False
 
 
 def make_service(tmp_path, world, clock, *, registry=None, helpers=True, model=None, approvals=None, gmail=None,
-                 calendar=None):
+                 calendar=None, jobs=None):
     registry = registry or AgentRegistry(tmp_path / 'agents.sqlite3')
     bin_dir = tmp_path / 'bin'
     bin_dir.mkdir(exist_ok=True)
@@ -168,7 +168,7 @@ def make_service(tmp_path, world, clock, *, registry=None, helpers=True, model=N
     return IMessageService(tmp_path / 'config', registry, gmail or FakeTools(), FakeTools(),
                            imsg_path=imsg, model_helper_path=model_helper,
                            bridge_factory=world.bridge, model=model or FakeModel(), clock=clock,
-                           approvals=approvals, calendar_tools=calendar)
+                           approvals=approvals, calendar_tools=calendar, jobs=jobs)
 
 
 def settings_path(tmp_path):
@@ -215,7 +215,7 @@ async def test_status_without_helpers_reports_unavailable_and_nothing_else(tmp_p
         'available': False, 'enabled': False, 'paired': False, 'running': False, 'agent': None,
         'model': {'available': True, 'reason': 'Available on this Mac.'},
         'pairing': None, 'recent': [], 'style': {'messages': 0, 'learning': True, 'needed': svc.MIN_MESSAGES}, 'error': None,
-        'approvals': False, 'connected': False, 'grant_path': None,
+        'approvals': False, 'summaries': False, 'connected': False, 'grant_path': None,
     }
 
 
@@ -2253,4 +2253,50 @@ async def test_a_busy_agent_cannot_flood_the_phone(tmp_path, registry, monkeypat
     await wait_until(lambda: len(approval_texts(world)) == 3)
     queue.reject_agent_requests()
     await asyncio.gather(*tasks)
+    await service.stop()
+
+
+# --- job summaries -------------------------------------------------------------------
+
+def finish_job(jobs, title):
+    jobs.finish('helper', jobs.start('helper', title, '')['job_id'], 'done', [], '')
+
+
+@pytest.mark.parametrize('error', [None, 'send_failed', 'send_uncertain'])
+async def test_job_summaries_are_off_until_turned_on_and_each_is_sent_at_most_once(tmp_path, registry, monkeypatch, error):
+    from broker.jobs import Jobs
+    monkeypatch.setattr(svc, 'SUMMARY_POLL_SECONDS', 0.01)
+    monkeypatch.setattr('broker.jobs.FIRST_HOUR', 0)
+    monkeypatch.setattr('broker.jobs.LAST_HOUR', 24)
+    world, clock = FakeWorld(), Clock()
+    jobs = Jobs(registry, clock)
+    service = make_service(tmp_path, world, clock, registry=registry, jobs=jobs)
+    assert (await service.enable_summaries())['error'] == svc.ERR_NOT_PAIRED
+    await pair(service, world)
+    await service.enable()
+    finish_job(jobs, 'Before')
+    await asyncio.sleep(0.05)
+    texts = lambda: [text for _, text in world.sent if text.startswith('AgentGate: ')]
+    assert texts() == []
+    assert (await service.enable_summaries())['summaries'] is True
+    await asyncio.sleep(0.05)
+    assert texts() == []  # it finished before this was on
+    if error:
+        attempts, world.send_error = world.send_attempts, MessagesBridgeError(error)
+    finish_job(jobs, 'After')
+    if error:
+        await wait_until(lambda: world.send_attempts > attempts)
+        world.send_error = None
+        await asyncio.sleep(0.1)
+        assert texts() == [] and world.send_attempts == attempts + 1
+    else:
+        await wait_until(texts)
+        await asyncio.sleep(0.05)
+        assert len(texts()) == 1 and 'After' in texts()[0] and 'Before' not in texts()[0]
+    assert (await service.disable_summaries())['summaries'] is False
+    finish_job(jobs, 'Later')
+    await asyncio.sleep(0.05)
+    assert not any('Later' in text for text in texts())
+    await service.unpair()
+    assert service.status()['summaries'] is False
     await service.stop()

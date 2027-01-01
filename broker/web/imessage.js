@@ -340,9 +340,16 @@ export async function renderIMessage(container, api) {
       await load();
     }, status.approvals ? 'iMessage approvals off.' : 'iMessage approvals on.'));
     approvalToggle.setAttribute('aria-pressed', String(status.approvals === true));
-    actions.append(toggle, approvalToggle, unpairOpen);
+    const summaryToggle = button('Text me when jobs finish', status.summaries ? 'primary' : '', () => run([summaryToggle], async () => {
+      await post(status.summaries ? 'imessage-summaries-disable' : 'imessage-summaries-enable');
+      await load();
+    }, status.summaries ? 'Job summaries off.' : 'Job summaries on.'));
+    summaryToggle.setAttribute('aria-pressed', String(status.summaries === true));
+    actions.append(toggle, approvalToggle, summaryToggle, unpairOpen);
     card.append(actions);
     card.append(element('p', 'When on, a text gets a code only if the request is shown in full. Reply "approve CODE" or "deny CODE". Anything else must be approved in the dashboard.', 'hint'));
+
+    card.append(element('p', 'Job summaries: one text when your jobs finish, between 8 in the morning and 10 at night. Jobs that finish overnight arrive together in the morning.', 'hint'));
 
     // In-page confirmation before unpairing; the trigger hides while it is open.
     const confirm = element('div', undefined, 'imessage-confirm');

@@ -16,6 +16,7 @@ It runs on your own machine. On macOS it can run in the background as a login se
 - **Google Calendar:** list calendars and events and check free/busy times. Adding, changing or cancelling an event, inviting guests to a new one, or answering an invitation, needs approval.
 - **Operator app:** a local browser UI at `http://127.0.0.1:8765/app` for agents, connections, permissions, temporary access, inbox and drafts, approvals and recent activity.
 - **iMessage assistant:** ask about your email, GitHub and calendar, draft email replies, and approve requests by texting yourself. It uses Apple's on-device model.
+- **Jobs:** an agent reports on work you handed off and leaves its questions for you. AgentGate looks up the pull requests it names, and can send you one text when it is finished.
 - **macOS background service:** a per-user LaunchAgent with the vault unlock saved in your Keychain, plus a small native `AgentGate.app` opener and optional [notifications](docs/background.md#notifications) when a request is waiting.
 - **Audit log:** one JSON line per decision. It never records credential values or tokens.
 
@@ -30,6 +31,7 @@ It runs on your own machine. On macOS it can run in the background as a login se
 | [Google Calendar](docs/calendar.md) | Calendar API setup, tools, event approval, agent commands |
 | [API keys](docs/api-keys.md) | Letting agents call an API without receiving its key |
 | [iMessage](docs/imessage.md) | Pairing, questions, reply drafts, approvals by text, privacy |
+| [Jobs](docs/jobs.md) | Handing off work, questions that wait for you, checked reports, one text |
 | [Background service](docs/background.md) | macOS LaunchAgent, Keychain unlock, install and uninstall |
 | [Adding a connector](docs/connectors.md) | The shared rules every service follows, and a checklist |
 | [Roadmap](docs/roadmap.md) | What could come next, and what is not planned |
@@ -107,6 +109,7 @@ Disconnecting only removes the local credential. To revoke access at Google or G
 
 | Tool | Purpose |
 | --- | --- |
+| `jobs.start`, `jobs.ask`, `jobs.list`, `jobs.finish` | [Report on a job](docs/jobs.md) you handed off; gives no access |
 | `api.list`, `api.request` | See and use [linked API keys](docs/api-keys.md); AgentGate makes the call and keeps the key |
 | `credential.request` | Receive an API key by name. Refused for linked keys |
 | `policy.list`, `policy.validate` | Inspect or check policies |
@@ -265,6 +268,7 @@ The container runs the STDIO broker with `policies`, `state`, `logs` and `data` 
 | `broker/credential_store.py`, `agent_registry.py`, `http_auth.py` | Vault, identities, bearer auth |
 | `broker/policy_engine.py`, `permissions.py`, `grants.py`, `access.py`, `approval.py` | Access decisions and the approval queue |
 | `broker/dashboard.py`, `operator_api.py`, `grants_dashboard.py`, `connections.py`, `web/` | Operator app |
+| `broker/jobs.py` | Jobs, the GitHub lookups and the summary text |
 | `broker/imessage_*.py`, `apple_model.py` | iMessage bridge, assistant and on-device model |
 | `broker/mac_install.py`, `mac_service.py`, `mac_keychain.py`, `native/` | macOS app, LaunchAgent, Keychain helper |
 | `cli/commands.py`, `cli/agent.py` | Operator and agent command-line tools |

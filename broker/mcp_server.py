@@ -439,4 +439,6 @@ def build_mcp(broker: Broker, *, auth=None, gmail_tools=None, github_tools=None,
 
     from broker.api_tools import register_api_tools
     register_api_tools(mcp, broker, identity_resolver=identity)
+    from broker.jobs import register_job_tools
+    register_job_tools(mcp, broker, identity_resolver=identity)
     return mcp

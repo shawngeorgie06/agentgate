@@ -12,7 +12,7 @@ import sqlite3
 import sys
 from contextlib import contextmanager
 
-from pydantic import ValidationError
+from fastmcp.exceptions import ValidationError
 
 from broker.approval import Hold, holding
 from broker.jobs import JobError, to_the_end
@@ -62,6 +62,8 @@ class HeldRequests:
             asked.cancel()
         if work.done():
             return work.result()
+        if hold.outcome is not None:
+            return hold.outcome
         return {'request_id': hold.request_id, 'status': 'waiting', 'until': hold.until.isoformat(timespec='seconds')}
 
     def _ended(self, work):
@@ -76,26 +78,27 @@ class HeldRequests:
             result = (await (await self._mcp.get_tool(tool)).run(arguments)).structured_content
             if not isinstance(result, dict):
                 raise TypeError()
-        except ValidationError:
-            result = {'ok': False, 'reason': f'The arguments do not fit {tool}.'}
-        except Exception:  # its text may hold anything
+        except Exception as error:  # its text may hold anything
             hold.uncertain = hold.sent
-            result = {'ok': False, 'reason': 'The request failed.' + (
-                ' The result may be uncertain; check before asking again.' if hold.uncertain else '')}
+            result = {'ok': False, 'reason': (
+                'The request failed. The result may be uncertain; check before asking again.' if hold.uncertain
+                else f'The arguments do not fit {tool}.' if isinstance(error, ValidationError) else 'The request failed.')}
         status = ('done' if result.get('ok') is True else 'uncertain' if hold.uncertain
                   else hold.answer if hold.answer in ('refused', 'expired') else 'failed')
-        await self._save(jobs, hold, status, result)
-        return {'request_id': hold.request_id, 'status': status, 'result': result}
+        outcome = {'request_id': hold.request_id, 'status': status, 'result': result}
+        await self._save(jobs, hold, outcome)
+        return outcome
 
-    async def _save(self, jobs, hold, status, result):
+    async def _save(self, jobs, hold, outcome):
         """Until it works: the list would otherwise say that it still waits for an answer."""
         wait = SAVE_AGAIN
         while True:
             try:
-                return await asyncio.to_thread(jobs.end_request, hold.request_id, status, result)
+                return await asyncio.to_thread(jobs.end_request, hold.request_id, outcome['status'], outcome['result'])
             except (OSError, sqlite3.Error, ValueError):
                 if wait == SAVE_AGAIN:
                     print('[AgentGate] the result of a request from a job could not be saved yet; see Activity.', file=sys.stderr)
+            hold.outcome = outcome
             hold.asked.set()  # the agent does not have to wait for this
             await asyncio.sleep(wait)
             wait = min(wait * 2, SAVE_AGAIN_MOST)

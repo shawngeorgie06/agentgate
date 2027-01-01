@@ -36,6 +36,7 @@ class Hold:
     revision: int = 0  # the broker's policy_revision when the agent asked
     sent: bool = False  # the change is on its way out, or was
     uncertain: bool = False  # the change went out, and nobody knows whether it was made
+    outcome: dict | None = None  # how it ended, if that could not be saved at once
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def over(self) -> bool:
@@ -152,12 +153,15 @@ class ApprovalQueue:
         except ValueError:
             pass
 
-    def resolve(self, request: PendingRequest, approved: bool) -> None:
+    def resolve(self, request: PendingRequest, approved: bool) -> bool:
+        """Returns whether this answer counts."""
         if approved and request.hold is not None and request.hold.over():
-            return  # answered too late, perhaps on a screen from before; its own wait ends it as expired
-        if not request.future.done():
+            return False  # too late, perhaps on a screen from before; its own wait ends it as expired
+        counts = not request.future.done()
+        if counts:
             request.future.set_result(approved)
         self._remove(request)
+        return counts
 
     def reject_agent_requests(self, agent: str | None = None) -> None:
         """Deny waiting agent requests: all of them, or only those of one agent."""

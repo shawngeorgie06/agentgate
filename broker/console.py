@@ -55,7 +55,7 @@ def _show(terminal: Terminal, pending, count: int):
 
 async def console_loop(broker: Broker, terminal: Terminal) -> None:
     terminal.write('[AgentGate] s: toggle approval mode | k: next waiting request | q: quit\n')
-    prompted = None
+    prompted, told = None, -1  # the newest request that the operator has heard of
     while True:
         waiting = broker.approvals.waiting()
         # Stay on the prompted request until it is answered, expires, or is skipped.
@@ -64,6 +64,13 @@ async def console_loop(broker: Broker, terminal: Terminal) -> None:
             prompted = pending
             if pending is not None:
                 _show(terminal, pending, len(waiting))
+            told = max((request.number for request in waiting), default=told)
+        # One that can wait may stay on screen for hours. Only say so: a switch could turn a typed y into a yes to another.
+        urgent = [request for request in waiting if request.hold is None and request.number > told]
+        if urgent and pending.hold is not None:
+            told = urgent[-1].number
+            terminal.write('\n[AgentGate] another agent request is waiting now and may run out first; k shows it\n')
+            terminal.flush()
         readable, _, _ = select.select([terminal], [], [], 0)
         if readable:
             line = terminal.readline()
@@ -76,13 +83,16 @@ async def console_loop(broker: Broker, terminal: Terminal) -> None:
                 mode = broker.toggle_mode()
                 terminal.write(f'[AgentGate] switched to {mode.upper()} mode\n')
             elif command == 'k' and len(waiting) > 1:
-                prompted = _show(terminal, waiting[(waiting.index(pending) + 1) % len(waiting)], len(waiting))
+                # From one that can wait, first to those that cannot; they are listed first.
+                first = pending.hold is not None and waiting[0].hold is None and waiting[0].number > pending.number
+                prompted = _show(terminal, waiting[0 if first else (waiting.index(pending) + 1) % len(waiting)], len(waiting))
             elif pending is not None and command == 'n':
                 broker.approvals.resolve(pending, False)
             elif pending is not None and command == (
                 f'y {pending.approval_code}' if pending.details else 'y'
             ):
-                broker.approvals.resolve(pending, True)
+                if not broker.approvals.resolve(pending, True):
+                    terminal.write('[AgentGate] too late: this request has expired\n')
             else:
                 terminal.write('[AgentGate] use the displayed approval command, n to deny, k for the next request, s for mode, q to quit\n')
         await asyncio.sleep(0.05)

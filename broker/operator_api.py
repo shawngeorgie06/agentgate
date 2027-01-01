@@ -517,11 +517,10 @@ class OperatorApi:
 
     async def answer_approval(self, payload):
         pending = self.broker.approvals.find(payload.get('id'))
-        if pending is None:
-            raise Refused(409, 'This approval expired or changed. Refresh and review the current request.')
-        if type(payload.get('approved')) is not bool:
+        if pending is not None and type(payload.get('approved')) is not bool:
             raise ValueError()
-        self.broker.approvals.resolve(pending, payload['approved'])
+        if pending is None or not self.broker.approvals.resolve(pending, payload['approved']):
+            raise Refused(409, 'This approval expired or changed. Refresh and review the current request.')
         return {'approved': payload['approved']}
 
     async def withhold_api_keys(self, payload):

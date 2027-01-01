@@ -118,3 +118,53 @@ async def test_stale_email_approval_cannot_approve_next_email(tmp_path):
         await asyncio.gather(console, first, *([second] if second else []), return_exceptions=True)
         terminal.close()
         os.close(master)
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_can_wait_does_not_hide_one_that_cannot(tmp_path):
+    import datetime as dt
+    from broker.approval import Hold, holding
+    broker = build_broker(_cfg(tmp_path), 'pw')
+    master, slave = pty.openpty()
+    terminal = Terminal(slave)
+    hold = Hold('demo', 'job', dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=9))
+
+    async def held():
+        holding.set(hold)
+        return await broker.approvals.submit('demo', 'gmail:draft')
+
+    async def reads(text):
+        seen = b''
+        async with asyncio.timeout(5):
+            while text not in seen:
+                if select.select([master], [], [], 0)[0]:
+                    seen += os.read(master, 4096)
+                await asyncio.sleep(0.01)
+    first = asyncio.create_task(held())
+    console = asyncio.create_task(console_loop(broker, terminal))
+    try:
+        await reads(b'"gmail:draft" [y/n]')
+        second = asyncio.create_task(broker.approvals.submit('demo', 'github:read', timeout=5))
+        await reads(b'another agent request is waiting now')
+        os.write(master, b'y\n')  # still answers the request on screen, and no other
+        assert await first is True and not second.done()
+        await reads(b'"github:read" [y/n]')
+        third = asyncio.create_task(held())
+        await asyncio.sleep(0.1)
+        os.write(master, b'n\n')
+        assert await second is False
+        await reads(b'"gmail:draft" [y/n]')
+        fourth = asyncio.create_task(broker.approvals.submit('demo', 'github:read', timeout=5))
+        await reads(b'another agent request is waiting now')
+        os.write(master, b'k\n')
+        await reads(b'"github:read" [y/n]')
+        os.write(master, b'y\n')
+        assert await fourth is True and not third.done()
+        await reads(b'"gmail:draft" [y/n]')
+        os.write(master, b'n\n')
+        assert await third is False
+    finally:
+        console.cancel()
+        await asyncio.gather(console, return_exceptions=True)
+        terminal.close()
+        os.close(master)

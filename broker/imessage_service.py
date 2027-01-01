@@ -931,11 +931,10 @@ class IMessageService:
         pending = next((request for request in self._approvals.waiting()
                         if request.request_id in self._delivered_requests
                         and hmac.compare_digest(request.approval_code.lower(), code)), None)
-        if pending is None:
+        approved = verb == 'approve'
+        if pending is None or not self._approvals.resolve(pending, approved):
             reply = NO_MATCH_REPLY
         else:
-            approved = verb == 'approve'
-            self._approvals.resolve(pending, approved)
             self._audit_operator(pending.credential, 'imessage-approval', 'approved' if approved else 'denied')
             reply = APPROVED_REPLY if approved else DENIED_REPLY
         try:

@@ -431,3 +431,37 @@ def test_a_result_that_is_not_saved_yet_is_already_shown(tmp_path, monkeypatch):
     assert jobs.all()[0]['requests'][0]['status'] == 'done' and 'Waits for' not in summary(jobs.all())
     jobs.end_request(request_id, 'done', {'ok': True})
     assert jobs._ended == {} and jobs.all()[0]['requests'][0]['result'] == {'ok': True}
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_failed_is_never_called_waiting(tmp_path, monkeypatch):
+    monkeypatch.setattr(held_module, 'SAVE_AGAIN', 0.01)
+    async with opened(tmp_path) as world:
+        job_id = await world.start()
+        end = world.jobs.end_request
+        busy = [True]
+
+        def save(*arguments):
+            if busy[0]:
+                raise sqlite3.OperationalError('locked')
+            return end(*arguments)
+        monkeypatch.setattr(world.jobs, 'end_request', save)
+        answer = await world.call('jobs.request', job_id=job_id, tool='gmail.send_draft', arguments={'nonsense': 1})
+        assert answer['ok'] is False and 'do not fit' in answer['reason']
+        busy[0] = False
+        assert (await world.ended(job_id))['status'] == 'failed'
+
+
+@pytest.mark.asyncio
+async def test_the_app_is_told_when_its_answer_came_too_late(tmp_path, monkeypatch):
+    async with opened(tmp_path) as world:
+        job_id = await world.start()
+        await world.call('jobs.request', job_id=job_id, **SEND)
+        request = world.broker.approvals.get_pending()
+
+        def find(_request_id):
+            request.hold.until = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=1)
+            return request
+        monkeypatch.setattr(world.broker.approvals, 'find', find)
+        late = await world.client.post('/api/approval', json={'id': request.request_id, 'approved': True})
+        assert late.status_code == 409 and sends(world) == []

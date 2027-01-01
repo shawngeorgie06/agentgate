@@ -21,6 +21,7 @@ from broker.imessage_wording import _LINK, one_line
 MAX_WORKING = 20
 MAX_QUESTIONS = 10
 MAX_REQUESTS = 30
+STOPPED = 'AgentGate stopped before this had a result. If the owner had just approved it, check whether it was made before asking again.'
 MAX_OPEN_QUESTIONS = 50  # of one agent, over all its jobs
 MAX_RESULTS = 10
 KEEP_FINISHED = 200
@@ -123,7 +124,8 @@ class Jobs:
                 id TEXT PRIMARY KEY, job_id TEXT NOT NULL, tool TEXT NOT NULL, status TEXT NOT NULL,
                 asked_at TEXT NOT NULL, ended_at TEXT, result TEXT)""")
             # They wait in memory only, so none is left from before. No answer never means yes.
-            conn.execute("UPDATE job_requests SET status='stopped', ended_at=? WHERE status='waiting'", (_stamp(self.clock()),))
+            conn.execute("UPDATE job_requests SET status='stopped', ended_at=?, result=? WHERE status='waiting'",
+                         (_stamp(self.clock()), json.dumps({'ok': False, 'reason': STOPPED})))
             conn.execute('CREATE TABLE IF NOT EXISTS job_texts (only_row INTEGER PRIMARY KEY CHECK (only_row=1), chat_id INTEGER)')
             row = conn.execute('SELECT chat_id FROM job_texts').fetchone()
             # Kept in memory, because the app asks every second or two and may never wait for the file.

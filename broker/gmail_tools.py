@@ -9,6 +9,7 @@ from fastmcp import FastMCP
 
 from broker import state
 from broker.access import AccessController, AccessError, Dispatch, to_the_end
+from broker.approval import holding, note_uncertain
 from broker.attempts import AttemptLedger
 from broker.connector import account_caller, agent_resolver
 from broker.integrations.gmail import Gmail, GmailError, INTERNAL_PREFIX
@@ -26,7 +27,7 @@ class GmailTools:
         self.gmail = self.provider = gmail
         self.account = getattr(gmail, 'account', '')
         self.access = AccessController(broker, self.account)
-        self._sending: set[str] = set()
+        self._sending: set[tuple[str, bool]] = set()  # draft id, and whether its request may wait for hours
         self._ledger_name = saved_as(INTERNAL_PREFIX + 'gmail-send-attempts', self.account)
         self._sent_drafts = AttemptLedger(broker.store, self._ledger_name)
 
@@ -138,13 +139,15 @@ class GmailTools:
             agent, identity_guard = 'operator', None
         # The same draft is never reviewed twice at once, but one agent's unanswered
         # request must not hold up another send, including the operator's own.
-        if draft_id in self._sending:
+        # One that waits with a job holds up only another like it. The record of sends still allows one send per draft.
+        reserved = (draft_id, holding.get() is not None)
+        if reserved in self._sending:
             return {'ok': False, 'reason': 'This draft already has a send request in progress.'}
-        self._sending.add(draft_id)
+        self._sending.add(reserved)
         try:
             return await self._send_draft(agent, draft_id, identity_guard, trusted_operator)
         finally:
-            self._sending.discard(draft_id)
+            self._sending.discard(reserved)
 
     async def _send_draft(self, agent: str, draft_id: str, identity_guard, trusted_operator: bool) -> dict:
         draft_guard = self.access_guard(agent, 'gmail:draft', identity_guard, trusted_operator=trusted_operator)
@@ -195,6 +198,8 @@ class GmailTools:
 
         def failure(reason: str, known: bool = False) -> dict:
             uncertain = dispatch.started and not known
+            if uncertain:
+                note_uncertain()
             audit_send('uncertain' if uncertain else 'failed')
             return {'ok': False, 'reason': reason + (' Delivery may be uncertain; check Gmail before retrying.' if uncertain
                                                      else ' Nothing was sent.')}

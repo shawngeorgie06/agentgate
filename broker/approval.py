@@ -31,11 +31,19 @@ class Hold:
     asked: asyncio.Event = field(default_factory=asyncio.Event)
     answer: str | None = None  # approved, refused or expired, once the owner was asked
     dropped: bool = False  # the owner removed the job
+    revision: int = 0  # the broker's policy_revision when the agent asked
+    uncertain: bool = False  # the change went out, and nobody knows whether it was made
 
 
 # Set only in the task that carries out a held request, so every approval inside it waits as long.
 holding: contextvars.ContextVar[Hold | None] = contextvars.ContextVar('holding', default=None)
 CLOCK_CHECK_SECONDS = 30
+
+
+def note_uncertain() -> None:
+    hold = holding.get()
+    if hold is not None:
+        hold.uncertain = True
 
 
 class ApprovalQueueFull(Exception):

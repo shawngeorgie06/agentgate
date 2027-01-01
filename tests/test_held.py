@@ -1,6 +1,7 @@
 """Requests from a job that wait for the owner while the agent goes on."""
 import asyncio
 import datetime as dt
+import threading
 from contextlib import asynccontextmanager
 
 import pytest
@@ -20,7 +21,7 @@ class World:
     """One agent with a job on a broker with sample mail."""
 
     def __init__(self, parts, agent, tmp_path):
-        self.client, self.broker, self.service, *_ = parts
+        self.client, self.broker, self.service, self.tools, *_ = parts
         self.agent = agent
         self.broker.jobs = self.jobs = Jobs(AgentRegistry(tmp_path / 'agents.sqlite3'))
 
@@ -164,3 +165,90 @@ def test_the_summary_says_what_waits_for_approval():
     job = {'title': 'T', 'agent': 'a', 'status': 'done', 'questions': [], 'checks': None, 'results': [],
            'requests': [{'status': 'waiting'}, {'status': 'done'}]}
     assert 'Waits for your approval: 1 request.' in summary([job])
+
+
+def sends(world):
+    return [call for call in world.service.calls if call[1] == 'send']
+
+
+@pytest.mark.asyncio
+async def test_a_mode_change_while_the_request_is_prepared_ends_it(tmp_path, monkeypatch):
+    async with opened(tmp_path) as world:
+        job_id = await world.start()
+        entered, go_on, hold = threading.Event(), threading.Event(), world.jobs.hold
+
+        def slow(*arguments):
+            entered.set()
+            go_on.wait(5)
+            return hold(*arguments)
+        monkeypatch.setattr(world.jobs, 'hold', slow)
+        asking = asyncio.create_task(world.call('jobs.request', job_id=job_id, **SEND))
+        await asyncio.to_thread(entered.wait, 5)
+        world.broker.toggle_mode()
+        world.broker.toggle_mode()  # back as it was, and still a change
+        go_on.set()
+        assert (await asking)['ok'] is False
+        assert world.broker.approvals.pending_count() == 0 and sends(world) == []
+
+
+@pytest.mark.asyncio
+async def test_removing_the_job_stops_an_approved_send_that_has_not_gone_out(tmp_path, monkeypatch):
+    async with opened(tmp_path) as world:
+        job_id = await world.start()
+        entered, go_on, call = threading.Event(), threading.Event(), world.tools.gmail.call
+
+        def slow(operation, **arguments):
+            if operation == 'send':
+                entered.set()
+                go_on.wait(5)
+            return call(operation, **arguments)
+        monkeypatch.setattr(world.tools.gmail, 'call', slow)
+        await world.call('jobs.request', job_id=job_id, **SEND)
+        await world.answer(True)
+        await asyncio.to_thread(entered.wait, 5)
+        assert (await world.client.post('/api/job-remove', json={'job_id': job_id})).status_code == 200
+        go_on.set()
+        async with asyncio.timeout(5):
+            while world.broker.held._tasks:
+                await asyncio.sleep(0.01)
+        assert sends(world) == []
+
+
+@pytest.mark.asyncio
+async def test_a_lost_reply_is_uncertain_and_not_a_failure(tmp_path, monkeypatch):
+    async with opened(tmp_path) as world:
+        job_id = await world.start()
+        call = world.tools.gmail.call
+
+        def lost(operation, **arguments):
+            result = call(operation, **arguments)
+            if operation == 'send':
+                raise TimeoutError('lost')
+            return result
+        monkeypatch.setattr(world.tools.gmail, 'call', lost)
+        await world.call('jobs.request', job_id=job_id, **SEND)
+        await world.answer(True)
+        request = await world.ended(job_id)
+        assert request['status'] == 'uncertain' and 'check Gmail' in request['result']['reason']
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_draft_can_still_be_sent_by_the_owner_and_goes_out_once(tmp_path):
+    async with opened(tmp_path) as world:
+        job_id = await world.start()
+        await world.call('jobs.request', job_id=job_id, **SEND)
+        again = await world.call('jobs.request', job_id=job_id, **SEND)
+        assert again['ok'] is False and 'in progress' in again['reason']
+        own = asyncio.create_task(world.client.post('/api/send', json={'draft_id': 'draft-1'}))
+        async with asyncio.timeout(5):
+            while world.broker.approvals.pending_count() < 2:
+                await asyncio.sleep(0.01)
+        assert world.broker.approvals.get_pending().agent == 'operator'
+        await world.answer(True)
+        assert (await own).json()['ok'] and len(sends(world)) == 1
+        await world.answer(True)
+        async with asyncio.timeout(5):
+            while world.broker.held._tasks:
+                await asyncio.sleep(0.01)
+        job, = (await world.call('jobs.list', job_id=job_id))['data']
+        assert job['requests'][0]['status'] == 'failed' and len(sends(world)) == 1

@@ -6,7 +6,7 @@ const ASKED = {'gmail.send_draft': 'Send an email', 'github.create_issue': 'Crea
   'calendar.create_event': 'Add a calendar event', 'calendar.change_event': 'Change a calendar event', 'calendar.cancel_event': 'Cancel a calendar event',
   'calendar.answer_invitation': 'Answer an invitation'};
 const ENDED = {waiting: ['Waiting', 'Answer it in Approvals.'], done: ['Done', ''], refused: ['Refused', ''], expired: ['No answer in time', 'Nothing was sent.'],
-  failed: ['Did not work', ''], stopped: ['Ended', 'AgentGate stopped before this had a result. Look in Activity if you had approved it.']};
+  failed: ['Did not work', ''], uncertain: ['Uncertain', ''], stopped: ['Ended', 'AgentGate stopped before this had a result. Look in Activity if you had approved it.']};
 const when = value => new Date(value).toLocaleString(undefined, {weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
 
 const loads = new WeakMap();
@@ -91,7 +91,7 @@ export async function renderJobs(container, api, {notice, colorOf}) {
     });
     for (const request of job.requests) {
       const [state, more] = ENDED[request.status], line = node('p', undefined, 'asked-for');
-      line.append(ASKED[request.tool] || request.tool, ': ', node('b', state, 'asked-' + request.status), more || request.status === 'failed' ? ' ' + (more || shown(request.result?.reason || '')) : '');
+      line.append(ASKED[request.tool] || request.tool, ': ', node('b', state, 'asked-' + request.status), more || ['failed', 'uncertain'].includes(request.status) ? ' ' + (more || shown(request.result?.reason || '')) : '');
       card.append(line);
     }
     if (job.status !== 'working' && job.not_checked) card.append(said('It did not check', job.not_checked));

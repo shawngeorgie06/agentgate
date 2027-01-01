@@ -267,7 +267,6 @@ class OperatorApi:
 
     async def remove_job(self, payload):
         await self._change_jobs(404, 'remove', payload.get('job_id'))
-        self.broker.held.forget(payload['job_id'])
         return {'removed': True}
 
     async def _change_jobs(self, refusal, method, *arguments):
@@ -275,6 +274,8 @@ class OperatorApi:
 
         async def do():
             await asyncio.to_thread(change, *arguments)
+            if method == 'remove':
+                self.broker.held.forget(*arguments)
             self.audit_applied('job:' + method, 'operator-jobs', 'completed')
         try:
             await to_the_end(do())  # what is saved is also logged

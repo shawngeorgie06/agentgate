@@ -54,6 +54,8 @@ An ordinary request runs out after a few minutes, so one made at night is refuse
 - A request waits for up to 24 hours. After that it is refused.
 - What waits is lost when AgentGate stops or the computer restarts, and the job then says so. Sleep does not end it, but the 24 hours go on.
 - Switching between AUTO and MANUAL, revoking the agent, giving it a new credential or removing the job refuses what waits.
+- If a reply was lost after the change went out, the page says **Uncertain** and what to check. It is not tried again.
+- A draft that waits can still be sent by you, or by an agent that asks the usual way. It goes out once, so the other request then fails.
 - An agent can have 10 requests waiting this way, and 30 in one job. Requests of agents that are waiting now come first.
 - Between 10 at night and 8 in the morning there is no text and no Mac notification about them. They come at 8.
 - If you turned on [approving by text](imessage.md), a text with a code works for these too.

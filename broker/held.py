@@ -48,7 +48,8 @@ class HeldRequests:
         if sum(hold.agent == agent for hold in self._tasks.values()) >= MAX_HELD:
             raise JobError('Too many of your requests are still waiting for the owner. Go on without this one.')
         jobs = self._broker.jobs
-        hold = Hold(agent=agent, job_id=job_id, until=dt.datetime.now(dt.timezone.utc) + HOLD_FOR)
+        hold = Hold(agent=agent, job_id=job_id, until=dt.datetime.now(dt.timezone.utc) + HOLD_FOR,
+                    revision=self._broker.policy_revision)
         work = asyncio.create_task(self._carry_out(jobs, hold, tool, arguments))
         self._tasks[work] = hold
         work.add_done_callback(self._ended)
@@ -76,9 +77,11 @@ class HeldRequests:
         except ValidationError:
             result = {'ok': False, 'reason': f'The arguments do not fit {tool}.'}
         except Exception:  # its text may hold anything
+            hold.uncertain = hold.answer == 'approved'
             result = {'ok': False, 'reason': 'The request failed.' + (
-                ' The result may be uncertain; check before asking again.' if hold.answer == 'approved' else '')}
-        status = 'done' if result.get('ok') is True else hold.answer if hold.answer in ('refused', 'expired') else 'failed'
+                ' The result may be uncertain; check before asking again.' if hold.uncertain else '')}
+        status = ('done' if result.get('ok') is True else 'uncertain' if hold.uncertain
+                  else hold.answer if hold.answer in ('refused', 'expired') else 'failed')
         await self._save(jobs, hold, status, result)
         return {'request_id': hold.request_id, 'status': status, 'result': result}
 

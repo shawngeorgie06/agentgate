@@ -46,7 +46,7 @@ curl -s -o /dev/null -w '%{http_code}\n' "$API"            # must print 401
 curl -sf -H "Authorization: Bearer $KEY" "$API"            # must contain "demo":true
 ```
 
-Do not go on unless both are right. Another demo would refuse this key. For a visible change, open the link and go through the flow you changed.
+Do not go on unless both are right. Another demo would refuse this key. For a visible change, open the link and go through the flow you changed. With `--tour`, the demo adds several agents, jobs and requests that keep coming, for looking at the map. Approving those does nothing.
 
 To raise an approval, choose New draft, fill it in and save it. In Drafts, choose "Review & request send", then Approve send or Reject. Check approve, reject and timeout. An unanswered request is refused after 180 seconds. Stop the demo with Ctrl-C.
 

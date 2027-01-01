@@ -6,7 +6,7 @@ import {renderApiKeys} from './apikeys.js';
 import {node, detail, preview, shown} from './message.js';
 import {renderPermissions} from './permissions.js';
 import {OUTCOMES, happened, inFull, inShort, parse, quoted, serviceLabel, toCheck} from './words.js';
-import {colorOf, createMap, isRule, timeLeft} from './map.js';
+import {colorOf, createMap, isRule, requestName, timeLeft} from './map.js';
 const $ = id => document.getElementById(id);
 const link = new URLSearchParams(location.hash.slice(1));
 let supplied = link.get('key');
@@ -37,8 +37,7 @@ const post = (action, data) => api(action, {method: 'POST', body: JSON.stringify
 function showView(view) {
   viewController?.destroy?.(); viewController = null;
   const generation = ++viewGeneration;
-  activeView = view;
-  activeView = view;
+  activeView = view; $('panel').scrollTop = 0;
   const section = SECTIONS[view] || view;
   document.querySelectorAll('.view').forEach(n => n.hidden = n.id !== view + '-view');
   document.querySelectorAll('.nav-item').forEach(n => { if (n.dataset.section ? n.dataset.section === section : n.dataset.view === view) n.setAttribute('aria-current', 'page'); else n.removeAttribute('aria-current'); });
@@ -114,7 +113,7 @@ async function loadDrafts(pageToken = null) {
     }); card.append(button); list.append(card);
   }
 }
-let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessGeneration = 0, accessLoading = 0, accessTimer = 0, waitingNow = [], lastUse = null;
+let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessGeneration = 0, accessLoading = 0, accessTimer = 0, waitingNow = [], lastUse = null, jobQuestions = 0;
 let bring = null;  // the request the operator just chose, until it is on screen
 // Answering a request, removing an agent or opening a confirmation takes away the button that had the focus. Without this, a keyboard or
 // screen reader user would be back at the top of the page, so go to the heading of what is there now.
@@ -143,18 +142,25 @@ function showChosen() {
     bring = null;
   } else if (!waitingNow.some(item => item.id === bring)) bring = null;
 }
-// Below the request, so that another one arriving does not move its buttons.
+// One marble for each waiting request. The row keeps its height, so that another one arriving does not move the buttons below it.
 function showQueue() {
-  const count = $('queue-count'), waiting = waitingNow.length;
-  $('queue-next').hidden = waiting < 2;
-  count.className = waiting < 2 ? 'unseen' : '';  // one is on screen already, but its arrival is still read aloud
+  const queue = $('queue'), count = $('queue-count'), waiting = waitingNow.length, ids = waitingNow.map(item => item.id);
   const text = !waiting ? '' : waiting === 1 ? '1 request is waiting.' : `${waiting} requests are waiting.`;
   if (count.textContent !== text) count.textContent = text;
+  const tabs = new Map([...queue.children].map(tab => [tab.dataset.id, tab]));
+  for (const [id, tab] of tabs) if (!ids.includes(id)) { const had = tab === document.activeElement; tab.remove(); if (had) (queue.querySelector('button') || $('panel')).focus(); }
+  for (const item of waitingNow) {
+    let tab = tabs.get(item.id);
+    if (!tab) {
+      tab = node('button'); tab.dataset.id = item.id; tab.append(node('i'), node('span', `${item.agent === 'operator' ? 'You' : item.agent}: ${requestName(item.credential)}, `, 'unseen'), node('time'));
+      tab.addEventListener('click', () => selectApproval(item.id)); queue.append(tab);
+    }
+    const marble = 'marble agent-' + colorOf(access.agents, item.agent), left = timeLeft(item.expires_at), open = String(item.id === pendingId);
+    if (tab.firstChild.className !== marble) tab.firstChild.className = marble;
+    if (tab.lastChild.textContent !== left) tab.lastChild.textContent = left;
+    if (tab.getAttribute('aria-pressed') !== open) { tab.setAttribute('aria-pressed', open); if (open === 'true') queue.scrollLeft = tab.offsetLeft - queue.clientWidth / 2; }
+  }
 }
-$('queue-next').addEventListener('click', () => {
-  const at = waitingNow.findIndex(item => item.id === pendingId), next = waitingNow[(at + 1) % waitingNow.length];
-  if (next) selectApproval(next.id);
-});
 function selectApproval(id) { selectedApproval = bring = id; if (activeView !== 'approvals') showView('approvals'); pollStatus().catch(e => notice(e.message, true)); }
 const map = createMap($('map'), {
   onRequest: selectApproval,
@@ -169,13 +175,15 @@ function updateMap() {
   // A problem with the drawing must never stop status checks or approvals.
   try { map.update({...access, waiting: waitingNow, mode: currentMode, current: activeView === 'approvals' ? pendingId : null, selected: chosenAgent,
     // On a small screen the request itself comes first.
-    onlyWaiting: narrow.matches && activeView === 'approvals' && waitingNow.length > 0, height: narrow.matches ? 0 : 520}); }
+    onlyWaiting: narrow.matches && activeView === 'approvals' && waitingNow.length > 0, height: narrow.matches ? 0 : 520,
+    // What the page beside it leaves free. With nothing waiting, that is all of it.
+    room: narrow.matches || (activeView === 'approvals' && !pendingId) ? 0 : Math.round($('panel').getBoundingClientRect().left), questions: jobQuestions}); }
   catch (e) { console.error(e); }
   const left = $('time-left'), item = waitingNow.find(row => row.id === pendingId);
   if (left && item) left.textContent = timeLeft(item.expires_at);
   for (const asker of document.querySelectorAll('.asker b:first-child')) asker.className = 'agent-' + colorOf(access.agents, asker.textContent);
 }
-narrow.addEventListener('change', updateMap);
+narrow.addEventListener('change', updateMap); addEventListener('resize', updateMap);
 // Show no access rather than access that may be gone. Waiting requests stay on the map.
 function forgetAccess() { accessGeneration++; accessLoading = 0; stopWaiting(); access = {agents: [], services: [], known: false}; updateMap(); listAccess(); }
 function stopWaiting() { clearTimeout(accessTimer); accessTimer = 0; }
@@ -372,7 +380,7 @@ function renderApproval(pending, waiting = []) {
     // The previous request went away by itself: do not let a click meant for it answer this one.
     hold(actions);
   }
-  card.append(actions); target.append(card);
+  target.append(card, actions);
 }
 async function loadActivity() {
   const data = await api('activity'), target = $('activity-list'); target.replaceChildren();
@@ -502,7 +510,7 @@ async function pollStatus() {
     reachable = true;
     $('layout').classList.remove('offline'); $('connection-label').textContent = status.demo ? 'Sample data, no real accounts.' : 'Connected to AgentGate.';
     $('approval-badge').textContent = status.pending_count; $('approval-badge').hidden = !status.pending_count;
-    $('jobs-badge').textContent = status.job_questions; $('jobs-badge').hidden = !status.job_questions;
+    jobQuestions = status.job_questions || 0; $('jobs-badge').textContent = status.job_questions; $('jobs-badge').hidden = !status.job_questions;
     // Visible from another tab, so a request is not missed until it times out.
     document.title = status.pending_count ? `(${status.pending_count}) AgentGate` : 'AgentGate';
     if (disconnected) { disconnected = false; notice('Broker reconnected.'); }
@@ -571,7 +579,7 @@ $('compose-form').addEventListener('submit', async e => {
   catch(e) { notice(e.message + (e.answered ? '' : ' Check Gmail before saving again; the draft may have been created.'), true);  // an answer says so itself
     $('compose-dialog').close(); }
 });
-if (!token) { notice('Open AgentGate using the operator launcher to unlock this window.', true); showLocked(); }
+if (!token) { notice('This window is locked. Open the AgentGate app on this Mac and press ⌘O. If you started AgentGate in a terminal, open the link it printed there.', true); showLocked(); }
 else {
   showView('approvals'); pollStatus();
   // Asks the services once whether the saved sign-ins still work. The map leads only to those that do.

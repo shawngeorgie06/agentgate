@@ -337,7 +337,7 @@ async def test_access_shows_what_each_agent_may_do_now_without_contacting_a_serv
 async def test_app_files_are_served_with_their_type_and_nothing_else_is(tmp_path):
     async with dashboard(tmp_path) as (client, *_):
         for name, kind in [('', 'text/html'), ('/map.js', 'text/javascript'), ('/app.css', 'text/css'),
-                           ('/sky-day.webp', 'image/webp'), ('/schibsted-grotesk.woff2', 'font/woff2')]:
+                           ('/three.module.min.js', 'text/javascript'), ('/figtree.woff2', 'font/woff2')]:
             response = await client.get('/app' + name)
             assert response.status_code == 200 and response.headers['content-type'].startswith(kind)
         for name in ('missing.js', '..%2Fdashboard.py', '%2e%2e%2fstate.py', '.js', 'app'):

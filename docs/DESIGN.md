@@ -4,7 +4,7 @@ The operator app is where someone decides whether an agent may act. It should be
 
 ## Approvals
 
-- Show who is asking, what will happen, where it goes and the content before the buttons.
+- Show who is asking, what will happen, where it goes and the content before the buttons. The buttons come after all of it, never on top of it.
 - Put a name an agent wrote in quotes, so that it cannot pass for the app's own words.
 - Never shorten the text that will be sent. Everything attached or embedded is listed by name and type, even without a name. Approvals also show Reply-To and every header, including those of a forwarded message. Bytes that are not text appear as `\xNN`, and characters that are invisible or reorder text appear as `[U+NNNN]`; text typed to look like that has its first bracket shown as `[U+005B]`. If something will be sent but cannot be shown, list that it is there.
 - Approve and deny look different, and their labels say what they do.
@@ -20,27 +20,30 @@ The operator app is where someone decides whether an agent may act. It should be
 
 ## Look
 
-- One sky behind everything, and one sheet of paper on it for the page you are using. Dawn in light mode, night in dark mode, following the system setting.
-- Inside a sheet, separate things with a thin rule and space, not with more boxes. No glass, glows or gradients on controls.
-- Schibsted Grotesk for all text; a fixed-width font only for commands, paths and raw data. Ink for the main action.
+- The 3D gate stands behind everything, and the page you are using is one sheet over it. Sky and white porcelain in light mode, night and lit doors in dark mode, following the system setting. Mail needs the room, so there the sheet covers the gate.
+- Inside a sheet, separate things with space or a thin rule, not with more boxes. Shading is for an agent's words, notices and controls. No glass or glows on controls.
+- Gabarito for headings and names, Figtree for the rest, and a fixed-width font only for commands, paths and raw data. The main action is ink by day and amber by night.
 - Reuse the existing sheets, rows and dialogs, and the colours at the top of `app.css`.
-- Each agent has its own colour, the same on the map and beside its name. Colour is never the only sign of anything.
-- Red is only for errors, refusing and destructive actions, always with words.
-- Load no fonts, scripts or images from other sites. The font, the sky and the logos are files in [`broker/web`](../broker/web).
+- Each agent is a marble with its own colour, the same on the map, above the request and beside its name. Names are written in ink. Colour is never the only sign of anything.
+- Red words are only for errors, refusing and destructive actions.
+- Load no fonts, scripts or images from other sites. The fonts, the logos and [three.js](https://threejs.org) 0.180.0, unchanged from its npm package, are files in [`broker/web`](../broker/web).
 
 ## The map
 
-[`map.js`](../broker/web/map.js) draws the live map beside Approvals, Activity and the agent pages. Everything on it must be true:
+[`map.js`](../broker/web/map.js) decides what the live map shows and writes its labels. [`world.js`](../broker/web/world.js) draws it in 3D. The map is flat in a browser without a graphics chip for 3D, and when there are more than 14 doors (6 on a phone), more than 7 agents or services, or more than 4 requests from one agent. Both must be true to this:
 
-- The gate is you. A line has a gap in the gate only where that agent may act without asking right now, and leads only to services that did not refuse the saved sign-in the last time they were asked. If the access cannot be loaded, or AgentGate cannot be reached, the map shows waiting requests and no access. In "ask every time" mode there are no gaps.
-- A waiting request swells its line up against the gate. Its label opens the request, brings it into view and moves the focus there, and never answers it.
-- Something moves only when something happened: you answered a request, or an agent was let through because it already had access.
-- Nothing is only on the map. The request, its details and its buttons are always on the sheet, which also goes through the waiting requests one by one. On a narrow screen, while anything is waiting, the map beside Approvals shows only the agents that are waiting.
+- The gate is you. A door stands open, or the flat gate has a gap, only where that agent may act without asking right now. Tracks and lines lead only to services that did not refuse the saved sign-in the last time they were asked. If the access cannot be loaded, or AgentGate cannot be reached, the map shows waiting requests and no access. In "ask every time" mode nothing is open.
+- A waiting request is a marble in front of a closed door, or a line swollen against the flat gate. An agent has at most two doors: an open one for what it may do, and a closed one for what it must ask. In 3D, a track leads on behind the closed one only for a request that waits; the agent's label names everything else it may ask for. The label opens the request, brings it into view and moves the focus there, and never answers it. In 3D only the chosen label is written out. The others show the time left, and all are read aloud in full.
+- Something moves only when something happened: a request came, you answered one, an agent was let through because it already had access, or the page beside the map changed size. The marble of the open request hops now and then while it waits. With reduced motion everything is simply in its place. When nothing moves, nothing is drawn.
+- A marble in a dish is something that went through the gate since the page was opened. It does not say how it ended; Activity does.
+- Access that changed is shown at once, even in the middle of a movement.
+- Nothing is only on the map. The request, its details and its buttons are always on the sheet, with one marble for each waiting request above them. On a narrow screen, while anything is waiting, the map shows only the agents that are waiting.
 - It covers Gmail, GitHub and Google Calendar. An account the owner added is an end of its own, with its name. API keys appear only while a request for one is waiting.
 
 ## Checking
 
 - Use sample data through [the verify skill](../.claude/skills/verify/SKILL.md).
+- Check the 3D map and the flat one.
 - Check a narrow window, long content, empty lists, errors, and a request that expires while open.
 - Every action works from the keyboard with a visible focus outline. When a button goes away, the focus moves to the heading of what replaced it, never to another button.
-- Text over the sky has a contrast of at least 4.5 to 1 in light and dark, apart from a few stars, including services that are not connected.
+- Text over the gate's ground has a contrast of at least 4.5 to 1 in light and dark, including services that are not connected.

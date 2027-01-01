@@ -1,5 +1,7 @@
-// The live map: a line for each agent, the gate, and the services behind it. A line that may pass has a gap in the gate.
-// A request that waits swells its line up against the gate, and its label is the button that opens it.
+// The live map: the agents, the gate, and the services behind it. world.js draws it in 3D: a door stands open where an agent
+// may pass, and a request that waits is a marble in front of its door. Without 3D graphics, or with too much to show in 3D,
+// it is flat: a line for each agent, with a gap in the gate where it may pass, swollen where a request waits.
+// Both say the same, and every label is an ordinary button or text on the page.
 import {node, shown} from './message.js';
 import {parse, quoted, serviceLabel} from './words.js';
 
@@ -16,8 +18,20 @@ const WAITING = {
   'github:read': 'Read GitHub', 'github:write': 'Post on GitHub', 'calendar:read': 'Read your calendar', 'calendar:write': 'Change your calendar',
 };
 const waitingFor = credential => { const {base, account} = parse(credential); return WAITING[base] && WAITING[base] + (account ? ` (${account})` : ''); };
+export const requestName = credential => shown(waitingFor(credential) || (isRule(credential) ? 'Change your rules' : quoted(credential)));
 const COLORS = 6, MOST_AGENTS = 6, FULL = 40, THIN = 6, SWELL = 110;
-const still = matchMedia('(prefers-reduced-motion: reduce)');
+const MOST_DOORS = 14, MOST_IN_LINE = 4;  // in 3D
+const MARBLES = {0: '#0a9a5c', 1: '#ff3b3f', 2: '#ffd21a', 3: '#2a35e8', 4: '#8b3dff', 5: '#ff7a1a', own: '#9aa0bd'};
+const still = matchMedia('(prefers-reduced-motion: reduce)'), night = matchMedia('(prefers-color-scheme: dark)');
+// Drawing 3D without a graphics chip would keep the processor busy. Not every browser refuses by itself, so look at the name too.
+function has3D() {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2', {failIfMajorPerformanceCaveat: true});
+    const named = gl.getExtension('WEBGL_debug_renderer_info'), name = gl.getParameter(named ? named.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return !/swiftshader|llvmpipe|softpipe|software|basic render/i.test(name);
+  } catch { return false; }
+}
 
 const svg = (tag, attributes) => {
   const item = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -57,6 +71,16 @@ export function createMap(target, {onRequest, onAgent}) {
   target.tabIndex = -1;  // takes the focus when what had it is gone
   const area = {};  // of the last drawing
   const drawing = svg('svg', {'aria-hidden': 'true'});
+  // world: undefined while it loads, null when the map is flat.
+  let world = null, deep = false, placed = [], canvas = null;
+  if (has3D()) {
+    world = undefined;
+    import('./world.js').then(({createWorld}) => {
+      canvas = document.createElement('canvas'); canvas.setAttribute('aria-hidden', 'true');
+      world = createWorld(canvas, {colors: MARBLES, dark: night.matches, still: () => still.matches, onFrame: place, onLost: () => { world = null; draw(); }});
+      night.addEventListener('change', () => world?.theme(night.matches));
+    }).catch(e => { console.error(e); world = null; }).finally(draw);
+  }
 
   // Which agents to draw, and what each of their lines does.
   function plan() {
@@ -90,8 +114,94 @@ export function createMap(target, {onRequest, onAgent}) {
     return {rows, ends, hidden: onlyWaiting ? 0 : all - rows.length};
   }
 
-  function draw() {
-    if (!data?.agents || !data.waiting) return;
+  // At most two doors for each agent: one that stands open, and one where it has to ask. Behind the closed one, a track leads on
+  // only to what a waiting request is for.
+  function doors({rows, ends: given}) {
+    const lanes = [], waiting = [];
+    // Services in the order of the agents that reach them, so that few tracks cross. Requests do not change it.
+    const place = new Map(given.map((end, i) => {
+      const from = rows.flatMap((row, at) => row.passes.includes(end.id) ? [at] : []);
+      return [end, (from.length ? from.reduce((sum, at) => sum + at, 0) / from.length : (i + .5) * rows.length / given.length) + i / 100];
+    }));
+    const ends = [...given].sort((a, b) => place.get(a) - place.get(b));
+    for (const row of rows) {
+      if (row.passes.length) lanes.push({key: JSON.stringify([row.id, 'open']), agent: row.id, ends: row.passes, open: true});
+      if (!row.held.length && !row.asks.length) continue;
+      const key = JSON.stringify([row.id, 'ask']); lanes.push({key, agent: row.id, ends: [...new Set(row.held.map(item => item.end))], open: false});
+      row.held.forEach((item, place) => waiting.push({id: item.id, item, row, lane: key, end: item.end, color: row.color, place, current: item.id === data.current}));
+    }
+    return {rows, ends, lanes, waiting};
+  }
+  function drawDeep(all, {hidden}, now) {
+    const focused = target.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+    const wide = target.clientWidth, high = target.clientHeight, small = wide < 520; placed = [];
+    if (!deep) { target.replaceChildren(canvas); deep = true; }
+    for (const old of [...target.children]) if (old !== canvas) old.remove();
+    const label = (item, where, align) => { target.append(item); placed.push([item, where, align]); return item; };
+    for (const row of all.rows) {
+      const item = agentLabel(row, all.ends); item.classList.toggle('faded', !!data.selected && data.selected !== row.id);
+      label(item, () => world.agentAt(row.id), '-100%');
+    }
+    for (const end of all.ends) label(serviceLabelOf(end, small, true), () => world.serviceAt(end.id), '0%');
+    for (const lane of all.lanes) {
+      const held = all.waiting.filter(item => item.lane === lane.key);
+      if (!held.length) { const sign = node('span', lane.open ? 'Open' : 'Asks', 'map-door'); sign.setAttribute('aria-hidden', 'true'); label(sign, () => world.doorAt(lane.key), '-50%'); }
+      held.forEach(({item, row}, k) => label(requestLabel(item, row), () => { const at = world.doorAt(lane.key); return at && [at[0], at[1] - (k + (item.id === data.current && all.lanes.length > 1)) * 32]; }, '-50%'));
+    }
+    target.append(captionOf()); addMore(hidden); addEmpty(all.rows);
+    world.size(wide, high, small ? {x: 58, y: 62, w: wide - 142, h: high - 78} : data.room ? {x: 152, y: 128, w: data.room - 152 - 140, h: high - 196} : {x: 166, y: 190, w: wide - 340, h: high - 270});
+    world.set(all, now); place();
+    refocus(focused);
+  }
+  function place() {
+    for (const [item, where, align] of placed) {
+      const at = where(); item.hidden = !at;
+      if (at) item.style.transform = `translate(${at[0].toFixed(1)}px,${at[1].toFixed(1)}px) translate(${align},-50%)`;
+    }
+  }
+  const captionOf = () => node('p', !data.waiting.length ? (data.questions ? `${data.questions} ${data.questions === 1 ? 'question' : 'questions'} for you` : data.mode === 'manual' ? 'Asking you every time' : 'Nothing needs you') : `${data.waiting.length} ${data.waiting.length === 1 ? 'needs' : 'need'} your OK`, 'map-caption');
+  function agentLabel(row, ends) {
+    const name = node(row.known ? 'button' : 'span', row.name, 'map-agent'); name.dataset.key = 'agent:' + row.id; name.title = row.name;
+    if (row.known) {
+      const list = ids => ids.map(id => ends.find(service => service.id === id).label).join(', ') || 'nothing';
+      name.setAttribute('aria-label', `${row.name}. May use without asking: ${list(row.passes)}. Asks first: ${list(row.asks)}.`);
+      name.addEventListener('click', () => onAgent(row.id));
+    }
+    return name;
+  }
+  function requestLabel(item, row) {
+    const label = node('button', undefined, 'map-request'); label.dataset.id = item.id; label.dataset.key = 'request:' + item.id;
+    label.append(node('span', `${row.name}: `, 'unseen'), node('span', requestName(item.credential)), node('time', timeLeft(item.expires_at)));
+    label.setAttribute('aria-pressed', String(item.id === data.current));
+    label.addEventListener('click', () => onRequest(item.id));
+    return label;
+  }
+  function serviceLabelOf(service, small, short = small) {
+    const item = node('div', undefined, 'map-service' + (service.connected ? '' : ' faded'));
+    const [id, account] = service.id.split('.'), name = account ? serviceLabel(id) : service.label;
+    if (LOGOS[id]) item.append(logo(id));
+    const label = node('span', short ? name.replace('Google ', '') : name); item.append(label);
+    if (account) { const own = node('small', account, 'map-account'); own.title = account; label.append(' ', own); }
+    if (!service.connected) label.append(' ', node('small', small ? 'Off' : 'Not connected'));
+    return item;
+  }
+  function addMore(hidden) {
+    if (!hidden) return;
+    const more = node('button', `${hidden} more ${hidden === 1 ? 'agent' : 'agents'}`, 'map-more'); more.dataset.key = 'more';
+    more.addEventListener('click', () => { everyone = true; draw(); }); target.append(more);
+  }
+  const addEmpty = rows => { if (!rows.length) target.append(node('p', data.known ? 'No agents yet. Add one under Agents.' : data.known === false ? 'What your agents may do could not be loaded.' : '', 'map-empty')); };
+  const refocus = key => { if (key) (target.querySelector(`button[data-key="${CSS.escape(key)}"]`) || target).focus({preventScroll: true}); };
+
+  function draw(now = false) {
+    if (!data?.agents || !data.waiting || world === undefined) return;
+    if (world) {
+      target.classList.add('deep');
+      if (!target.clientWidth) { stale = true; return; }
+      const planned = plan(), all = doors(planned), small = target.clientWidth < 520;
+      if (all.lanes.length <= (small ? MOST_DOORS / 2 : MOST_DOORS) && all.ends.length < 8 && all.rows.length < 8 && all.waiting.every(item => item.place < MOST_IN_LINE)) { target.style.height = ''; drawDeep(all, planned, now); return; }
+    }
+    target.classList.remove('deep'); deep = false; placed = [];
     if (moving || !target.clientWidth) { stale = true; return; }
     stale = false;
     const focused = target.contains(document.activeElement) ? document.activeElement.dataset.key : null;
@@ -102,20 +212,15 @@ export function createMap(target, {onRequest, onAgent}) {
     const least = Math.max(needs.reduce((sum, need) => sum + need, 0) + top + bottom, ends.length * 72 + top + 12, 190);
     const height = Math.max(least, data.height || 0), spare = rows.length ? (height - top - bottom - needs.reduce((sum, need) => sum + need, 0)) / rows.length : 0;
     target.replaceChildren(drawing); drawing.replaceChildren(); target.style.height = height + 'px'; target.classList.toggle('small', small); lines = [];
-    const caption = node('p', !data.waiting.length ? (data.mode === 'manual' ? 'Asking you every time' : 'Nothing needs you') : `${data.waiting.length} ${data.waiting.length === 1 ? 'needs' : 'need'} your OK`, 'map-caption');
+    const caption = captionOf();
     caption.style.left = gate + 'px'; target.append(caption);
     const endY = {}; ends.forEach((service, i) => { endY[service.id] = top + (height - top - 12) * (i + .5) / ends.length; });
     const arrivals = {}, holes = [];
     let y = top + spare / 2;
     for (const [i, row] of rows.entries()) {
       const faded = data.selected && data.selected !== row.id ? ' faded' : '', trunk = y + 34 + (row.held.length ? full / 2 : 4);
-      const name = node(row.known ? 'button' : 'span', row.name, 'map-agent' + faded);
-      name.style.top = trunk - (row.held.length && small ? 38 : 34) + 'px'; name.style.maxWidth = gate - 40 + 'px'; name.dataset.key = 'agent:' + row.id;
-      if (row.known) {
-        const list = ids => ids.map(id => ends.find(service => service.id === id).label).join(', ') || 'nothing';
-        name.setAttribute('aria-label', `${row.name}. May use without asking: ${list(row.passes)}. Asks first: ${list(row.asks)}.`);
-        name.addEventListener('click', () => onAgent(row.id));
-      }
+      const name = agentLabel(row, ends); if (faded) name.classList.add('faded');
+      name.style.top = trunk - (row.held.length && small ? 38 : 34) + 'px'; name.style.maxWidth = gate - 40 + 'px';
       target.append(name);
       const start = (height, straight) => {
         const points = [[-4, trunk]];
@@ -149,29 +254,22 @@ export function createMap(target, {onRequest, onAgent}) {
     for (const line of lines) {
       line.paths = [line.before, ...(line.open ? line.after : [])].map(points => { const path = svg('path', {class: `map-line agent-${line.color}${line.faded}`}); drawing.append(path); return [path, points]; });
       if (line.item) {
-        const label = node('button', undefined, 'map-request'); label.dataset.id = line.item.id; label.dataset.key = 'request:' + line.item.id;
-        label.append(node('span', `${line.row.name}: `, 'unseen'), node('span', shown(waitingFor(line.item.credential) || (isRule(line.item.credential) ? 'Change your rules' : quoted(line.item.credential)))), node('time', timeLeft(line.item.expires_at)));
-        label.setAttribute('aria-pressed', String(line.item.id === data.current));
+        const label = requestLabel(line.item, line.row);
+        label.classList.add('agent-' + line.color);
         label.style.top = line.y + 'px'; label.style.right = wide - gate + 'px'; label.style.maxWidth = gate - (small ? 34 : 70) + 'px';
         if (line.faded) label.classList.add('faded');
-        label.addEventListener('click', () => onRequest(line.item.id)); target.append(label);
+        target.append(label);
         line.label = label; line.room = label.offsetWidth;
       }
       shape(line);
     }
     for (const service of ends) {
-      const item = node('div', undefined, 'map-service' + (service.connected ? '' : ' faded'));
-      const [id, account] = service.id.split('.'), name = account ? serviceLabel(id) : service.label;
-      if (LOGOS[id]) item.append(logo(id));
-      const label = node('span', small ? name.replace('Google ', '') : name); item.append(label);
-      if (account) { const own = node('small', account, 'map-account'); own.title = account; label.append(' ', own); }
-      if (!service.connected) label.append(' ', node('small', small ? 'Off' : 'Not connected'));
+      const item = serviceLabelOf(service, small);
       item.style.top = endY[service.id] + 'px'; item.style.left = right + (small ? 6 : 0) + 'px'; target.append(item);
     }
-    if (hidden) { const more = node('button', `${hidden} more ${hidden === 1 ? 'agent' : 'agents'}`, 'map-more'); more.dataset.key = 'more'; more.addEventListener('click', () => { everyone = true; draw(); }); target.append(more); }
-    if (!rows.length) target.append(node('p', data.known ? 'No agents yet. Add one under Agents.' : data.known === false ? 'What your agents may do could not be loaded.' : '', 'map-empty'));
+    addMore(hidden); addEmpty(rows);
     drawGate();
-    if (focused) (target.querySelector(`button[data-key="${CSS.escape(focused)}"]`) || target).focus({preventScroll: true});
+    refocus(focused);
   }
   const swollen = line => x => THIN + (area.full - THIN) * ease(area.gate - line.room - Math.min(SWELL, area.gate / 4), area.gate - line.room, x);
   function shape(line, width = line.item ? swollen(line) : () => THIN) { for (const [path, points] of line.paths) path.setAttribute('d', outline(points, width)); }
@@ -195,6 +293,7 @@ export function createMap(target, {onRequest, onAgent}) {
 
   // Show the answer: an approved request goes through the gate, a rejected one drains back.
   function answer(id, approved) {
+    if (deep) { if (!still.matches && !document.hidden) { target.querySelector(`.map-request[data-id="${CSS.escape(id)}"]`)?.remove(); world.answer(id, approved); } return; }
     const line = lines.find(item => item.item?.id === id);
     if (!line || moving || still.matches || document.hidden || !target.clientWidth) return;
     line.label.remove(); const {gate, full, edge} = area, before = swollen(line);
@@ -211,24 +310,30 @@ export function createMap(target, {onRequest, onAgent}) {
   }
   // Returns whether it moved. An agent just used access it already has. Anything the operator had to approve does not pass through an open gap.
   function used(agent, resource) {
+    if (deep) {
+      const {rows, ends} = plan(), all = doors({rows, ends}), row = rows.find(item => item.id === agent), end = resource.split(':')[0], lane = all.lanes.find(item => item.agent === agent && item.open && item.ends.includes(end));
+      if (!lane || row.access[resource] !== 'allow' || world.moving || still.matches || document.hidden) return false;
+      world.use(lane.key, end, row.color); return true;
+    }
     const line = lines.find(item => item.open && item.row.id === agent), at = line?.to.indexOf(resource.split(':')[0]);
     if (!line || at < 0 || line.row.access[resource] !== 'allow' || moving || still.matches || document.hidden) return false;
     const paths = [line.paths[0], line.paths[at + 1]];
     run(1800, t => { const middle = -60 + t * (area.edge + 120); for (const [path, points] of paths) path.setAttribute('d', outline(points, x => THIN + 12 * Math.exp(-(((x - middle) / 34) ** 2)))); });
     return true;
   }
-  let measured = 0;
-  new ResizeObserver(() => { if (target.clientWidth !== measured) { measured = target.clientWidth; draw(); } }).observe(target);
+  let measured = '';
+  new ResizeObserver(() => { const now = deep ? target.clientWidth + 'x' + target.clientHeight : String(target.clientWidth); if (now !== measured) { measured = now; draw(); } }).observe(target);
   return {
     answer, used,
     update(next) {
       data = {...data, ...next};
       if (!data.agents || !data.waiting) return;
-      const key = JSON.stringify([data.agents, data.services, data.known, data.mode, data.waiting, data.current, data.selected, data.height, data.onlyWaiting]);
+      const key = JSON.stringify([data.agents, data.services, data.known, data.mode, data.waiting, data.current, data.selected, data.height, data.onlyWaiting, data.room, data.questions]);
       // Access that changed or went away must not stay until a movement ends.
       const accessKey = JSON.stringify([data.agents, data.services, data.known, data.mode]);
-      if (accessKey !== shownAccess) { shownAccess = accessKey; era++; moving = 0; }
-      if (key !== drawn) { drawn = key; draw(); }
+      const changed = accessKey !== shownAccess;
+      if (changed) { shownAccess = accessKey; era++; moving = 0; }
+      if (key !== drawn) { drawn = key; draw(changed); }
       target.querySelectorAll('.map-request').forEach(label => { const item = data.waiting.find(row => row.id === label.dataset.id), text = timeLeft(item?.expires_at); if (label.lastChild.textContent !== text) label.lastChild.textContent = text; });
     },
   };

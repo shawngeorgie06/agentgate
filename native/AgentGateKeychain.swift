@@ -106,6 +106,12 @@ final class Delegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = menu
         if arguments.first == "setup" || readSecret(account) == nil { setup() } else { openApp() }
     }
+    // A click on the Dock icon, or opening the app again, while it is already running.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard settings != nil, NSApp.modalWindow == nil else { return true }
+        if readSecret(account) == nil { setup() } else { openApp() }
+        return false
+    }
     @objc func setup() {
         let a = NSAlert(); a.messageText = "Save AgentGate unlock in macOS Keychain?"
         a.informativeText = "Enter your existing AgentGate master password. Saving it lets AgentGate run after login without Terminal. It stays in your Mac’s login Keychain."

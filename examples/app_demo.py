@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import base64
 import datetime
+import json
 import sys
 import tempfile
 from email.message import EmailMessage
@@ -52,19 +53,83 @@ class DemoService:
     def send(self, **kwargs): return SimpleNamespace(execute=lambda: {'id':'demo-sent'})
 
 
+RULES = '''policies:
+  - {name: scout-reads-mail, agent: scout, credential: "gmail:read", auto_approve: true}
+  - {name: scout-reads-calendar, agent: scout, credential: "calendar:read", auto_approve: true}
+  - {name: planner-reads-calendar, agent: planner, credential: "calendar:read", auto_approve: true}
+  - {name: scout-asks, agent: scout, credential: "gmail:*", auto_approve: false, escalate: true}
+  - {name: planner-asks, agent: planner, credential: "calendar:*", auto_approve: false, escalate: true}
+  - {name: fixer-asks, agent: fixer, credential: "github:*", auto_approve: false, escalate: true}
+  - {name: archivist-asks, agent: archivist, credential: "gmail:read", auto_approve: false, escalate: true}
+'''
+
+
+def sample_requests():
+    friday = datetime.date.today() + datetime.timedelta(days=(4 - datetime.date.today().weekday()) % 7 or 7)
+    event = {'summary': 'Design review', 'location': 'Room 3', 'attendees': [{'email': 'maya@example.test'}, {'email': 'leo@example.test'}],
+             **{key: {'dateTime': f'{friday}T{at}:00-05:00', 'timeZone': 'America/New_York'} for key, at in (('start', '11:00'), ('end', '11:45'))}}
+    return [
+        ('scout', 'gmail:send', {'from': ['sample@example.test'], 'to': ['maya@example.test'], 'subject': 'Friday demo: two times that work', 'parts': [{'type': 'text/plain',
+            'content': 'Hi Maya,\n\nThanks for the quick reply. Friday works on our side at 10:00 or 2:30, and the call should take about half an hour.\n\nTell me which time suits you and I will send the invite.'}],
+            'attachments': [{'filename': 'agenda.pdf', 'type': 'application/pdf'}]}),
+        ('planner', 'calendar:write', {'account': 'sample@example.test', 'calendar_id': 'primary', 'event': event}),
+        ('fixer', 'github:write', {'comment': {'owner': 'example', 'repo': 'website', 'number': 214, 'account': 'sample', 'url': 'https://github.com/example/website/issues/214',
+            'body': 'I can reproduce this on a phone. The menu listens for a click, but the page below it stops the tap first.\n\nMoving the listener to the header fixes it.'}}),
+        ('archivist', 'gmail:read', None),
+    ]
+
+
+def start_tour(api):
+    """Several sample agents with jobs, requests that keep coming, and access being used. Nothing approved here does anything."""
+    broker = api.broker
+
+    async def access(query, real=api.access):
+        shown = await real(query)
+        return {**shown, 'services': [{**service, 'connected': True} for service in shown['services']]}
+    api.get['access'] = access
+    for name in ('scout', 'planner', 'fixer', 'archivist'):
+        broker.agent_registry.register(name)
+    jobs = broker.jobs
+    job = jobs.start('scout', 'Check if the website needs a release', 'Read only. Say what is merged but not released.')['job_id']
+    jobs.ask('scout', job, 'Should an agent prepare the release next?', 'Yes, because one fix is not in any release yet.')
+    jobs.finish('scout', job, 'done', [{'text': 'One fix is merged but not in any release.'}], 'I did not build it.')
+    jobs.start('fixer', 'Fix the flaky login test', 'One pull request, no merging.')
+
+    async def ask(wait, agent, credential, details):
+        await asyncio.sleep(wait)
+        while True:
+            await broker.approvals.submit(agent, credential, 280, json.dumps(details) if details else None)
+            await asyncio.sleep(15)
+
+    async def use():
+        while True:
+            await asyncio.sleep(14)
+            await api.tools.execute('scout', 'gmail:read', 'search', query='in:inbox')
+    api.tour = [asyncio.create_task(work) for work in (use(), *(ask(4 + 3 * i, *item) for i, item in enumerate(sample_requests())))]
+
+
 def main():
     parser = argparse.ArgumentParser(); parser.add_argument('--port', type=int, default=8766); parser.add_argument('--no-open', action='store_true')
+    parser.add_argument('--tour', action='store_true', help='add more sample agents, jobs and requests that keep coming')
     args = parser.parse_args()
     fake = DemoService()
     # Override provider creation only in this sample-data process.
     original = module.Gmail.__init__
     def init(self, store, service_factory=None, **options): original(self, store, service_factory=lambda: fake, **options)
     module.Gmail.__init__ = init
+    if args.tour:
+        from broker import dashboard
+        api = dashboard.OperatorApi
+
+        def touring(*positional, **named):
+            made = api(*positional, **named); start_tour(made)
+            return made
+        dashboard.OperatorApi = touring
     with tempfile.TemporaryDirectory(prefix='agentgate-app-demo-') as directory:
         root = Path(directory)
         for name in ('agent-token', 'operator-token'): create_token_file(str(root/name))
         policies = root/'policies.yaml'
-        policies.write_text('policies:\n  - name: demo\n    agent: agentgate-local\n    credential: "*"\n    auto_approve: true\n')
+        policies.write_text('policies:\n  - name: demo\n    agent: agentgate-local\n    credential: "*"\n    auto_approve: true\n' if not args.tour else RULES)
         config = Config.from_env({'POLICIES_PATH':str(policies),'STATE_PATH':str(root/'mode.json'),
                                  'LOGS_PATH':str(root/'audit.log'),'CREDENTIALS_PATH':str(root/'credentials.json'),
                                  'AGENTGATE_MASTER_PASSWORD':'demo-only','ESCALATION_TIMEOUT_SECONDS':'180'})

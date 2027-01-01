@@ -536,7 +536,7 @@ async def test_a_notification_opens_the_page_once_without_the_key(tmp_path):
             # The same link again opens nothing in a window without the key.
             other = await (await app.page.context.browser.new_context()).new_page()
             await other.goto(link)
-            await expect(other.locator('#notice')).to_contain_text('operator launcher')
+            await expect(other.locator('#notice')).to_contain_text('This window is locked')
             assert await other.evaluate("sessionStorage.getItem('agentgate-operator')") is None
             assert (await client.post(f'{base}/api/open', headers={'X-AgentGate-Open': f'{code}.{proof}'})).status_code == 401
 
@@ -651,7 +651,7 @@ async def test_every_waiting_request_can_be_chosen_on_the_map(tmp_path):
         await expect(app.page.locator('.map-agent')).to_have_count(8)
         await expect(app.page.locator('#map')).to_be_focused()
         # Read aloud, each button also says who asks.
-        await app.page.get_by_role('button', name='agent-6: “key-6”').click()
+        await app.page.locator('#map').get_by_role('button', name='agent-6: “key-6”').click()
         await expect(app.page.locator('#approval-card')).to_contain_text('key-6')
         for task in waiting:
             task.cancel()
@@ -821,12 +821,14 @@ async def test_waiting_requests_can_be_reviewed_with_the_keyboard_and_without_th
         await page.locator('.map-request', has_text='second-key').press('Enter')
         await expect(card).to_contain_text('second-key')
         await expect(card.locator('h2')).to_be_focused()
-        await expect(page.locator('#queue')).to_contain_text('2 requests are waiting.')
-        await page.click('#queue-next')
+        await expect(page.locator('#queue-count')).to_have_text('2 requests are waiting.')
+        tabs = page.locator('#queue button')
+        await expect(tabs.nth(1)).to_have_attribute('aria-pressed', 'true')
+        await page.get_by_role('group', name='Waiting requests', exact=True).get_by_role('button', name='local-agent: “first-key”').press('Enter')
         await expect(card).to_contain_text('first-key')
         await expect(card.locator('h2')).to_be_focused()
         await page.get_by_role('button', name='Reject').click()
-        await expect(page.locator('#queue-next')).to_be_hidden()
+        await expect(tabs).to_have_count(1)
         await expect(page.get_by_role('status').filter(has_text='1 request is waiting.')).to_have_count(1)
         await expect(card).to_contain_text('second-key')
         for task in waiting:
@@ -1135,6 +1137,7 @@ async def test_a_jobs_question_is_answered_and_its_claims_stand_apart_from_what_
         jobs.save_checks(job_id, [{'verdict': 'problem', 'text': 'repo #7 was not found.'}, None], pending=False, settled=True)
         page = app.page
         await expect(page.locator('#jobs-badge')).to_have_text('1')
+        await expect(page.locator('.map-caption')).to_have_text('1 question for you')
         await page.click('.nav-item[data-view=jobs]')
         job = page.locator('.job')
         await expect(page.locator('.job-questions .said .question')).to_have_text('Blue or red?')
@@ -1237,3 +1240,95 @@ async def test_a_request_left_by_a_job_is_approved_later(tmp_path, width):
         await page.click('text=Remove from this list')
         await expect(page.locator('#jobs-view .empty')).to_be_visible()
         assert app.broker.approvals.pending_count() == 0
+
+
+# The test browser draws 3D in software, which the app refuses by its name.
+GRAPHICS_CHIP = """() => {
+    const read = WebGL2RenderingContext.prototype.getParameter;
+    WebGL2RenderingContext.prototype.getParameter = function (what) { return what === 37446 ? 'A real one' : read.call(this, what); };
+}"""
+
+
+@asynccontextmanager
+async def opened_in_3d(tmp_path, **options):
+    async with opened_app(tmp_path, **options) as app:
+        await app.page.add_init_script(f'({GRAPHICS_CHIP})()')
+        await app.page.emulate_media(reduced_motion='reduce')  # movement is slow without a graphics chip
+        await app.page.set_viewport_size({'width': options.get('width', 1000), 'height': 620})
+        await app.page.reload()
+        await expect(app.page.locator('#map canvas')).to_be_attached(timeout=20000)
+        app.page.set_default_timeout(20000)
+        yield app
+
+
+async def test_in_3d_doors_requests_and_access_follow_what_is_true(tmp_path):
+    async with opened_in_3d(tmp_path) as app:
+        page, card, slow = app.page, app.page.locator('#approval-card'), {'timeout': 20000}
+        doors, labels = page.locator('.map-door'), page.locator('.map-request')
+        # Reading mail needs no question, and the rest has a door of its own.
+        await expect(doors).to_have_text(['Open', 'Asks'], **slow)
+        await expect(page.locator('.map-agent')).to_have_attribute('aria-label', 'local-agent. May use without asking: Gmail. Asks first: Gmail.')
+        waiting = [asyncio.create_task(app.broker.approvals.submit('local-agent', name, 90)) for name in ('gmail:send', 'a-key')]
+        await expect(labels).to_have_count(2, **slow)
+        await expect(doors).to_have_text(['Open'], **slow)
+        await expect(page.locator('.map-service', has_text='API keys')).to_be_visible(**slow)
+        # A label opens its request and answers nothing.
+        await page.locator('#map').get_by_role('button', name='local-agent: “a-key”').press('Enter')
+        await expect(card).to_contain_text('a-key', **slow)
+        await expect(card.locator('h2')).to_be_focused(**slow)
+        assert not any(task.done() for task in waiting)
+        await card.get_by_role('button', name='Approve access').click()
+        assert await asyncio.wait_for(waiting[1], 20) is True
+        await expect(labels).to_have_count(1, **slow)
+        # Every door closes at once in "ask every time", and nothing is claimed while the access is unknown.
+        app.broker.set_mode('manual')
+        assert await asyncio.wait_for(waiting[0], 20) is False
+        await expect(doors).to_have_text(['Asks'], **slow)
+        await page.route('**/api/*', lambda route: route.abort())
+        await expect(doors).to_have_count(0, **slow)
+        await page.unroute_all(behavior='wait')
+
+
+async def test_too_much_for_3d_is_drawn_flat(tmp_path):
+    async with opened_in_3d(tmp_path) as app:
+        waiting = [asyncio.create_task(app.broker.approvals.submit('local-agent', f'key-{number}', 90)) for number in range(5)]
+        await expect(app.page.locator('.map-request')).to_have_count(5, timeout=20000)
+        await expect(app.page.locator('.map-gate').first).to_be_attached(timeout=20000)
+        await expect(app.page.locator('#map canvas')).to_have_count(0)
+        for task in waiting:
+            task.cancel()
+        await asyncio.gather(*waiting, return_exceptions=True)
+        await expect(app.page.locator('#map canvas')).to_have_count(1, timeout=20000)
+
+
+async def test_losing_the_graphics_leaves_a_working_flat_map(tmp_path):
+    async with opened_in_3d(tmp_path) as app:
+        await app.page.evaluate("document.querySelector('#map canvas').getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()")
+        await expect(app.page.locator('.map-gate')).to_have_count(2, timeout=20000)
+        await expect(app.page.locator('#map canvas')).to_have_count(0)
+
+
+async def test_in_3d_a_movement_ends_and_never_delays_access_that_went_away(tmp_path):
+    async with opened_app(tmp_path) as app:
+        assert await app.page.evaluate("""async () => {
+            // Everything but the painting itself, which is slow without a graphics chip.
+            for (const name of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced']) WebGL2RenderingContext.prototype[name] = () => {};
+            const real = HTMLCanvasElement.prototype.getContext;
+            HTMLCanvasElement.prototype.getContext = function (kind, options) { return real.call(this, kind, {...options, failIfMajorPerformanceCaveat: false}); };
+            const {createWorld} = await import('/app/world.js'), canvas = document.createElement('canvas');
+            const world = createWorld(canvas, {colors: {0: '#0a9a5c'}, dark: false, still: () => false, onFrame() {}, onLost() {}});
+            const plan = (open, ids) => ({rows: [{id: 'a', color: '0'}], ends: [{id: 'gmail'}],
+                lanes: [...(open ? [{key: 'open', agent: 'a', ends: ['gmail'], open: true}] : []), ...(ids.length ? [{key: 'ask', agent: 'a', ends: ['gmail'], open: false}] : [])],
+                waiting: ids.map((id, place) => ({id, lane: 'ask', end: 'gmail', color: '0', place}))});
+            const settled = async () => { const end = performance.now() + 9000; while (world.moving && performance.now() < end) await new Promise(done => setTimeout(done, 50)); return !world.moving; };
+            const out = [];
+            world.size(300, 200, {x: 10, y: 10, w: 280, h: 180}); world.set(plan(true, ['x', 'y']));
+            world.answer('x', true); world.set(plan(true, ['y']));
+            out.push(world.moving, await settled());
+            world.answer('y', false); world.set(plan(true, []));
+            out.push(world.moving && !!world.doorAt('ask'), await settled());  // its door stays until it has left
+            await new Promise(done => setTimeout(done, 100)); out.push(!world.doorAt('ask'), !!world.doorAt('open'));
+            world.use('open', 'gmail', '0'); world.set(plan(false, []), true);
+            out.push(!world.moving, !world.doorAt('open'));
+            return out;
+        }""") == [True] * 8

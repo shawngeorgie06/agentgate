@@ -43,7 +43,7 @@ def create_dashboard(mcp_app, broker, tools: GmailTools, operator_token: str, *,
         name = request.path_params.get('asset', 'index.html')
         # Named here, because Python does not know every one of these types on every system.
         kind = ASSET_TYPES.get(Path(name).suffix)
-        if not re.fullmatch(r'[a-z-]+\.[a-z0-9]+', name) or kind is None or not (ASSETS / name).is_file():
+        if not re.fullmatch(r'[a-z-]+(\.[a-z0-9]+)+', name) or kind is None or not (ASSETS / name).is_file():
             return JSONResponse({'ok': False}, status_code=404)
         return FileResponse(ASSETS / name, media_type=kind, headers={
             'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',

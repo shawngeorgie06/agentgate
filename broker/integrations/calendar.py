@@ -120,7 +120,7 @@ def _text(value: object, label: str, *, maximum: int, required: bool = False, si
 
 
 def validate_calendar_id(value: object) -> str:
-    if not isinstance(value, str) or not value or len(value) > 256 or any(c.isspace() or ord(c) < 32 for c in value):
+    if not isinstance(value, str) or not value or len(value) > 256 or not all('!' <= c <= '~' for c in value):
         raise CalendarError('calendar_id must be a calendar ID such as "primary".')
     return value
 

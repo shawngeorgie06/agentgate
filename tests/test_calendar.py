@@ -194,6 +194,8 @@ def test_reads_send_bounded_requests_and_return_safe_fields():
     ('events', {'time_min': '2026-01-01', 'time_max': '2026-01-02'}),
     ('events', {'time_min': '2026-01-01T00:00:00Z', 'time_max': '2026-01-02T00:00:00Z', 'limit': 101}),
     ('events', {'time_min': '2026-01-01T00:00:00Z', 'time_max': '2026-01-02T00:00:00Z', 'calendar_id': 'a b'}),
+    *(('events', {'time_min': '2026-01-01T00:00:00Z', 'time_max': '2026-01-02T00:00:00Z', 'calendar_id': name})
+      for name in ('team1\ufe0f@example.test', 'te\u0430m@example.test', 'team\x7f@example.test')),
     ('freebusy', {'time_min': '2026-01-01T00:00:00Z', 'time_max': '2026-03-15T00:00:00Z'}),
     ('freebusy', {'time_min': '2026-01-01T00:00:00Z', 'time_max': '2026-01-02T00:00:00Z', 'calendar_ids': []}),
     ('calendars', {'limit': 0}),

@@ -245,6 +245,7 @@ class OperatorApi:
                              'expires_at': item.expires_at} for item in waiting],
                 'pending': {'id': pending.request_id, 'agent': pending.agent,
                             'credential': pending.credential, 'expires_at': pending.expires_at,
+                            'job': pending.hold.job if pending.hold else None,
                             'account': self.account_of(pending), 'preview': details} if pending else None}
 
     def _job_questions(self):
@@ -266,6 +267,7 @@ class OperatorApi:
 
     async def remove_job(self, payload):
         await self._change_jobs(404, 'remove', payload.get('job_id'))
+        self.broker.held.forget(payload['job_id'])
         return {'removed': True}
 
     async def _change_jobs(self, refusal, method, *arguments):

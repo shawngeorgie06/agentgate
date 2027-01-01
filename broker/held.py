@@ -1,0 +1,100 @@
+"""Changes an agent asks for in a job, kept for the owner while the agent goes on.
+
+They run the ordinary tools, so the same checks and the same approval apply. Only the waiting differs: for up to a
+day, and without the agent. Nothing here can approve anything, and what was waiting ends when AgentGate stops.
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import json
+import sqlite3
+import sys
+
+from pydantic import ValidationError
+
+from broker.approval import Hold, holding
+from broker.jobs import JobError, to_the_end
+
+# Changes that the owner must always approve, and whose result an agent does not need to go on.
+CAN_WAIT = ('gmail.send_draft', 'github.create_issue', 'github.create_comment', 'calendar.create_event',
+            'calendar.change_event', 'calendar.cancel_event', 'calendar.answer_invitation')
+HOLD_FOR = dt.timedelta(hours=24)
+MAX_HELD = 10  # of one agent
+ARGUMENTS_LIMIT = 200_000
+SAVE_TRIES, SAVE_AGAIN = 5, 5.0
+
+
+class HeldRequests:
+    def __init__(self, mcp, broker):
+        self._mcp, self._broker = mcp, broker
+        self._tasks = {}  # task -> its hold; the event loop keeps no reference of its own
+
+    async def request(self, agent: str, job_id, tool, arguments) -> dict:
+        """Run one tool whose approval may wait. Returns as soon as it waits, or with the result if it does not."""
+        if tool not in CAN_WAIT:
+            raise JobError('This tool cannot wait for the owner. These can: ' + ', '.join(CAN_WAIT) + '.')
+        if not isinstance(arguments, dict) or 'agent' in arguments:
+            raise JobError("arguments must be an object with the tool's own arguments, without agent.")
+        try:
+            arguments = json.loads(json.dumps(arguments))  # a copy that nobody can change
+        except (TypeError, ValueError):
+            raise JobError('arguments must be JSON data.') from None
+        if len(json.dumps(arguments)) > ARGUMENTS_LIMIT:
+            raise JobError('arguments are too long.')
+        return await to_the_end(self._start(agent, job_id, tool, arguments))
+
+    async def _start(self, agent, job_id, tool, arguments):
+        if sum(hold.agent == agent for hold in self._tasks.values()) >= MAX_HELD:
+            raise JobError('Too many of your requests are still waiting for the owner. Go on without this one.')
+        jobs = self._broker.jobs
+        hold = Hold(agent=agent, job_id=job_id, until=dt.datetime.now(dt.timezone.utc) + HOLD_FOR)
+        work = asyncio.create_task(self._carry_out(jobs, hold, tool, arguments))
+        self._tasks[work] = hold
+        work.add_done_callback(self._ended)
+        asked = asyncio.create_task(hold.asked.wait())
+        try:
+            await asyncio.wait({work, asked}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            asked.cancel()
+        if work.done():
+            return work.result()
+        return {'request_id': hold.request_id, 'status': 'waiting', 'until': hold.until.isoformat(timespec='seconds')}
+
+    def _ended(self, work):
+        self._tasks.pop(work, None)
+        if not work.cancelled():
+            work.exception()  # seen, so that asyncio does not log its text when nobody waits for it any more
+
+    async def _carry_out(self, jobs, hold, tool, arguments):
+        hold.request_id, hold.job = await asyncio.to_thread(jobs.hold, hold.agent, hold.job_id, tool)
+        holding.set(hold)  # only in this task
+        try:
+            result = (await (await self._mcp.get_tool(tool)).run(arguments)).structured_content
+            if not isinstance(result, dict):
+                raise TypeError()
+        except ValidationError:
+            result = {'ok': False, 'reason': f'The arguments do not fit {tool}.'}
+        except Exception:  # its text may hold anything
+            result = {'ok': False, 'reason': 'The request failed.' + (
+                ' The result may be uncertain; check before asking again.' if hold.answer == 'approved' else '')}
+        status = 'done' if result.get('ok') is True else hold.answer if hold.answer in ('refused', 'expired') else 'failed'
+        await self._save(jobs, hold, status, result)
+        return {'request_id': hold.request_id, 'status': status, 'result': result}
+
+    async def _save(self, jobs, hold, status, result):
+        for _ in range(SAVE_TRIES):
+            try:
+                return await asyncio.to_thread(jobs.end_request, hold.request_id, status, result)
+            except (sqlite3.Error, ValueError):
+                await asyncio.sleep(SAVE_AGAIN)
+        print('[AgentGate] the result of a request that waited could not be saved; see Activity.', file=sys.stderr)
+
+    def forget(self, job_id) -> None:
+        """The owner removed the job, so what it still asks for is refused."""
+        for hold in self._tasks.values():
+            if hold.job_id == job_id:
+                hold.dropped = True
+        for request in self._broker.approvals.waiting():
+            if request.hold is not None and request.hold.job_id == job_id:
+                self._broker.approvals.resolve(request, False)

@@ -131,3 +131,33 @@ async def test_real_session_and_pending_send_fail_after_operator_revocation(tmp_
         rows=[json.loads(line) for line in (tmp_path/'audit.log').read_text().splitlines()]
         sends=[r['decision'] for r in rows if r['credential_requested']=='gmail:send']
         assert 'denied' in sends and 'completed' not in sends
+
+
+@pytest.mark.asyncio
+async def test_a_held_request_outlives_the_agents_connection_but_not_its_identity(tmp_path):
+    async with server(tmp_path) as (base, _reader, writer, operator, _registry):
+        headers = {'Authorization': 'Bearer ' + operator}
+
+        async def post(path, values):
+            return await asyncio.to_thread(requests.post, base + path, headers=headers, json=values, timeout=5)
+
+        async def waiting():
+            return (await asyncio.to_thread(requests.get, base + '/api/status', headers=headers, timeout=2)).json()['data']['pending']
+        async with Client(base + '/mcp', auth=writer, timeout=10) as client:
+            job_id = (await client.call_tool('jobs.start', {'title': 'Night work'})).data['data']['job_id']
+            for draft in ('draft-1', 'draft-2'):
+                left = await client.call_tool('jobs.request', {'job_id': job_id, 'tool': 'gmail.send_draft', 'arguments': {'draft_id': draft}})
+                assert left.data['data']['status'] == 'waiting'
+        assert (await post('/api/approval', {'id': (await waiting())['id'], 'approved': True})).json()['ok']
+        async with Client(base + '/mcp', auth=writer, timeout=10) as client:
+            async with asyncio.timeout(5):
+                while True:
+                    first, second = (await client.call_tool('jobs.list', {'job_id': job_id})).data['data'][0]['requests']
+                    if first['status'] != 'waiting':
+                        break
+                    await asyncio.sleep(.02)
+        assert first['status'] == 'done' and first['result']['ok'] and second['status'] == 'waiting'
+        assert (await post('/api/agent-revoke', {'id': 'writer'})).json()['ok']
+        assert await waiting() is None
+        job, = (await asyncio.to_thread(requests.get, base + '/api/jobs', headers=headers, timeout=2)).json()['data']['jobs']
+        assert job['requests'][1]['status'] in ('waiting', 'refused')  # saved a moment later

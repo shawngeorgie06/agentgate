@@ -1,0 +1,166 @@
+"""Requests from a job that wait for the owner while the agent goes on."""
+import asyncio
+import datetime as dt
+from contextlib import asynccontextmanager
+
+import pytest
+from fastmcp import Client
+
+from broker.agent_registry import AgentRegistry
+from broker.approval import ApprovalQueue, Hold, holding
+from broker.held import MAX_HELD
+from broker.jobs import Jobs, summary
+from broker.notifier import describe
+from tests.test_dashboard import dashboard, pending
+
+SEND = {'tool': 'gmail.send_draft', 'arguments': {'draft_id': 'draft-1'}}
+
+
+class World:
+    """One agent with a job on a broker with sample mail."""
+
+    def __init__(self, parts, agent, tmp_path):
+        self.client, self.broker, self.service, *_ = parts
+        self.agent = agent
+        self.broker.jobs = self.jobs = Jobs(AgentRegistry(tmp_path / 'agents.sqlite3'))
+
+    async def call(self, name, /, **values):
+        return (await self.agent.call_tool(name, values)).data
+
+    async def start(self):
+        return (await self.call('jobs.start', title='Night work'))['data']['job_id']
+
+    async def answer(self, approved):
+        request = self.broker.approvals.get_pending()
+        return await self.client.post('/api/approval', json={'id': request.request_id, 'approved': approved})
+
+    async def ended(self, job_id):
+        for _ in range(300):
+            request, = (await self.call('jobs.list', job_id=job_id))['data'][0]['requests']
+            if request['status'] != 'waiting':
+                return request
+            await asyncio.sleep(0.01)
+        raise AssertionError('the request did not end')
+
+
+@asynccontextmanager
+async def opened(tmp_path):
+    async with dashboard(tmp_path) as parts:
+        async with Client(parts[4]) as agent:
+            yield World(parts, agent, tmp_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('approve', [True, False])
+async def test_the_agent_goes_on_and_nothing_is_sent_before_the_owner_approves(tmp_path, approve):
+    async with opened(tmp_path) as world:
+        job_id = await world.start()
+        answer = await world.call('jobs.request', job_id=job_id, **SEND)
+        assert answer['ok'] and answer['data']['status'] == 'waiting'
+        await world.call('jobs.finish', job_id=job_id, outcome='done', results=[])  # the agent ends, the request stays
+        status = (await world.client.get('/api/status')).json()['data']
+        assert status['pending']['job'] == 'Night work' and status['pending']['preview']['to'] == ['recipient@example.test']
+        left = dt.datetime.fromisoformat(status['pending']['expires_at']) - dt.datetime.now(dt.timezone.utc)
+        assert dt.timedelta(hours=23) < left <= dt.timedelta(hours=24)
+        sends = lambda: [call for call in world.service.calls if call[1] == 'send']
+        assert sends() == []
+        assert (await world.answer(approve)).status_code == 200
+        request = await world.ended(job_id)
+        assert request['status'] == ('done' if approve else 'refused') and request['result']['ok'] is approve
+        assert len(sends()) == int(approve)
+        job, = (await world.client.get('/api/jobs')).json()['data']['jobs']
+        assert job['requests'][0]['status'] == request['status']
+
+
+@pytest.mark.asyncio
+async def test_only_changes_that_always_ask_can_wait_and_only_in_an_own_job(tmp_path):
+    async with opened(tmp_path) as world:
+        job_id = await world.start()
+        for values in ({'tool': 'gmail.read', 'arguments': {}}, {'tool': 'jobs.request', 'arguments': {}},
+                       {'tool': 'credential.request', 'arguments': {'credential': 'x'}}, {'tool': 'policy.add', 'arguments': {}},
+                       {**SEND, 'arguments': {'draft_id': 'draft-1', 'agent': 'other'}}, {**SEND, 'arguments': {'nonsense': 1}}):
+            assert (await world.call('jobs.request', job_id=job_id, **values))['ok'] is False
+        assert (await world.call('jobs.request', job_id='unknown', **SEND))['ok'] is False
+        await world.call('jobs.finish', job_id=job_id, outcome='done', results=[])
+        assert (await world.call('jobs.request', job_id=job_id, **SEND))['ok'] is False
+        assert world.broker.approvals.pending_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_a_changed_mode_or_a_removed_job_ends_what_waits(tmp_path):
+    async with opened(tmp_path) as world:
+        job_id = await world.start()
+        await world.call('jobs.request', job_id=job_id, **SEND)
+        world.broker.toggle_mode()
+        assert (await world.ended(job_id))['status'] == 'refused'
+        second = await world.start()
+        answer = await world.call('jobs.request', job_id=second, **SEND)
+        for _ in range(2):  # in MANUAL mode opening the draft is asked first
+            if world.broker.approvals.get_pending().credential == 'gmail:draft':
+                await world.answer(True)
+                await pending(world.broker)
+        assert answer['ok'] and world.broker.approvals.pending_count() == 1
+        assert (await world.client.post('/api/job-remove', json={'job_id': second})).status_code == 200
+        assert world.broker.approvals.pending_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_one_agent_cannot_leave_requests_without_end(tmp_path):
+    async with opened(tmp_path) as world:
+        job_id = await world.start()
+        world.broker.held._tasks.update({asyncio.create_task(asyncio.sleep(0.5)): Hold('local-agent', job_id, None) for _ in range(MAX_HELD)})
+        answer = await world.call('jobs.request', job_id=job_id, **SEND)
+        assert answer['ok'] is False and 'Too many' in answer['reason']
+
+
+def test_what_waited_ends_when_agentgate_starts_again(tmp_path):
+    registry = AgentRegistry(tmp_path / 'agents.sqlite3')
+    jobs = Jobs(registry)
+    job_id = jobs.start('helper', 'T', '')['job_id']
+    jobs.hold('helper', job_id, 'gmail.send_draft')
+    assert Jobs(registry).for_agent('helper')[0]['requests'][0]['status'] == 'stopped'
+
+
+@pytest.mark.asyncio
+async def test_a_held_request_runs_out_by_the_clock_and_comes_after_the_others(monkeypatch):
+    queue = ApprovalQueue()
+    hold = Hold('helper', 'job', dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=0.3), job='T')
+
+    async def held():
+        holding.set(hold)
+        return await queue.submit('helper', 'gmail:send', timeout=0.01)
+    waiting = asyncio.create_task(held())
+    await hold.asked.wait()
+    await asyncio.sleep(0.05)
+    assert not waiting.done()  # the usual limit does not apply
+    other = asyncio.create_task(queue.submit('helper', 'github:write', timeout=5))
+    await asyncio.sleep(0)
+    assert [request.credential for request in queue.waiting()] == ['github:write', 'gmail:send']
+    assert 'Answer by' not in describe([queue.waiting()[1]])
+    with pytest.raises(asyncio.TimeoutError):
+        await waiting
+    assert hold.answer == 'expired'
+    queue.resolve(queue.get_pending(), False)
+    assert await other is False
+
+
+@pytest.mark.asyncio
+async def test_a_request_past_its_time_cannot_be_approved_after_the_computer_slept(monkeypatch):
+    queue = ApprovalQueue()
+    hold = Hold('helper', 'job', dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1))
+
+    async def held():
+        holding.set(hold)
+        return await queue.submit('helper', 'gmail:send')
+    waiting = asyncio.create_task(held())
+    await hold.asked.wait()
+    request = queue.get_pending()
+    hold.until = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=1)  # as if it had slept past it
+    assert queue.find(request.request_id) is None and queue.get_pending() is None
+    waiting.cancel()
+
+
+def test_the_summary_says_what_waits_for_approval():
+    job = {'title': 'T', 'agent': 'a', 'status': 'done', 'questions': [], 'checks': None, 'results': [],
+           'requests': [{'status': 'waiting'}, {'status': 'done'}]}
+    assert 'Waits for your approval: 1 request.' in summary([job])

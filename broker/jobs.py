@@ -20,6 +20,7 @@ from broker.imessage_wording import _LINK, one_line
 
 MAX_WORKING = 20
 MAX_QUESTIONS = 10
+MAX_REQUESTS = 30
 MAX_OPEN_QUESTIONS = 50  # of one agent, over all its jobs
 MAX_RESULTS = 10
 KEEP_FINISHED = 200
@@ -64,6 +65,10 @@ class JobError(ValueError):
 
 def _stamp(value: dt.datetime) -> str:
     return value.astimezone(dt.timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+
+
+def daytime(now: dt.datetime, zone=None) -> bool:
+    return FIRST_HOUR <= now.astimezone(zone).hour < LAST_HOUR
 
 
 def _when(value: str) -> dt.datetime:
@@ -114,6 +119,11 @@ class Jobs:
             conn.execute("""CREATE TABLE IF NOT EXISTS job_questions (
                 id TEXT PRIMARY KEY, job_id TEXT NOT NULL, text TEXT NOT NULL, suggestion TEXT NOT NULL,
                 asked_at TEXT NOT NULL, answer TEXT, answered_at TEXT)""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS job_requests (
+                id TEXT PRIMARY KEY, job_id TEXT NOT NULL, tool TEXT NOT NULL, status TEXT NOT NULL,
+                asked_at TEXT NOT NULL, ended_at TEXT, result TEXT)""")
+            # They wait in memory only, so none is left from before. No answer never means yes.
+            conn.execute("UPDATE job_requests SET status='stopped', ended_at=? WHERE status='waiting'", (_stamp(self.clock()),))
             conn.execute('CREATE TABLE IF NOT EXISTS job_texts (only_row INTEGER PRIMARY KEY CHECK (only_row=1), chat_id INTEGER)')
             row = conn.execute('SELECT chat_id FROM job_texts').fetchone()
             # Kept in memory, because the app asks every second or two and may never wait for the file.
@@ -147,7 +157,10 @@ class Jobs:
                 'not_checked': row['not_checked'], 'checks': json.loads(row['checks']) if row['checks'] else None,
                 'pending': bool(row['pending']), 'settled': bool(row['settled']),
                 'questions': [{key: item[key] for key in ('id', 'text', 'suggestion', 'asked_at', 'answer', 'answered_at')}
-                              for item in questions]}
+                              for item in questions],
+                'requests': [{**{key: item[key] for key in ('id', 'tool', 'status', 'asked_at', 'ended_at')},
+                              'result': json.loads(item['result']) if item['result'] else None}
+                             for item in conn.execute('SELECT * FROM job_requests WHERE job_id=? ORDER BY asked_at, rowid', (row['id'],))]}
 
     def _mine(self, conn, agent: str, job_id, *, working: bool = True):
         row = conn.execute('SELECT * FROM jobs WHERE id=? AND agent_id=?', (job_id if isinstance(job_id, str) else '', agent)).fetchone()
@@ -169,11 +182,29 @@ class Jobs:
                          (job_id, agent, title, goal, now, now))
             old = [row['id'] for row in conn.execute(
                 """SELECT id FROM jobs WHERE status!='working' AND id NOT IN (SELECT job_id FROM job_questions WHERE answer IS NULL)
+                   AND id NOT IN (SELECT job_id FROM job_requests WHERE status='waiting')
                    ORDER BY MAX(finished_at, COALESCE((SELECT MAX(answered_at) FROM job_questions WHERE job_id=jobs.id), '')) DESC,
                    rowid DESC LIMIT -1 OFFSET ?""", (KEEP_FINISHED,))]  # the agent has still to read a new answer
             for item in old:
                 self._delete(conn, item)
         return {'job_id': job_id}
+
+    def hold(self, agent: str, job_id, tool: str) -> tuple[str, str]:
+        """Note a change that is about to wait for the owner. Returns its id and the job's title."""
+        now, request_id = _stamp(self.clock()), secrets.token_urlsafe(9)
+        with self._open() as conn:
+            row = self._mine(conn, agent, job_id)
+            if conn.execute('SELECT COUNT(*) FROM job_requests WHERE job_id=?', (row['id'],)).fetchone()[0] >= MAX_REQUESTS:
+                raise JobError('This job already has the most requests it can have.')
+            conn.execute("INSERT INTO job_requests (id, job_id, tool, status, asked_at) VALUES (?, ?, ?, 'waiting', ?)",
+                         (request_id, row['id'], tool, now))
+            conn.execute('UPDATE jobs SET active_at=? WHERE id=?', (now, row['id']))
+        return request_id, row['title']
+
+    def end_request(self, request_id: str, status: str, result: dict) -> None:
+        with self._open() as conn:
+            conn.execute('UPDATE job_requests SET status=?, result=?, ended_at=? WHERE id=?',
+                         (status, json.dumps(result), _stamp(self.clock()), request_id))
 
     def ask(self, agent: str, job_id, question, suggestion) -> dict:
         question = _text(question, 'question', TEXT_LIMIT)
@@ -211,7 +242,9 @@ class Jobs:
                 (agent, MAX_WORKING + 20)).fetchall()
             jobs = [self._job(conn, row) for row in rows]
         return [{'job_id': job['id'], **{key: job[key] for key in ('title', 'goal', 'status', 'started_at', 'finished_at')},
-                 'questions': [{key: item[key] for key in ('text', 'suggestion', 'answer')} for item in job['questions']]}
+                 'questions': [{key: item[key] for key in ('text', 'suggestion', 'answer')} for item in job['questions']],
+                 'requests': [{'request_id': item['id'], **{key: item[key] for key in ('tool', 'status', 'result')}}
+                              for item in job['requests']]}
                 for job in jobs]
 
     # --- what the owner sees and does ----------------------------------------------
@@ -234,6 +267,7 @@ class Jobs:
     @staticmethod
     def _delete(conn, job_id) -> int:
         conn.execute('DELETE FROM job_questions WHERE job_id=?', (job_id,))
+        conn.execute('DELETE FROM job_requests WHERE job_id=?', (job_id,))
         return conn.execute('DELETE FROM jobs WHERE id=?', (job_id,)).rowcount
 
     def remove(self, job_id) -> None:
@@ -266,7 +300,7 @@ class Jobs:
         self._not_told.clear()
 
     def daytime(self, zone=None) -> bool:
-        return FIRST_HOUR <= self.clock().astimezone(zone).hour < LAST_HOUR
+        return daytime(self.clock(), zone)
 
     def next_summary(self, zone=None) -> tuple[list[str], str] | None:
         """The text that is due now, with the jobs in it. Call ``mark_told`` just before sending it."""
@@ -349,6 +383,9 @@ def summary(jobs: list[dict], working: int = 0) -> str:
         if not checks:
             lines.append('Not checked yet.' if any(item['pull_request'] for item in job['results']) else 'Nothing AgentGate can check.')
         lines += [f'Asks you: {_quote(question["text"], 160)}' for question in job['questions'] if question['answer'] is None][:3]
+        waiting = sum(item['status'] == 'waiting' for item in job.get('requests', ()))
+        if waiting:
+            lines.append(f'Waits for your approval: {waiting} request{"" if waiting == 1 else "s"}.')
     if len(jobs) > SUMMARY_JOBS:
         lines += ['', f'And {len(jobs) - SUMMARY_JOBS} more.']
     lines += ['', 'Answer and see the rest in AgentGate → Jobs.']
@@ -514,7 +551,8 @@ def register_job_tools(mcp, broker, *, identity_resolver) -> None:
         if jobs is None:
             return {'ok': False, 'reason': 'Jobs are not available on this broker.'}
         async def do():
-            data = await asyncio.to_thread(getattr(jobs, method), resolved, *arguments)
+            data = await (broker.held.request(resolved, *arguments) if method == 'request'
+                          else asyncio.to_thread(getattr(jobs, method), resolved, *arguments))
             if method != 'for_agent':
                 broker.audit.log_applied(agent=resolved, credential_requested=f'job:{method}', policy_matched='jobs',
                                          decision='completed', mode='jobs', token_expiry=None)
@@ -549,6 +587,19 @@ def register_job_tools(mcp, broker, *, identity_resolver) -> None:
         Ask only what the owner has to decide, and say what you would do. Look for the answer with jobs.list.
         """
         return await act(agent, 'ask', job_id, question, suggestion)
+
+    @mcp.tool(name='jobs.request')
+    async def request(job_id: str, tool: str, arguments: dict, agent: str | None = None) -> dict:
+        """Ask for a change that the owner must approve, and go on without waiting. Use it when they may be away or asleep.
+
+        tool is one of gmail.send_draft, github.create_issue, github.create_comment, calendar.create_event,
+        calendar.change_event, calendar.cancel_event and calendar.answer_invitation, with that tool's own arguments.
+        It waits for up to 24 hours. Nothing happens before the owner approves. Look for the result with jobs.list.
+        """
+        answer = await act(agent, 'request', job_id, tool, arguments)
+        if answer['ok'] and answer['data']['status'] not in ('waiting', 'done'):  # it ended before the owner was asked
+            return {'ok': False, 'reason': answer['data']['result'].get('reason') or 'The request failed.'}
+        return answer
 
     @mcp.tool(name='jobs.finish')
     async def finish(job_id: str, outcome: str, results: list[dict], not_checked: str = '', agent: str | None = None) -> dict:

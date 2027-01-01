@@ -2583,3 +2583,28 @@ async def test_a_summary_that_night_overtakes_waits_for_the_morning(tmp_path, re
     jobs.daytime = lambda zone=None: True
     assert jobs.next_summary() is not None
     await service.stop()
+
+
+async def test_a_request_that_can_wait_is_not_texted_at_night(tmp_path, registry, monkeypatch):
+    from broker.approval import Hold, holding
+    world, clock = FakeWorld(), Clock()
+    service, queue = await approvals_on(tmp_path, world, clock, registry)
+    day = [False]
+    monkeypatch.setattr(svc, 'daytime', lambda _now: day[0])
+
+    async def held():
+        holding.set(Hold('helper', 'job', clock() + dt.timedelta(days=36500)))
+        return await queue.submit('helper', 'gmail:send', details=email_details())
+    waiting = asyncio.create_task(held())
+    await asyncio.sleep(0.05)
+    assert queue.pending_count() == 1 and service._unannounced() is None
+    other = await submit(queue, 'gmail:read', None)  # one that cannot wait still comes
+    await wait_until(lambda: len(approval_texts(world)) == 1)
+    queue.resolve(queue.get_pending(), False)
+    await other
+    day[0] = True
+    queue.arrived.set()
+    await wait_until(lambda: len(approval_texts(world)) == 2)
+    queue.resolve(queue.get_pending(), False)
+    assert await waiting is False
+    await service.stop()

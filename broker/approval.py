@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import datetime
 import secrets
 from collections import deque
@@ -19,6 +20,24 @@ def issue_token(ttl_minutes: int, now: datetime.datetime | None = None) -> tuple
 MAX_PENDING_PER_AGENT = 20
 
 
+@dataclass(eq=False)
+class Hold:
+    """A request from a job that may wait for the owner without its agent."""
+    agent: str
+    job_id: str
+    until: datetime.datetime
+    job: str = ''  # its title, in the agent's words
+    request_id: str = ''
+    asked: asyncio.Event = field(default_factory=asyncio.Event)
+    answer: str | None = None  # approved, refused or expired, once the owner was asked
+    dropped: bool = False  # the owner removed the job
+
+
+# Set only in the task that carries out a held request, so every approval inside it waits as long.
+holding: contextvars.ContextVar[Hold | None] = contextvars.ContextVar('holding', default=None)
+CLOCK_CHECK_SECONDS = 30
+
+
 class ApprovalQueueFull(Exception):
     """This agent already has too many requests waiting for the operator."""
 
@@ -32,6 +51,7 @@ class PendingRequest:
     approval_code: str = field(default_factory=lambda: secrets.token_hex(3))
     expires_at: str | None = None  # UTC; None waits indefinitely
     connected: bool = False  # an action on a connected account, not a stored key that an agent names freely
+    hold: Hold | None = None
     future: "asyncio.Future[bool] | None" = field(default=None)  # set in submit
 
 
@@ -44,22 +64,28 @@ class ApprovalQueue:
         self, agent: str, credential: str, timeout: float | None = None,
         details: str | None = None, connected: bool = False
     ) -> bool:
-        if agent != 'operator' and sum(
-                1 for r in self._queue if r.agent == agent and not r.future.done()) >= MAX_PENDING_PER_AGENT:
+        hold = holding.get()
+        # Counted apart, so that what waits for the morning does not use up the places for now.
+        if agent != 'operator' and sum(1 for r in self._queue if r.agent == agent and (r.hold is None) == (hold is None)
+                                       and not r.future.done()) >= MAX_PENDING_PER_AGENT:
             raise ApprovalQueueFull()
         loop = asyncio.get_running_loop()
         expires_at = None
-        if timeout is not None:
+        if hold is not None:
+            expires_at = hold.until.isoformat(timespec='seconds')
+        elif timeout is not None:
             expires_at = (datetime.datetime.now(datetime.timezone.utc)
                           + datetime.timedelta(seconds=timeout)).isoformat(timespec='seconds')
         req = PendingRequest(agent=agent, credential=credential, details=details, expires_at=expires_at,
-                             connected=connected, future=loop.create_future())
+                             connected=connected, hold=hold, future=loop.create_future())
         # Any waiting request can be answered by its code, so no two may share one.
         while any(req.approval_code == other.approval_code for other in self._queue):
             req.approval_code = secrets.token_hex(3)
         self._queue.append(req)
         self.arrived.set()
         try:
+            if hold is not None:
+                return await self._wait_held(req)
             if timeout is None:
                 return await req.future
             async with asyncio.timeout(timeout):
@@ -67,9 +93,27 @@ class ApprovalQueue:
         finally:
             self._remove(req)
 
+    @staticmethod
+    async def _wait_held(req: PendingRequest) -> bool:
+        """By the clock on the wall: a timer stands still while the computer sleeps, and would run out too late."""
+        hold = req.hold
+        if hold.dropped:
+            hold.answer = 'refused'
+            return False
+        hold.asked.set()
+        while (left := (hold.until - datetime.datetime.now(datetime.timezone.utc)).total_seconds()) > 0:
+            await asyncio.wait({req.future}, timeout=min(left, CLOCK_CHECK_SECONDS))
+            if req.future.done():
+                hold.answer = 'approved' if req.future.result() else 'refused'
+                return req.future.result()
+        hold.answer = 'expired'
+        raise asyncio.TimeoutError()
+
     def waiting(self) -> list[PendingRequest]:
-        """Every undecided request, oldest first."""
-        return [req for req in self._queue if not req.future.done()]
+        """Every undecided request, oldest first. Those that can wait for the morning come after the others."""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        undecided = [req for req in self._queue if not req.future.done() and (req.hold is None or now < req.hold.until)]
+        return sorted(undecided, key=lambda req: req.hold is not None)
 
     def get_pending(self) -> PendingRequest | None:
         return next(iter(self.waiting()), None)

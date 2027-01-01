@@ -2,6 +2,11 @@ import {node, shown} from './message.js';
 
 const SAYS = {working: 'is working on it', done: 'says it is done', stuck: 'says it is stuck'};
 const FOUND = {ok: 'Confirmed', problem: 'Look at this', unknown: 'Not confirmed'};
+const ASKED = {'gmail.send_draft': 'Send an email', 'github.create_issue': 'Create a GitHub issue', 'github.create_comment': 'Comment on GitHub',
+  'calendar.create_event': 'Add a calendar event', 'calendar.change_event': 'Change a calendar event', 'calendar.cancel_event': 'Cancel a calendar event',
+  'calendar.answer_invitation': 'Answer an invitation'};
+const ENDED = {waiting: ['Waiting', 'Answer it in Approvals.'], done: ['Done', ''], refused: ['Refused', ''], expired: ['No answer in time', 'Nothing was sent.'],
+  failed: ['Did not work', ''], stopped: ['Ended', 'AgentGate stopped before this had a result. Look in Activity if you had approved it.']};
 const when = value => new Date(value).toLocaleString(undefined, {weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
 
 const loads = new WeakMap();
@@ -84,6 +89,11 @@ export async function renderJobs(container, api, {notice, colorOf}) {
       else found.append(node('b', result.pull_request ? 'Checking…' : 'Its word only'), result.pull_request ? '' : ' There is nothing here AgentGate can look up.');
       item.append(found); card.append(item);
     });
+    for (const request of job.requests) {
+      const [state, more] = ENDED[request.status], line = node('p', undefined, 'asked-for');
+      line.append(ASKED[request.tool] || request.tool, ': ', node('b', state, 'asked-' + request.status), more || request.status === 'failed' ? ' ' + (more || shown(request.result?.reason || '')) : '');
+      card.append(line);
+    }
     if (job.status !== 'working' && job.not_checked) card.append(said('It did not check', job.not_checked));
     for (const question of job.questions.filter(item => item.answer !== null)) {
       card.append(said('It asked', question.text), said('You answered', question.answer));
@@ -91,7 +101,7 @@ export async function renderJobs(container, api, {notice, colorOf}) {
     const remove = node('button', 'Remove from this list', 'quiet'); remove.type = 'button';
     remove.addEventListener('click', async () => {
       remove.disabled = true;
-      try { await post('job-remove', {job_id: job.id}); await load(); notice('Removed from the list. This does not stop the agent.'); }
+      try { await post('job-remove', {job_id: job.id}); await load(); notice('Removed from the list. This does not stop the agent.' + (job.requests.some(item => item.status === 'waiting') ? ' What it was still asking for is refused.' : '')); }
       catch (e) { notice(e.message, true); remove.disabled = false; }
     });
     card.append(remove);

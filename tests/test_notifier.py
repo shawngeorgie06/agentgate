@@ -360,3 +360,26 @@ def test_the_real_notification_app_builds_and_refuses_bad_input(tmp_path):
             assert subprocess.run([program, *arguments], input=text, capture_output=True, timeout=30).returncode == 2
     finally:  # so that macOS does not keep this copy beside the owner's own app
         subprocess.run([LSREGISTER, '-u', str(app)], capture_output=True, timeout=30)
+
+
+async def test_a_request_that_can_wait_is_quiet_at_night(folder, monkeypatch):
+    import datetime as dt
+    from broker.approval import Hold, holding
+    day = [False]
+    monkeypatch.setattr(module, 'daytime', lambda _now: day[0])
+    queue = ApprovalQueue()
+
+    async def held():
+        holding.set(Hold('reader', 'job', dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=9)))
+        return await queue.submit('reader', 'gmail:send')
+    waiting = asyncio.create_task(held())
+    notifier = make(folder, queue)
+    await notifier.enable()
+    await until(lambda: notifier.status()['enabled'])
+    await asyncio.sleep(0.3)
+    assert queue.pending_count() == 1 and calls(folder, 'post') == []
+    day[0] = True
+    await until(lambda: calls(folder, 'post'))
+    queue.resolve(queue.get_pending(), False)
+    assert await waiting is False
+    await notifier.disable()

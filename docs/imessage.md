@@ -148,7 +148,7 @@ A code is offered only when the text shows everything the request would send. Ag
 
 Body lines are always prefixed with `> `, so agent text cannot pose as the trusted lines. Double quotes in a subject or title are left out of the text.
 
-Approvals wait for your answer. With the background service, they wait 300 seconds (`ESCALATION_TIMEOUT_SECONDS=300` in its definition) and are then denied. If you run the broker with `--app` yourself, the wait follows your `ESCALATION_TIMEOUT_SECONDS` setting, and `0` waits indefinitely. A start without a terminal, or with the Keychain helper, requires a positive value. See [Approval modes](../README.md#approval-modes).
+Approvals wait for your answer. A request an agent left with its [job](jobs.md#requests-that-wait) waits for up to 24 hours and is not texted between 10 at night and 8 in the morning. For all others, with the background service, the wait is 300 seconds (`ESCALATION_TIMEOUT_SECONDS=300` in its definition), after which they are denied. If you run the broker with `--app` yourself, the wait follows your `ESCALATION_TIMEOUT_SECONDS` setting, and `0` waits indefinitely. A start without a terminal, or with the Keychain helper, requires a positive value. See [Approval modes](../README.md#approval-modes).
 
 ## Troubleshooting
 

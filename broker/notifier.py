@@ -17,6 +17,7 @@ from pathlib import Path
 from broker.helper_env import minimal_helper_env
 from broker.imessage_approval_text import invisible
 from broker.imessage_bridge import MessagesBridgeError, verify_helper
+from broker.jobs import daytime
 from broker.services import base_and_account
 
 SETTINGS_FILE = 'notifications.json'
@@ -84,7 +85,7 @@ def describe(waiting) -> str:
         wants = f'{wants[:-1]} ({account}).'
     wants = wants or 'asks for access. Open AgentGate to see to what.'
     text = f'{_plain(newest.agent)} {wants}'
-    expiring = [request for request in waiting if request.expires_at is not None]
+    expiring = [request for request in waiting if request.expires_at is not None and request.hold is None]
     first = min(expiring, key=lambda request: request.expires_at, default=None)
     if len(waiting) > 1:
         return f'{len(waiting)} requests are waiting. Newest: {text}' + (f' The first expires at {_until(first)}.' if first else '')
@@ -185,7 +186,10 @@ class MacNotifier:
         shown, told, alerted = None, set(), -self._alert_gap
         while self._enabled or shown != '':
             # The owner started these in the app, so they are already looking at it.
-            waiting = [request for request in self._approvals.waiting() if request.agent != 'operator'] if self._enabled else []
+            # One that can wait for the morning is not worth waking anybody for.
+            night = not daytime(dt.datetime.now(dt.timezone.utc))
+            waiting = [request for request in self._approvals.waiting()
+                       if request.agent != 'operator' and not (night and request.hold is not None)] if self._enabled else []
             ids, text, now = {request.request_id for request in waiting}, describe(waiting), time.monotonic()
             told &= ids
             # Within the gap a new request updates the text quietly; its alert follows with any others.

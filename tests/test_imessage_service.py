@@ -2733,3 +2733,22 @@ async def test_a_damaged_jobs_file_does_not_end_the_connection(tmp_path, registr
     await asyncio.sleep(0.2)
     assert service.status()['connected'] is True and service.status()['error'] is None and service._announcing is connection
     await service.stop()
+
+
+async def test_an_answer_sent_while_job_texts_were_off_does_not_count_when_it_comes_late(tmp_path, registry, monkeypatch):
+    from broker.jobs import Jobs
+    service, world, clock, jobs, code = await asked_by_text(tmp_path, registry, monkeypatch)
+    await service.disable_summaries()
+    clock.now += dt.timedelta(seconds=10)
+    late = event(clock, 900, f'answer {code} Red', guid='late')
+    clock.now += dt.timedelta(seconds=10)
+    await service.enable_summaries()
+    sent = len(world.sent)
+    world.queue.put_nowait(late)
+    await asyncio.sleep(0.1)
+    assert jobs.open_questions == 1 and len(world.sent) == sent
+    assert Jobs(registry, clock).texts_since == jobs.texts_since == clock.now  # a restart keeps it
+    world.queue.put_nowait(event(clock, 901, f'answer {code} Blue', guid='now'))
+    await wait_until(lambda: jobs.open_questions == 0)
+    assert jobs.all()[0]['questions'][0]['answer'] == 'Blue'
+    await service.stop()

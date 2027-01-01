@@ -52,7 +52,7 @@ You can also answer from the [summary text](#one-text). Reply with the code besi
 answer 3fa9c1 Keep the old name
 ```
 
-`/agent answer 3fa9c1 …` works too. AgentGate replies with the title of the job it saved the answer for. A question gets a code only if the text shows it and the agent's suggestion exactly as written. A long one, or one with a web address or line breaks, has to be answered on the Jobs page. Anyone who can send from your Apple ID into that chat can answer.
+`/agent answer 3fa9c1 …` works too. AgentGate replies with the title of the job it saved the answer for. A question gets a code only if the text shows it and the agent's suggestion exactly as written. A long one, or one with a web address or line breaks, has to be answered on the Jobs page. An answer counts only if **Text me when jobs finish** was on when you sent it. Anyone who can send from your Apple ID into that chat can answer.
 
 ## Requests that wait
 

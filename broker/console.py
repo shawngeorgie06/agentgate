@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import select
 import os
 import json
@@ -59,7 +60,7 @@ def _show(terminal: Terminal, pending, count: int, coded: bool):
 async def console_loop(broker: Broker, terminal: Terminal) -> None:
     terminal.write('[AgentGate] s: toggle approval mode | k: next waiting request | q: quit\n')
     prompted, answered = None, False  # the request on screen, and whether it was answered here
-    yes, gone = None, set()  # what approves it, and what approved those before it since the last line
+    yes, gone = None, collections.deque(maxlen=50)  # what approves it, and what approved those before it
     lapsed = False  # a request left the screen unanswered, and a line begun for it may still come
     shown, told = set(), set()  # waiting requests that were on screen, and those that were announced
 
@@ -78,7 +79,8 @@ async def console_loop(broker: Broker, terminal: Terminal) -> None:
         pending = prompted if prompted in waiting else next(iter(waiting), None)
         if pending is not prompted:
             if prompted is not None:
-                gone, lapsed = (gone if lapsed else set()) | {yes}, lapsed or not answered
+                gone.append(yes)
+                lapsed = lapsed or not answered
             prompted, answered = pending, False
             if pending is not None:
                 show(pending, len(waiting))
@@ -93,7 +95,7 @@ async def console_loop(broker: Broker, terminal: Terminal) -> None:
             line = terminal.readline()
             if not line:
                 return
-            command, lapsed = line.strip().lower(), False
+            command, late, lapsed = line.strip().lower(), lapsed, False
             if command in ('q', 'quit', 'exit'):
                 return
             if command == 's':
@@ -109,7 +111,7 @@ async def console_loop(broker: Broker, terminal: Terminal) -> None:
                 answered = broker.approvals.resolve(pending, True)
                 if not answered:
                     terminal.write(TOO_LATE)
-            elif command in gone:
+            elif command in gone and (command != 'y' or late):  # a bare y may only be short for the code on screen
                 terminal.write(TOO_LATE)
             else:
                 terminal.write('[AgentGate] use the displayed approval command, n to deny, k for the next request, s for mode, q to quit\n')

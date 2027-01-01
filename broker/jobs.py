@@ -128,13 +128,14 @@ class Jobs:
             # They wait in memory only, so none is left from before. No answer never means yes.
             conn.execute("UPDATE job_requests SET status='stopped', ended_at=?, result=? WHERE status='waiting'",
                          (_stamp(self.clock()), json.dumps({'ok': False, 'reason': STOPPED})))
-            conn.execute('CREATE TABLE IF NOT EXISTS job_texts (only_row INTEGER PRIMARY KEY CHECK (only_row=1), chat_id INTEGER)')
-            row = conn.execute('SELECT chat_id FROM job_texts').fetchone()
+            conn.execute('CREATE TABLE IF NOT EXISTS job_texts (only_row INTEGER PRIMARY KEY CHECK (only_row=1), chat_id INTEGER, since TEXT)')
+            row = conn.execute('SELECT chat_id, since FROM job_texts').fetchone()
             # Kept in memory, because the app asks every second or two and may never wait for the file.
             self.open_questions = self._count(conn)
         self._asking = threading.Lock()
         # Which chat gets the summaries. Not in the iMessage settings, which an older AgentGate must be able to read.
         self.text_chat = row['chat_id'] if row else None
+        self.texts_since = _when(row['since']) if row else None  # when that was last turned on or off
 
     def _open(self, write: bool = True):
         return _Transaction(self._file, write)
@@ -316,11 +317,12 @@ class Jobs:
         """Turn the summaries on for one chat, or off. Jobs that finished before are not news."""
         if chat_id is not None and chat_id == self.text_chat:
             return  # on already, so a text that is still to come stays so
+        since = self.clock().astimezone(dt.timezone.utc)
         with self._open() as conn:
             if chat_id is not None:
                 conn.execute("UPDATE jobs SET told=1 WHERE status!='working'")
-            conn.execute('INSERT OR REPLACE INTO job_texts VALUES (1, ?)', (chat_id,))
-        self.text_chat = chat_id
+            conn.execute('INSERT OR REPLACE INTO job_texts VALUES (1, ?, ?)', (chat_id, since.isoformat()))
+        self.text_chat, self.texts_since = chat_id, since
         self._not_told.clear()
 
     def daytime(self, zone=None) -> bool:

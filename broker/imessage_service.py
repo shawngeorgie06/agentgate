@@ -309,6 +309,10 @@ class IMessageService:
         paired = self._paired()
         return self._jobs is not None and paired is not None and self._jobs.text_chat == paired['chat_id']
 
+    def _may_answer(self, date):
+        """Whether job texts are on, and were when this was sent. The helper can be late with a text from before."""
+        return self._summaries_on() and not self._turning_off and date is not None and date > self._jobs.texts_since
+
     async def _choose_text_chat(self, chat_id, then=None):
         """Save it, and do ``then`` before any other choice can be saved."""
         pairing = self._pairings
@@ -779,17 +783,17 @@ class IMessageService:
                     await self._approval_reply(bridge, chat_id, identity, approval)
                 continue
             answer = parse_answer(event, chat_id)
-            if answer is not None and self._summaries_on():
+            if answer is not None and self._may_answer(answer[2]):
                 if not self._agent_active(agent_id):
                     raise _Halt(ERR_REVOKED)
                 message_id, rowid, date, code, words = answer
                 if self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
-                    answers.put_nowait((message_id, code, words))  # the jobs file may be busy, and an approval must not wait for it
+                    answers.put_nowait((message_id, date, code, words))  # the jobs file may be busy, and an approval must not wait for it
 
     async def _save_answers(self, bridge, agent_id, answers):
         """Save the owner's answers to questions of jobs. An answer is only text for the agent and approves nothing."""
         while True:
-            message_id, code, words = await answers.get()
+            message_id, date, code, words = await answers.get()
             verdict = self._answer_limiter.admit(self._clock())
             if verdict != 'accept':
                 if verdict == 'notify':
@@ -802,7 +806,7 @@ class IMessageService:
             else:
                 try:
                     async with self._summary_lock:  # so that none is saved once job texts are off
-                        if self._turning_off or not self._summaries_on() or not self._agent_active(agent_id):
+                        if not self._may_answer(date) or not self._agent_active(agent_id):
                             self._ledger.mark_result(message_id, 'skipped')
                             continue
                         title = await _to_the_end(self._jobs.answer_by_code, code, words)

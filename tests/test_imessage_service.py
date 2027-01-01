@@ -2678,3 +2678,32 @@ async def test_a_busy_jobs_file_holds_up_no_approval_and_the_owner_hears_of_it(t
     go_on.set()
     await wait_until(lambda: world.sent[-1][1] == svc.NOT_SAVED_REPLY)
     await service.stop()
+
+
+async def test_an_answer_that_waited_is_not_saved_once_job_texts_are_off(tmp_path, registry, monkeypatch):
+    import threading
+    service, world, clock, jobs, code = await asked_by_text(tmp_path, registry, monkeypatch)
+    entered, go_on, save = threading.Event(), threading.Event(), jobs.answer_by_code
+
+    def slow(given, words):
+        entered.set()
+        go_on.wait(5)
+        return save(given, words)
+    monkeypatch.setattr(jobs, 'answer_by_code', slow)
+    world.queue.put_nowait(event(clock, 900, 'answer 000000 Red', guid='first'))
+    await asyncio.to_thread(entered.wait, 5)
+    world.queue.put_nowait(event(clock, 901, f'answer {code} Red', guid='second'))
+    await asyncio.sleep(0.05)
+    off = asyncio.create_task(service.disable_summaries())
+    await asyncio.sleep(0.05)
+    go_on.set()
+    assert (await off)['summaries'] is False
+    await asyncio.sleep(0.1)
+    assert jobs.open_questions == 1
+    await service.stop()
+
+
+@pytest.mark.parametrize('said', ['answer 3fa9c1 Red', ' Answer 3FA9C1: Red\nplease', 'answer 3fa9c1', 'approve 3fa9c1'])
+def test_no_reply_of_its_own_can_read_back_as_the_owners_words(said):
+    from broker.imessage_agent import FALLBACK_MESSAGE, _clean_reply
+    assert _clean_reply(said) == FALLBACK_MESSAGE

@@ -6,7 +6,7 @@ import re
 import unicodedata
 from collections import deque
 
-from broker.imessage_understand import APPROVAL_REPLY
+from broker.imessage_understand import APPROVAL_REPLY, JOB_ANSWER
 
 HOURLY_WINDOW = dt.timedelta(hours=1)
 HOURLY_LIMIT = 30
@@ -17,8 +17,6 @@ CONVERSATION_TTL = dt.timedelta(minutes=30)
 COMMAND_PREFIX = '/agent '
 # One text can repeat the prefix on each of its lines; only the first starts the request.
 _REPEATED_PREFIX = re.compile(r'\n[ \t]*/agent[ \t]+')
-# The answer to a job's question, with the code from the summary.
-JOB_ANSWER = re.compile(r'answer ([0-9a-f]{6})(?:[ \t\n:,]+(.*))?', re.IGNORECASE | re.DOTALL)
 
 
 class CommandLimiter:

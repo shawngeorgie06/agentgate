@@ -280,9 +280,10 @@ class Jobs:
         """Save the answer to the open question with this code. Returns its job's title."""
         answer = _text(answer, 'The answer', TEXT_LIMIT)
         with self._questions() as conn:
-            found = [row for row in conn.execute("""SELECT job_questions.id, title FROM job_questions JOIN jobs ON jobs.id=job_id
-                                                    WHERE answer IS NULL""") if answer_code(row['id']) == code]
-            if len(found) != 1:
+            # Answered ones count too: a late reply to one of those must not reach another with the same code.
+            found = [row for row in conn.execute('SELECT job_questions.id, title, answer FROM job_questions JOIN jobs ON jobs.id=job_id')
+                     if answer_code(row['id']) == code]
+            if len(found) != 1 or found[0]['answer'] is not None:
                 raise JobError('No open question matches that code. See AgentGate → Jobs.')
             conn.execute('UPDATE job_questions SET answer=?, answered_at=? WHERE id=?', (answer, _stamp(self.clock()), found[0]['id']))
         return found[0]['title']

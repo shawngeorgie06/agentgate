@@ -10,7 +10,7 @@ import json
 import re
 
 from broker.imessage_understand import (
-    ACTIONS, APPROVAL_REPLY, CONTROL, DRAFT_CANCEL, DRAFT_COMMAND, DRAFT_YES, MESSAGE_ID, OTHER_REQUEST,
+    ACTIONS, APPROVAL_REPLY, CONTROL, DRAFT_CANCEL, DRAFT_COMMAND, DRAFT_YES, JOB_ANSWER, MESSAGE_ID, OTHER_REQUEST,
     OTHER_REQUESTS, PATH_LIMIT, SAYING, TOPIC, Malformed, calendar_days, calendar_plan, day_range, day_start,
     email_words, github_plan, parse_args, plain_plan,
 )
@@ -124,8 +124,8 @@ def _with_waiting(text) -> str:
 
 def _clean_reply(answer) -> str:
     text = answer.strip() if isinstance(answer, str) else ''
-    # A reply sent from the self-chat would read back as an approval decision, so never send one.
-    if not text or text.lower().startswith('/agent') or APPROVAL_REPLY.fullmatch(text):
+    # A reply sent from the self-chat would read back as the owner's decision or answer, so never send one.
+    if not text or text.lower().startswith('/agent') or APPROVAL_REPLY.fullmatch(text) or JOB_ANSWER.fullmatch(text):
         return FALLBACK_MESSAGE
     return text[:REPLY_LIMIT]
 

@@ -745,7 +745,7 @@ class IMessageService:
             asyncio.create_task(self._work(bridge, agent_id, jobs)),
             asyncio.create_task(self._announce(bridge)),
             asyncio.create_task(self._summarize(bridge)),
-            asyncio.create_task(self._save_answers(bridge, answers)),
+            asyncio.create_task(self._save_answers(bridge, agent_id, answers)),
         }
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -786,7 +786,7 @@ class IMessageService:
                 if self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
                     answers.put_nowait((message_id, code, words))  # the jobs file may be busy, and an approval must not wait for it
 
-    async def _save_answers(self, bridge, answers):
+    async def _save_answers(self, bridge, agent_id, answers):
         """Save the owner's answers to questions of jobs. An answer is only text for the agent and approves nothing."""
         while True:
             message_id, code, words = await answers.get()
@@ -801,7 +801,11 @@ class IMessageService:
                 reply = NO_ANSWER_REPLY
             else:
                 try:
-                    title = await _to_the_end(self._jobs.answer_by_code, code, words)
+                    async with self._summary_lock:  # so that none is saved once job texts are off
+                        if self._turning_off or not self._summaries_on() or not self._agent_active(agent_id):
+                            self._ledger.mark_result(message_id, 'skipped')
+                            continue
+                        title = await _to_the_end(self._jobs.answer_by_code, code, words)
                     reply = f'Saved your answer for {quoted(title, 80)}.'
                     self._audit_operator('job:answer', 'imessage-jobs', 'completed')
                 except JobError as error:

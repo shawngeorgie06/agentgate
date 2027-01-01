@@ -109,6 +109,7 @@ class Jobs:
     def __init__(self, registry, clock=None):
         self._file = _JobsFile(registry.path.with_name('jobs.sqlite3'))
         self.clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
+        self._ended = {}  # results of requests that are not saved yet: id -> (status, result, time)
         self._not_told = set()  # jobs whose text was stopped after it was marked
         with self._open() as conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS jobs (
@@ -150,8 +151,7 @@ class Jobs:
     def _count(conn) -> int:
         return conn.execute('SELECT COUNT(*) FROM job_questions WHERE answer IS NULL').fetchone()[0]
 
-    @staticmethod
-    def _job(conn, row) -> dict:
+    def _job(self, conn, row) -> dict:
         questions = conn.execute('SELECT * FROM job_questions WHERE job_id=? ORDER BY asked_at, rowid', (row['id'],))
         return {'id': row['id'], 'agent': row['agent_id'], 'title': row['title'], 'goal': row['goal'],
                 'status': row['status'], 'started_at': row['started_at'], 'active_at': row['active_at'],
@@ -160,9 +160,15 @@ class Jobs:
                 'pending': bool(row['pending']), 'settled': bool(row['settled']),
                 'questions': [{key: item[key] for key in ('id', 'text', 'suggestion', 'asked_at', 'answer', 'answered_at')}
                               for item in questions],
-                'requests': [{**{key: item[key] for key in ('id', 'tool', 'status', 'asked_at', 'ended_at')},
-                              'result': json.loads(item['result']) if item['result'] else None}
-                             for item in conn.execute('SELECT * FROM job_requests WHERE job_id=? ORDER BY asked_at, rowid', (row['id'],))]}
+                'requests': [self._request(item) for item in conn.execute('SELECT * FROM job_requests WHERE job_id=? ORDER BY asked_at, rowid', (row['id'],))]}
+
+    def _request(self, item) -> dict:
+        request = {key: item[key] for key in ('id', 'tool', 'status', 'asked_at', 'ended_at')}
+        request['result'] = json.loads(item['result']) if item['result'] else None
+        ended = self._ended.get(item['id'])
+        if ended is not None:
+            request['status'], request['result'], request['ended_at'] = ended
+        return request
 
     def _mine(self, conn, agent: str, job_id, *, working: bool = True):
         row = conn.execute('SELECT * FROM jobs WHERE id=? AND agent_id=?', (job_id if isinstance(job_id, str) else '', agent)).fetchone()
@@ -204,9 +210,12 @@ class Jobs:
         return request_id, row['title']
 
     def end_request(self, request_id: str, status: str, result: dict) -> None:
+        """Shown at once, even if the file cannot be written yet. The caller then tries again."""
+        _, _, ended_at = self._ended.setdefault(request_id, (status, result, _stamp(self.clock())))
         with self._open() as conn:
             conn.execute('UPDATE job_requests SET status=?, result=?, ended_at=? WHERE id=?',
-                         (status, json.dumps(result), _stamp(self.clock()), request_id))
+                         (status, json.dumps(result), ended_at, request_id))
+        self._ended.pop(request_id, None)
 
     def ask(self, agent: str, job_id, question, suggestion) -> dict:
         question = _text(question, 'question', TEXT_LIMIT)

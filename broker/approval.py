@@ -38,6 +38,9 @@ class Hold:
     uncertain: bool = False  # the change went out, and nobody knows whether it was made
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
+    def over(self) -> bool:
+        return datetime.datetime.now(datetime.timezone.utc) >= self.until
+
     def drop(self) -> None:
         with self._lock:
             self.dropped = True
@@ -134,8 +137,7 @@ class ApprovalQueue:
 
     def waiting(self) -> list[PendingRequest]:
         """Every undecided request, oldest first. Those that can wait for the morning come after the others."""
-        now = datetime.datetime.now(datetime.timezone.utc)
-        undecided = [req for req in self._queue if not req.future.done() and (req.hold is None or now < req.hold.until)]
+        undecided = [req for req in self._queue if not req.future.done() and (req.hold is None or not req.hold.over())]
         return sorted(undecided, key=lambda req: req.hold is not None)
 
     def get_pending(self) -> PendingRequest | None:
@@ -151,6 +153,8 @@ class ApprovalQueue:
             pass
 
     def resolve(self, request: PendingRequest, approved: bool) -> None:
+        if approved and request.hold is not None and request.hold.over():
+            return  # answered too late, perhaps on a screen from before; its own wait ends it as expired
         if not request.future.done():
             request.future.set_result(approved)
         self._remove(request)

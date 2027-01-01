@@ -400,3 +400,34 @@ async def test_a_result_is_saved_as_soon_as_the_file_can_be_written_again(tmp_pa
         await world.answer(True)
         assert (await world.ended(job_id))['status'] == 'done'
         assert len(sends(world)) == 1 and capsys.readouterr().err.count('could not be saved yet') == 1
+
+
+@pytest.mark.asyncio
+async def test_an_answer_after_the_time_ran_out_is_not_a_yes(tmp_path):
+    async with opened(tmp_path) as world:
+        job_id = await world.start()
+        await world.call('jobs.request', job_id=job_id, **SEND)
+        shown = world.broker.approvals.get_pending()  # as a terminal that was waiting for its line holds it
+        now = dt.datetime.now(dt.timezone.utc)
+        shown.hold.until = now - dt.timedelta(seconds=1)
+        world.broker.approvals.resolve(shown, True)
+        assert not shown.future.done()
+        world.broker.approvals.resolve(shown, False)
+        assert (await world.ended(job_id))['status'] == 'refused' and sends(world) == []
+
+
+def test_a_result_that_is_not_saved_yet_is_already_shown(tmp_path, monkeypatch):
+    jobs = Jobs(AgentRegistry(tmp_path / 'agents.sqlite3'))
+    job_id = jobs.start('helper', 'T', '')['job_id']
+    request_id, _ = jobs.hold('helper', job_id, 'gmail.send_draft')
+    opened_file = jobs._open
+
+    def busy():
+        raise sqlite3.OperationalError('locked')
+    monkeypatch.setattr(jobs, '_open', busy)
+    with pytest.raises(sqlite3.OperationalError):
+        jobs.end_request(request_id, 'done', {'ok': True})
+    monkeypatch.setattr(jobs, '_open', opened_file)
+    assert jobs.all()[0]['requests'][0]['status'] == 'done' and 'Waits for' not in summary(jobs.all())
+    jobs.end_request(request_id, 'done', {'ok': True})
+    assert jobs._ended == {} and jobs.all()[0]['requests'][0]['result'] == {'ok': True}

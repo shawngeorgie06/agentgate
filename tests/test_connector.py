@@ -243,3 +243,17 @@ def test_a_broker_that_stops_as_a_write_begins_records_one_result(steps):
     asyncio.run(main())
     assert len(recorded) == 1
     assert not sent or recorded[0] != 'denied'
+
+
+@pytest.mark.asyncio
+async def test_a_write_cannot_go_out_once_the_broker_has_stopped_it():
+    recorded, dispatch = [], access.Dispatch()
+    asyncio.create_task(access.to_the_end(asyncio.Event().wait(), dispatch, record=recorded.append))
+    await asyncio.sleep(0.01)
+    [task] = access._carrying_out
+    task.cancel()
+    await asyncio.sleep(0)
+    assert task.done() and not recorded  # stopped, but not recorded yet: the worker may get here just now
+    assert not dispatch.start()
+    await asyncio.sleep(0.01)
+    assert recorded == ['denied']

@@ -218,3 +218,49 @@ async def test_k_shows_what_was_announced_and_an_old_code_is_called_too_late(tmp
         await asyncio.gather(console, *tasks, return_exceptions=True)
         terminal.close()
         os.close(master)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('between', [False, True])
+async def test_a_yes_typed_for_a_request_that_ended_approves_no_other(tmp_path, between):
+    broker = build_broker(_cfg(tmp_path), 'pw')
+    master, slave = pty.openpty()
+    terminal = Terminal(slave)
+
+    async def reads(text):
+        seen = b''
+        async with asyncio.timeout(5):
+            while text not in seen:
+                if select.select([master], [], [], 0)[0]:
+                    seen += os.read(master, 4096)
+                await asyncio.sleep(0.01)
+        return seen
+    first = asyncio.create_task(broker.approvals.submit('demo', 'first-key', timeout=0.5))
+    console = asyncio.create_task(console_loop(broker, terminal))
+    tasks = [console]
+    try:
+        await reads(b'"first-key" [y/n]')
+        os.write(master, b'y')  # no Enter yet
+        if between:  # the next one comes when none was waiting
+            with pytest.raises(asyncio.TimeoutError):
+                await first
+            await asyncio.sleep(0.15)
+        second = asyncio.create_task(broker.approvals.submit('demo', 'second-key', timeout=20))
+        tasks += [first, second]
+        await reads(b'"second-key" [approve: y ')
+        os.write(master, b'\n')
+        await reads(b'too late')
+        assert not second.done()
+        os.write(master, f'y {broker.approvals.get_pending().approval_code}\n'.encode())
+        assert await second is True
+        third = asyncio.create_task(broker.approvals.submit('demo', 'third-key', timeout=20))
+        tasks.append(third)
+        await reads(b'"third-key" [y/n]')  # the one before was answered here
+        os.write(master, b'y\n')
+        assert await third is True
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        terminal.close()
+        os.close(master)

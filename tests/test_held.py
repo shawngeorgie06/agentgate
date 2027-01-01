@@ -1,6 +1,7 @@
 """Requests from a job that wait for the owner while the agent goes on."""
 import asyncio
 import datetime as dt
+import sqlite3
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -8,6 +9,7 @@ from contextlib import asynccontextmanager
 import pytest
 from fastmcp import Client
 
+from broker import held as held_module
 from broker.access import Dispatch
 from broker.agent_registry import AgentRegistry
 from broker.approval import ApprovalQueue, Hold, holding
@@ -378,3 +380,23 @@ async def test_a_job_that_is_being_removed_takes_no_new_request(tmp_path, monkey
         assert (await removing).status_code == (200 if saved else 404)
         # A job that stays takes requests again.
         assert (await world.call('jobs.request', job_id=job_id, **SEND))['ok'] is not saved
+
+
+@pytest.mark.asyncio
+async def test_a_result_is_saved_as_soon_as_the_file_can_be_written_again(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(held_module, 'SAVE_AGAIN', 0.001)
+    monkeypatch.setattr(held_module, 'SAVE_AGAIN_MOST', 0.01)
+    async with opened(tmp_path) as world:
+        job_id = await world.start()
+        end, tries = world.jobs.end_request, []
+
+        def busy(*arguments):
+            tries.append(arguments)
+            if len(tries) < 12:
+                raise sqlite3.OperationalError('locked')
+            return end(*arguments)
+        monkeypatch.setattr(world.jobs, 'end_request', busy)
+        await world.call('jobs.request', job_id=job_id, **SEND)
+        await world.answer(True)
+        assert (await world.ended(job_id))['status'] == 'done'
+        assert len(sends(world)) == 1 and capsys.readouterr().err.count('could not be saved yet') == 1

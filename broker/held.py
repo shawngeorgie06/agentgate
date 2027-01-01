@@ -23,7 +23,7 @@ CAN_WAIT = ('gmail.send_draft', 'github.create_issue', 'github.create_comment', 
 HOLD_FOR = dt.timedelta(hours=24)
 MAX_HELD = 10  # of one agent
 ARGUMENTS_LIMIT = 200_000
-SAVE_TRIES, SAVE_AGAIN = 5, 5.0
+SAVE_AGAIN, SAVE_AGAIN_MOST = 5.0, 300.0  # seconds
 
 
 class HeldRequests:
@@ -88,12 +88,17 @@ class HeldRequests:
         return {'request_id': hold.request_id, 'status': status, 'result': result}
 
     async def _save(self, jobs, hold, status, result):
-        for _ in range(SAVE_TRIES):
+        """Until it works: the list would otherwise say that it still waits for an answer."""
+        wait = SAVE_AGAIN
+        while True:
             try:
                 return await asyncio.to_thread(jobs.end_request, hold.request_id, status, result)
-            except (sqlite3.Error, ValueError):
-                await asyncio.sleep(SAVE_AGAIN)
-        print('[AgentGate] the result of a request that waited could not be saved; see Activity.', file=sys.stderr)
+            except (OSError, sqlite3.Error, ValueError):
+                if wait == SAVE_AGAIN:
+                    print('[AgentGate] the result of a request from a job could not be saved yet; see Activity.', file=sys.stderr)
+            hold.asked.set()  # the agent does not have to wait for this
+            await asyncio.sleep(wait)
+            wait = min(wait * 2, SAVE_AGAIN_MOST)
 
     @contextmanager
     def removing(self, job_id):

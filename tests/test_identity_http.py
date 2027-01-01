@@ -159,5 +159,10 @@ async def test_a_held_request_outlives_the_agents_connection_but_not_its_identit
         assert first['status'] == 'done' and first['result']['ok'] and second['status'] == 'waiting'
         assert (await post('/api/agent-revoke', {'id': 'writer'})).json()['ok']
         assert await waiting() is None
-        job, = (await asyncio.to_thread(requests.get, base + '/api/jobs', headers=headers, timeout=2)).json()['data']['jobs']
-        assert job['requests'][1]['status'] in ('waiting', 'refused')  # saved a moment later
+        async with asyncio.timeout(5):
+            while True:  # saved a moment later
+                job, = (await asyncio.to_thread(requests.get, base + '/api/jobs', headers=headers, timeout=2)).json()['data']['jobs']
+                if job['requests'][1]['status'] != 'waiting':
+                    break
+                await asyncio.sleep(.02)
+        assert job['requests'][1]['status'] == 'refused'

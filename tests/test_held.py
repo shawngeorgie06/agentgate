@@ -8,10 +8,11 @@ from contextlib import asynccontextmanager
 import pytest
 from fastmcp import Client
 
+from broker.access import Dispatch
 from broker.agent_registry import AgentRegistry
 from broker.approval import ApprovalQueue, Hold, holding
 from broker.held import MAX_HELD
-from broker.jobs import Jobs, summary
+from broker.jobs import JobError, Jobs, summary
 from broker.notifier import describe
 from tests.test_dashboard import dashboard, pending
 
@@ -331,3 +332,49 @@ async def test_the_newest_request_is_the_one_that_came_last():
     assert queue.waiting()[0].credential == 'github:write' and both.endswith('Newest: ' + alone)
     first.cancel()
     second.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_removal_after_the_last_check_still_stops_the_send(tmp_path, monkeypatch):
+    reached, go_on, start = threading.Event(), threading.Event(), Dispatch.start
+
+    def paused(dispatch):
+        reached.set()
+        go_on.wait(5)
+        return start(dispatch)
+    monkeypatch.setattr(Dispatch, 'start', paused)
+    async with opened(tmp_path) as world:
+        job_id = await world.start()
+        await world.call('jobs.request', job_id=job_id, **SEND)
+        await world.answer(True)
+        assert await asyncio.to_thread(reached.wait, 5)
+        assert (await world.client.post('/api/job-remove', json={'job_id': job_id})).status_code == 200
+        go_on.set()
+        async with asyncio.timeout(5):
+            while world.broker.held._tasks:
+                await asyncio.sleep(0.01)
+        assert sends(world) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('saved', [True, False])
+async def test_a_job_that_is_being_removed_takes_no_new_request(tmp_path, monkeypatch, saved):
+    async with opened(tmp_path) as world:
+        job_id = await world.start()
+        entered, go_on, remove = threading.Event(), threading.Event(), world.jobs.remove
+
+        def slow(job):
+            entered.set()
+            go_on.wait(5)
+            if not saved:
+                raise JobError('not now')
+            remove(job)
+        monkeypatch.setattr(world.jobs, 'remove', slow)
+        removing = asyncio.create_task(world.client.post('/api/job-remove', json={'job_id': job_id}))
+        assert await asyncio.to_thread(entered.wait, 5)
+        assert (await world.call('jobs.request', job_id=job_id, **SEND))['ok'] is False
+        assert world.broker.approvals.pending_count() == 0
+        go_on.set()
+        assert (await removing).status_code == (200 if saved else 404)
+        # A job that stays takes requests again.
+        assert (await world.call('jobs.request', job_id=job_id, **SEND))['ok'] is not saved

@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import re
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
@@ -273,11 +274,8 @@ class OperatorApi:
         change = getattr(self._jobs(), method)
 
         async def do():
-            if method == 'remove':  # first, so that nothing goes out once the job is gone
-                self.broker.held.forget(*arguments)
-            await asyncio.to_thread(change, *arguments)
-            if method == 'remove':  # and what was asked for in between
-                self.broker.held.forget(*arguments)
+            with self.broker.held.removing(*arguments) if method == 'remove' else nullcontext():
+                await asyncio.to_thread(change, *arguments)
             self.audit_applied('job:' + method, 'operator-jobs', 'completed')
         try:
             await to_the_end(do())  # what is saved is also logged

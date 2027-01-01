@@ -5,6 +5,7 @@ import contextvars
 import datetime
 import itertools
 import secrets
+import threading
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -31,10 +32,21 @@ class Hold:
     request_id: str = ''
     asked: asyncio.Event = field(default_factory=asyncio.Event)
     answer: str | None = None  # approved, refused or expired, once the owner was asked
-    dropped: bool = False  # the owner removed the job
+    dropped: bool = False  # the owner removed the job; set by drop()
     revision: int = 0  # the broker's policy_revision when the agent asked
     sent: bool = False  # the change is on its way out, or was
     uncertain: bool = False  # the change went out, and nobody knows whether it was made
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def drop(self) -> None:
+        with self._lock:
+            self.dropped = True
+
+    def send(self) -> bool:
+        """The last step before the change goes out. False once it was dropped, so the two can never both happen."""
+        with self._lock:
+            self.sent = self.sent or not self.dropped
+            return not self.dropped
 
 
 # Set only in the task that carries out a held request, so every approval inside it waits as long.

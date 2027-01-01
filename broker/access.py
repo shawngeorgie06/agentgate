@@ -30,9 +30,7 @@ class Dispatch:
     def start(self) -> bool:
         """Called in the worker thread right before the request. False means that it must not be sent."""
         with self._lock:
-            self.started = not self._stopped
-            if self.started and self._hold is not None:
-                self._hold.sent = True
+            self.started = not self._stopped and (self._hold is None or self._hold.send())
             return self.started
 
     def stop(self) -> bool:

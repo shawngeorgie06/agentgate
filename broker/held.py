@@ -10,6 +10,7 @@ import datetime as dt
 import json
 import sqlite3
 import sys
+from contextlib import contextmanager
 
 from pydantic import ValidationError
 
@@ -28,6 +29,7 @@ SAVE_TRIES, SAVE_AGAIN = 5, 5.0
 class HeldRequests:
     def __init__(self, mcp, broker):
         self._mcp, self._broker = mcp, broker
+        self._removing = []  # jobs that the owner is removing right now
         self._tasks = {}  # task -> its hold; the event loop keeps no reference of its own
 
     async def request(self, agent: str, job_id, tool, arguments) -> dict:
@@ -49,7 +51,7 @@ class HeldRequests:
             raise JobError('Too many of your requests are still waiting for the owner. Go on without this one.')
         jobs = self._broker.jobs
         hold = Hold(agent=agent, job_id=job_id, until=dt.datetime.now(dt.timezone.utc) + HOLD_FOR,
-                    revision=self._broker.policy_revision)
+                    revision=self._broker.policy_revision, dropped=job_id in self._removing)
         work = asyncio.create_task(self._carry_out(jobs, hold, tool, arguments))
         self._tasks[work] = hold
         work.add_done_callback(self._ended)
@@ -93,11 +95,17 @@ class HeldRequests:
                 await asyncio.sleep(SAVE_AGAIN)
         print('[AgentGate] the result of a request that waited could not be saved; see Activity.', file=sys.stderr)
 
-    def forget(self, job_id) -> None:
-        """The owner removed the job, so what it still asks for is refused."""
-        for hold in self._tasks.values():
-            if hold.job_id == job_id:
-                hold.dropped = True
-        for request in self._broker.approvals.waiting():
-            if request.hold is not None and request.hold.job_id == job_id:
-                self._broker.approvals.resolve(request, False)
+    @contextmanager
+    def removing(self, job_id):
+        """While the owner removes this job: what it asked for is refused, and so is what it asks for meanwhile."""
+        self._removing.append(job_id)
+        try:
+            for hold in self._tasks.values():
+                if hold.job_id == job_id:
+                    hold.drop()
+            for request in self._broker.approvals.waiting():
+                if request.hold is not None and request.hold.job_id == job_id:
+                    self._broker.approvals.resolve(request, False)
+            yield
+        finally:
+            self._removing.remove(job_id)

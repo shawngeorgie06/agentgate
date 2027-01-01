@@ -137,7 +137,6 @@ def test_one_agent_cannot_fill_the_list(jobs):
 
 def test_old_finished_jobs_go_away_but_not_with_an_open_question(jobs, monkeypatch):
     monkeypatch.setattr('broker.jobs.KEEP_FINISHED', 2)
-    monkeypatch.setattr('broker.jobs.SHOW', 1)
     first = jobs.start('helper', 'Oldest', '')['job_id']
     jobs.ask('helper', first, 'Q', '')
     jobs.finish('helper', first, 'stuck', [], '')
@@ -145,7 +144,7 @@ def test_old_finished_jobs_go_away_but_not_with_an_open_question(jobs, monkeypat
         jobs.clock.advance(minutes=1)
         finished(jobs)
     jobs.start('helper', 'New', '')
-    assert [job['title'] for job in jobs.all()] == ['New', 'Fix it', 'Oldest'] and jobs.open_questions == 1
+    assert [job['title'] for job in jobs.all()] == ['New', 'Fix it', 'Fix it', 'Oldest'] and jobs.open_questions == 1
     jobs.answer(jobs.all()[-1]['questions'][0]['id'], 'Yes')
     jobs.start('helper', 'Newer', '')
     assert jobs.for_agent('helper', first)[0]['questions'][0]['answer'] == 'Yes'  # a new answer is still to be read
@@ -153,7 +152,6 @@ def test_old_finished_jobs_go_away_but_not_with_an_open_question(jobs, monkeypat
         jobs.clock.advance(minutes=1)
         finished(jobs)
     jobs.start('helper', 'Newest', '')
-    monkeypatch.setattr('broker.jobs.SHOW', 50)
     assert 'Oldest' not in [job['title'] for job in jobs.all()] and len(jobs.all()) == 5
 
 
@@ -306,7 +304,7 @@ def take(jobs):
     due = jobs.next_summary(UTC)
     if due is None:
         return None
-    assert jobs.mark_told(due[0], jobs.text_choice)
+    jobs.mark_told(due[0])
     return due[1]
 
 

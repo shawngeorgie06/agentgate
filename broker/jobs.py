@@ -21,7 +21,6 @@ MAX_QUESTIONS = 10
 MAX_OPEN_QUESTIONS = 50  # of one agent, over all its jobs
 MAX_RESULTS = 10
 KEEP_FINISHED = 200
-SHOW = 50
 TITLE_LIMIT, GOAL_LIMIT, TEXT_LIMIT = 120, 4000, 1000
 OUTCOMES = ('done', 'stuck')
 PULL = re.compile(r'https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]{0,8})/?')
@@ -87,7 +86,6 @@ class Jobs:
         self._file = _JobsFile(registry.path.with_name('jobs.sqlite3'))
         self.clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
         self._not_told = set()  # jobs whose text was stopped after it was marked
-        self.text_choice = 0  # goes up each time the owner turns the summaries on or off
         with self._open() as conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS jobs (
                 id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, title TEXT NOT NULL, goal TEXT NOT NULL,
@@ -191,12 +189,10 @@ class Jobs:
     # --- what the owner sees and does ----------------------------------------------
 
     def all(self) -> list[dict]:
-        """Working jobs first, then the newest finished ones and every one with a question that waits."""
+        """Every job that is kept: working ones first, then the newest."""
         with self._open(write=False) as conn:
-            rows = conn.execute("""SELECT * FROM jobs WHERE status='working'
-                                   OR id IN (SELECT job_id FROM job_questions WHERE answer IS NULL)
-                                   OR id IN (SELECT id FROM jobs WHERE status!='working' ORDER BY finished_at DESC, rowid DESC LIMIT ?)
-                                   ORDER BY status!='working', COALESCE(finished_at, started_at) DESC, rowid DESC""", (SHOW,)).fetchall()
+            rows = conn.execute("""SELECT * FROM jobs ORDER BY status!='working', COALESCE(finished_at, started_at) DESC,
+                                   rowid DESC""").fetchall()
             return [self._job(conn, row) for row in rows]
 
     def answer(self, question_id, answer) -> None:
@@ -235,7 +231,6 @@ class Jobs:
     def send_texts_to(self, chat_id: int | None) -> None:
         """Turn the summaries on for one chat, or off. Jobs that finished before are not news."""
         with self._open() as conn:
-            self.text_choice += 1
             if chat_id is not None and chat_id != self.text_chat:
                 conn.execute("UPDATE jobs SET told=1 WHERE status!='working'")
             conn.execute('INSERT OR REPLACE INTO job_texts VALUES (1, ?)', (chat_id,))
@@ -258,27 +253,19 @@ class Jobs:
                 return None
             return [row['id'] for row in rows], summary([self._job(conn, row) for row in rows], working)
 
-    def mark_told(self, job_ids: list[str], choice: int) -> bool:
-        """Whether they were marked. Not after another ``text_choice``: a later one may still have to tell them."""
+    def mark_told(self, job_ids: list[str]) -> None:
         with self._open() as conn:
-            if self.text_choice != choice:
-                return False
             conn.executemany('UPDATE jobs SET told=1 WHERE id=?', [(job_id,) for job_id in job_ids])
         self._not_told.difference_update(job_ids)
-        return True
 
-    def not_told(self, job_ids: list[str], choice: int) -> None:
-        """Their text was not sent after all. It still comes if this cannot be saved, unless AgentGate ends first.
-
-        Not after the owner made another ``text_choice``: then these jobs are old news.
-        """
+    def not_told(self, job_ids: list[str]) -> None:
+        """Their text was not sent after all. It still comes if this cannot be saved, unless AgentGate ends first."""
+        self._not_told.update(job_ids)
         try:
             with self._open() as conn:
-                if self.text_choice == choice:
-                    conn.executemany('UPDATE jobs SET told=0 WHERE id=?', [(job_id,) for job_id in job_ids])
+                conn.executemany('UPDATE jobs SET told=0 WHERE id=?', [(job_id,) for job_id in job_ids])
         except (sqlite3.Error, ValueError):
-            if self.text_choice == choice:
-                self._not_told.update(job_ids)
+            pass
 
 
 class _Transaction:

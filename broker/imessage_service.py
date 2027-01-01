@@ -72,6 +72,22 @@ def _serialized(method):
     return wrapper
 
 
+async def _to_the_end(function, *arguments):
+    """Run it in a thread, and when cancelled wait for it first: a thread goes on, and could undo what comes next."""
+    work = asyncio.ensure_future(asyncio.to_thread(function, *arguments))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        while not work.done():
+            try:
+                await asyncio.wait({work})
+            except asyncio.CancelledError:
+                pass
+        if not work.cancelled():
+            work.exception()  # seen, so that asyncio does not report it
+        raise
+
+
 def _next_failures(failures, connected_at, now):
     """Failure count after a dropped stream. Only a stream that stayed up for STABLE_AFTER starts a fresh backoff."""
     if connected_at is not None and now - connected_at >= STABLE_AFTER:
@@ -212,6 +228,8 @@ class IMessageService:
         self._audit = audit
         self._approvals = approvals
         self._jobs = jobs
+        # Held while a summary is prepared and while its switch is changed, so that neither sees half of the other.
+        self._summary_lock, self._turning_off = asyncio.Lock(), False
         self._forget_requests()
         self._cursor = 0
         self._clock = clock or _utcnow
@@ -300,13 +318,18 @@ class IMessageService:
 
     async def _stop_summaries(self):
         """Forget which chat gets them, and say whether that was saved."""
-        if self._jobs is None:
-            return True
+        return self._jobs is None or await self._choose_text_chat(None)
+
+    async def _choose_text_chat(self, chat_id):
+        self._turning_off = chat_id is None  # stops a summary that is being prepared right now
         try:
-            await asyncio.to_thread(self._jobs.send_texts_to, None)
+            async with self._summary_lock:
+                await _to_the_end(self._jobs.send_texts_to, chat_id)
             return True
         except (sqlite3.Error, ValueError):
             return False
+        finally:
+            self._turning_off = False
 
     def _loop_running(self):
         return self._loop_task is not None and not self._loop_task.done()
@@ -554,11 +577,9 @@ class IMessageService:
     async def _set_summaries(self, chat_id, resource):
         if self._jobs is None:
             return
-        try:
-            await asyncio.to_thread(self._jobs.send_texts_to, chat_id)
-            saved = True
-        except (sqlite3.Error, ValueError):
-            saved, self._error = False, ERR_SAVE
+        saved = await self._choose_text_chat(chat_id)
+        if not saved:
+            self._error = ERR_SAVE
         self._audit_operator(resource, 'operator-settings', 'completed' if saved else 'failed')
 
     # --- enablement ------------------------------------------------------------
@@ -854,29 +875,11 @@ class IMessageService:
 
     async def _send_summary(self, bridge):
         """Text what finished jobs reported, if that is due. Each summary is attempted once and never resent."""
-        choice = self._jobs.text_choice
-        try:
-            due = await asyncio.to_thread(self._jobs.next_summary)
-        except (sqlite3.Error, ValueError):
-            return  # a busy file: the next round finds the same jobs
-        if due is None or not self._may_summarize():
+        async with self._summary_lock:
+            text = await self._prepare_summary()
+        if text is None:
             return
-        job_ids, text = due
-        marking = asyncio.ensure_future(asyncio.to_thread(self._jobs.mark_told, job_ids, choice))
-        try:
-            if not await asyncio.shield(marking):
-                return
-        except (sqlite3.Error, ValueError):
-            return  # without the mark it could be sent twice
-        except asyncio.CancelledError:
-            # Stopped before anything was sent, so these jobs are still to be told.
-            await asyncio.gather(marking, return_exceptions=True)
-            await asyncio.to_thread(self._jobs.not_told, job_ids, choice)
-            raise
-        # The owner may have turned them off, even if on again since, or a request may have come while the mark was saved.
-        if self._jobs.text_choice != choice or not self._may_summarize():
-            await asyncio.to_thread(self._jobs.not_told, job_ids, choice)
-            return
+        # No await before the send: a switch turned off after this point comes too late for this text.
         try:
             await bridge.send_text(text)
         except MessagesBridgeError as error:
@@ -887,8 +890,28 @@ class IMessageService:
                 async with self._deciding:
                     raise _Restart()
 
+    async def _prepare_summary(self):
+        """The text to send now, with its jobs marked as told."""
+        job_ids = None
+        try:
+            due = await _to_the_end(self._jobs.next_summary)
+            if due is None or not self._may_summarize():
+                return None
+            job_ids, text = due
+            await _to_the_end(self._jobs.mark_told, job_ids)
+        except (sqlite3.Error, ValueError):
+            return None  # a busy file: the next round finds the same jobs, and without the mark a text could be sent twice
+        except asyncio.CancelledError:
+            if job_ids is not None:  # stopped before it was sent, so these jobs are still to be told
+                await _to_the_end(self._jobs.not_told, job_ids)
+            raise
+        if self._may_summarize():
+            return text
+        await _to_the_end(self._jobs.not_told, job_ids)  # turned off, or a request came, while the mark was being saved
+        return None
+
     def _may_summarize(self):
-        return self._summaries_on() and not (self._approvals_on() and self._unannounced())
+        return self._summaries_on() and not self._turning_off and not (self._approvals_on() and self._unannounced())
 
     async def _approval_reply(self, bridge, chat_id, identity, approval):
         message_id, rowid, date, verb, code = approval

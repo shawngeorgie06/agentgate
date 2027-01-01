@@ -2369,10 +2369,10 @@ async def summary_being_marked(tmp_path, registry, monkeypatch):
     finish_job(jobs, 'Night work')
     started, go_on, mark = threading.Event(), threading.Event(), jobs.mark_told
 
-    def slow_mark(job_ids, choice):
+    def slow_mark(job_ids):
         started.set()
         go_on.wait(3)
-        return mark(job_ids, choice)
+        mark(job_ids)
     jobs.mark_told = slow_mark
     sent = []
 
@@ -2413,12 +2413,14 @@ async def test_a_summary_stopped_before_it_was_sent_is_still_to_come(tmp_path, r
 @pytest.mark.parametrize('on_again', [False, True])
 async def test_a_summary_turned_off_at_the_last_moment_is_not_sent(tmp_path, registry, monkeypatch, on_again):
     service, jobs, sending, go_on, sent = await summary_being_marked(tmp_path, registry, monkeypatch)
-    await service.disable_summaries()
-    if on_again:
-        await service.enable_summaries()
+    changing = asyncio.create_task(service.disable_summaries())
+    await asyncio.sleep(0.02)
     go_on.set()
     await sending
-    assert sent == []
+    await changing
+    if on_again:
+        await service.enable_summaries()
+    assert sent == [] and service.status()['summaries'] is on_again
     if on_again:
         assert jobs.next_summary() is None  # it finished before they were turned on
     await service.stop()
@@ -2469,14 +2471,68 @@ async def test_a_job_that_finishes_after_summaries_are_on_again_keeps_its_text(t
             sent.append(text)
     sending = asyncio.create_task(service._send_summary(Bridge()))
     await wait_until(started.is_set)
-    await service.disable_summaries()
-    await service.enable_summaries()
-    finish_job(jobs, 'After')
+    off = asyncio.create_task(service.disable_summaries())
+    on = asyncio.create_task(service.enable_summaries())
+    await asyncio.sleep(0.02)
     go_on.set()
-    await sending
+    await asyncio.gather(sending, off, on)
+    finish_job(jobs, 'After')
     assert sent == []
     await service._send_summary(Bridge())
     assert len(sent) == 1 and 'After' in sent[0] and 'Before' not in sent[0]
     await service._send_summary(Bridge())
     assert len(sent) == 1
+    await service.stop()
+
+
+async def test_turning_summaries_on_twice_loses_no_text(tmp_path, registry, monkeypatch):
+    service, jobs, sending, go_on, sent = await summary_being_marked(tmp_path, registry, monkeypatch)
+    again = asyncio.create_task(service.enable_summaries())  # from a second tab
+    await asyncio.sleep(0.02)
+    go_on.set()
+    await asyncio.gather(sending, again)
+    assert len(sent) == 1
+    await service.stop()
+
+
+async def test_a_switch_that_cannot_be_turned_off_loses_no_text(tmp_path, registry, monkeypatch):
+    service, jobs, sending, go_on, sent = await summary_being_marked(tmp_path, registry, monkeypatch)
+
+    def locked(_chat_id):
+        raise sqlite3.OperationalError('database is locked')
+    jobs.send_texts_to = locked
+    off = asyncio.create_task(service.disable_summaries())
+    await asyncio.sleep(0.02)
+    go_on.set()
+    await sending
+    status = await off
+    assert sent == [] and status['summaries'] is True and status['error'] == svc.ERR_SAVE
+    assert jobs.next_summary() is not None
+    await service.stop()
+
+
+async def test_a_cancelled_pairing_cannot_turn_summaries_off_later(tmp_path, registry):
+    from broker.jobs import Jobs
+    world, jobs = FakeWorld(), Jobs(registry)
+    service = make_service(tmp_path, world, Clock(), registry=registry, jobs=jobs)
+    await pair(service, world)
+    started, go_on, real, order = threading.Event(), threading.Event(), jobs.send_texts_to, []
+
+    def slow(chat_id):
+        if chat_id is None:
+            started.set()
+            go_on.wait(3)
+        real(chat_id)
+        order.append(chat_id)
+    jobs.send_texts_to = slow
+    clearing = asyncio.create_task(service._stop_summaries())
+    await wait_until(started.is_set)
+    clearing.cancel()
+    on = asyncio.create_task(service.enable_summaries())
+    await asyncio.sleep(0.02)
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await clearing
+    assert (await on)['summaries'] is True
+    assert order == [None, SELF_CHAT] and Jobs(registry).text_chat == SELF_CHAT
     await service.stop()

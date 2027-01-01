@@ -135,6 +135,7 @@ def test_event_body_builds_exact_timed_and_all_day_bodies():
 @pytest.mark.parametrize('changes', [
     {'summary': ''}, {'summary': 'Two\nlines'}, {'summary': 'x' * 1025},
     {'start': '2026-11-20T09:00:00'},  # no offset
+    {'start': '2026-11-20T09:00:00-05:00:15'},  # RFC 3339 has no seconds in an offset
     {'end': '2026-11-20T08:00:00-05:00'},  # before start
     {'end': '2026-12-25T10:00:00-05:00'},  # longer than 31 days
     {'start': '2026-11-20', 'end': '2026-11-20'},  # exclusive end date

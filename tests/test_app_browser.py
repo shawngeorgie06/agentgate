@@ -163,15 +163,20 @@ async def test_a_new_event_shows_everything_in_it_and_everyone_invited(tmp_path,
         ask = lambda event: asyncio.create_task(app.broker.approvals.submit('local-agent', 'calendar:write', 60, json.dumps(
             {'account': 'me@example.test', 'calendar_id': 'primary', 'event': event}), True))
         asked = ask({**event, 'attendees': guests})
-        await expect(card.locator('h2')).to_have_text('Invite 20 guests to: Lunch[U+202E]')
+        await expect(card.locator('h2')).to_have_text('Invite 20 guests to “Lunch[U+202E]”')
         for words in ('me@example.test', 'primary', '12:00 PM EST · America/New_York', '1:00 PM EST', 'Main St', '<a href="https://example.test">Menu</a>',
                       *(guest['email'] for guest in guests), 'Google will email an invitation'):
             await expect(card).to_contain_text(words)
         assert await app.page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         await card.get_by_role('button', name='Approve and invite').click()
         assert await asked is True
+        asked = ask({**event, 'start': {'date': '2026-11-20', 'timeZone': 'America/New_York'}, 'end': {'dateTime': '2026-11-20T13:00:00+05:30:15'}})
+        for words in ('2026-11-20 (all day) · America/New_York', '2026-11-20T13:00:00+05:30:15'):
+            await expect(card).to_contain_text(words)
+        await card.get_by_role('button', name='Reject').click()
+        assert await asked is False
         asked = ask(event)
-        await expect(card.locator('h2')).to_have_text('New event: Lunch[U+202E]')
+        await expect(card.locator('h2')).to_have_text('New event: “Lunch[U+202E]”')
         await expect(card).to_contain_text('Nobody is invited')
         await card.get_by_role('button', name='Approve event').click()
         assert await asked is True

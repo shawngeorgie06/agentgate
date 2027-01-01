@@ -133,7 +133,7 @@ def _instant(value: object, label: str) -> dt.datetime:
         parsed = dt.datetime.fromisoformat(value.replace('Z', '+00:00').replace('z', '+00:00'))
     except ValueError:
         parsed = None
-    if parsed is None or parsed.tzinfo is None or 'T' not in value.upper():
+    if parsed is None or parsed.tzinfo is None or 'T' not in value.upper() or parsed.utcoffset().total_seconds() % 60:
         raise CalendarError(f'{label} must be an RFC 3339 time with an offset, such as 2026-11-18T09:00:00-05:00.')
     return parsed
 

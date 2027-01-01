@@ -4,7 +4,7 @@ import {errorText, renderIMessage} from './imessage.js';
 import {renderApiKeys} from './apikeys.js';
 import {node, detail, preview, shown} from './message.js';
 import {renderPermissions} from './permissions.js';
-import {OUTCOMES, happened, inFull, inShort, parse, serviceLabel, toCheck} from './words.js';
+import {OUTCOMES, happened, inFull, inShort, parse, quoted, serviceLabel, toCheck} from './words.js';
 import {colorOf, createMap, isRule, timeLeft} from './map.js';
 const $ = id => document.getElementById(id);
 const link = new URLSearchParams(location.hash.slice(1));
@@ -265,9 +265,9 @@ async function toggleNotifications() {
 }
 // A time as Google Calendar keeps it: a whole day, or a moment, shown in the event's own time zone if it has one.
 function eventTime(value, ending) {
-  if (value.date) return (ending ? 'Before ' : '') + value.date + ' (all day)';
   const at = new Date(value.dateTime), zone = value.timeZone ? ` · ${value.timeZone}` : '';
-  if (/\.\d*[1-9]/.test(value.dateTime)) return value.dateTime + zone;  // parts of a second would be lost below
+  if (value.date) return (ending ? 'Before ' : '') + value.date + ' (all day)' + zone;
+  if (isNaN(at) || /\.\d*[1-9]/.test(value.dateTime)) return value.dateTime + zone;  // unreadable here, or parts of a second would be lost below
   const parts = {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
     ...(at.getSeconds() ? {second: '2-digit'} : {}), ...(zone ? {timeZone: value.timeZone} : {})};
   try { return at.toLocaleString(undefined, parts) + zone; } catch (_) { return String(value.dateTime) + zone; }  // a zone this browser does not know
@@ -331,7 +331,7 @@ function renderApproval(pending, waiting = []) {
   const cancels = base === 'calendar:write' && pending.preview?.cancel_event, answers = base === 'calendar:write' && pending.preview?.answer_event, alters = cancels || answers || (base === 'calendar:write' && pending.preview?.change_event);
   const comment = base === 'github:write' && typeof pending.preview?.comment?.body === 'string' ? pending.preview.comment : null;
   const isApi = !isPolicyChange && typeof pending.preview?.method === 'string' && typeof pending.preview?.url === 'string';
-  const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? (guests ? `Invite ${guests} guest${guests === 1 ? '' : 's'} to: ` : 'New event: ') + pending.preview.event.summary : alters ? `${cancels ? 'Cancel event' : answers ? `Answer ${ANSWERS[answers.answer] || ''} to` : 'Change event'}: ${(cancels || alters.now).summary || '(No title)'}` : comment ? `Comment on ${comment.owner}/${comment.repo} #${comment.number}` : (isApi ? `${pending.preview.method} ${pending.preview.url}` : 'Access request')));
+  const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? (guests ? `Invite ${guests} guest${guests === 1 ? '' : 's'} to ` : 'New event: ') + quoted(pending.preview.event.summary) : alters ? `${cancels ? 'Cancel event' : answers ? `Answer ${ANSWERS[answers.answer] || ''} to` : 'Change event'}: ${(cancels || alters.now).summary || '(No title)'}` : comment ? `Comment on ${comment.owner}/${comment.repo} #${comment.number}` : (isApi ? `${pending.preview.method} ${pending.preview.url}` : 'Access request')));
   const head = node('div', undefined, 'card-head'); head.append(node('h2', shown(title)));
   if (pending.expires_at) { const left = node('p', undefined, 'left'), time = node('b', timeLeft(pending.expires_at)); time.id = 'time-left'; left.append(time, ' left'); head.append(left); }
   const own = pending.agent === 'operator', asker = node('p', undefined, 'asker'); asker.append(node('b', own ? 'You' : pending.agent, 'agent-own'), own ? ' asked for this' : ' is asking you'); card.append(head, asker);

@@ -230,6 +230,7 @@ class IMessageService:
         self._jobs = jobs
         # Held while a summary is prepared and while its switch is changed, so that neither sees half of the other.
         self._summary_lock, self._turning_off = asyncio.Lock(), False
+        self._pairings = 0  # how many were made, so that a choice meant for one is not saved for the next
         self._forget_requests()
         self._cursor = 0
         self._clock = clock or _utcnow
@@ -316,15 +317,17 @@ class IMessageService:
         paired = self._paired()
         return self._jobs is not None and paired is not None and self._jobs.text_chat == paired['chat_id']
 
-    async def _stop_summaries(self):
-        """Forget which chat gets them, and say whether that was saved."""
-        return self._jobs is None or await self._choose_text_chat(None)
-
-    async def _choose_text_chat(self, chat_id):
+    async def _choose_text_chat(self, chat_id, then=None):
+        """Save it, and do ``then`` before any other choice can be saved."""
+        pairing = self._pairings
         self._turning_off = chat_id is None  # stops a summary that is being prepared right now
         try:
             async with self._summary_lock:
+                if chat_id is not None and self._pairings != pairing:
+                    return False  # a new pairing was made while this waited, and starts with them off
                 await _to_the_end(self._jobs.send_texts_to, chat_id)
+                if then is not None:
+                    then()
             return True
         except (sqlite3.Error, ValueError):
             return False
@@ -455,10 +458,14 @@ class IMessageService:
         if chat_id is None:
             return
         # A new pairing starts with them off. This must be saved, or a restart could turn them on again for the same chat.
-        if not await self._stop_summaries():
+        completed = []
+        complete = lambda: completed.append(self._complete_pairing(chat_id, agent_id, identity))
+        if self._jobs is None:
+            complete()
+        elif not await self._choose_text_chat(None, complete):
             self._finish_pairing(ERR_SAVE)
             return
-        if self._complete_pairing(chat_id, agent_id, identity):
+        if completed[0]:
             await self._confirm(chat_id)
 
     async def _await_pairing(self, bridge, code, agent_id, expires):
@@ -501,6 +508,7 @@ class IMessageService:
         if not self._save({'enabled': False, 'paired': {'chat_id': chat_id, 'agent_id': agent_id}, 'halted': None,
                            'approvals': False}):
             return False
+        self._pairings += 1
         self._forget_requests()
         self._error = None
         return True
@@ -530,7 +538,8 @@ class IMessageService:
         await self._stop_loop()
         await self._cancel_pairing()
         self._forget_requests()
-        await self._stop_summaries()  # without a pairing nothing is sent, and the next one needs this to be saved
+        if self._jobs is not None:
+            await self._choose_text_chat(None)  # without a pairing nothing is sent, and the next one needs this to be saved
         if self._save({'enabled': False, 'paired': None, 'halted': None, 'approvals': False}):
             self._error = None
         else:

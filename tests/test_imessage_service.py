@@ -2527,7 +2527,7 @@ async def test_a_cancelled_pairing_cannot_turn_summaries_off_later(tmp_path, reg
         real(chat_id)
         order.append(chat_id)
     jobs.send_texts_to = slow
-    clearing = asyncio.create_task(service._stop_summaries())
+    clearing = asyncio.create_task(service._choose_text_chat(None))
     await wait_until(started.is_set)
     clearing.cancel()
     on = asyncio.create_task(service.enable_summaries())
@@ -2546,4 +2546,29 @@ async def test_summaries_say_so_when_there_are_no_jobs_to_text(tmp_path, registr
     await pair(service, world)
     status = await service.enable_summaries()
     assert status['summaries'] is False and status['error'] == 'jobs_unavailable'
+    await service.stop()
+
+
+async def test_a_choice_for_the_old_pairing_is_not_saved_for_the_new_one(tmp_path, registry):
+    from broker.jobs import Jobs
+    world, jobs = FakeWorld(), Jobs(registry)
+    service = make_service(tmp_path, world, Clock(), registry=registry, jobs=jobs)
+    await pair(service, world)
+    started, go_on, real = threading.Event(), threading.Event(), jobs.send_texts_to
+
+    def slow(chat_id):
+        if chat_id is None:
+            started.set()
+            go_on.wait(3)
+        real(chat_id)
+    jobs.send_texts_to = slow
+    pairing = asyncio.create_task(pair(service, world))
+    await wait_until(started.is_set)
+    late = asyncio.create_task(service.enable_summaries())
+    await asyncio.sleep(0.02)
+    go_on.set()
+    await pairing
+    assert (await late)['error'] == svc.ERR_SAVE
+    assert service.status()['summaries'] is False and Jobs(registry).text_chat is None
+    assert (await service.enable_summaries())['summaries'] is True
     await service.stop()

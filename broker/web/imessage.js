@@ -344,7 +344,7 @@ export async function renderIMessage(container, api) {
     const summaryToggle = button('Text me when jobs finish', status.summaries ? 'primary' : '', () => run([summaryToggle], async () => {
       await post(status.summaries ? 'imessage-summaries-disable' : 'imessage-summaries-enable');
       await load();
-    }, status.summaries ? 'Job summaries off.' : 'Job summaries on.'));
+    }, status.summaries ? 'Job summaries off.' : status.enabled ? 'Job summaries on.' : 'Job summaries on. They are sent once you enable iMessage.'));
     summaryToggle.setAttribute('aria-pressed', String(status.summaries === true));
     actions.append(toggle, approvalToggle, summaryToggle, unpairOpen);
     card.append(actions);

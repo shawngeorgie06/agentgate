@@ -672,7 +672,8 @@ class IMessageService:
             await asyncio.gather(*tasks, return_exceptions=True)
             # Commands claimed but never started are skipped, not replayed, so a torn-down loop cannot answer late.
             while not jobs.empty():
-                self._ledger.mark_result(jobs.get_nowait(), 'skipped')
+                message_id, _request = jobs.get_nowait()
+                self._ledger.mark_result(message_id, 'skipped')
 
     async def _read(self, bridge, chat_id, agent_id, identity, jobs):
         async for event in bridge.messages():

@@ -1148,7 +1148,7 @@ async def test_poisoned_send_marks_failed_then_restarts_loop_at_tail(tmp_path, r
     world.queue.put_nowait(event(clock, 900, '/agent first', guid='cmd-1'))
     await wait_until(lambda: service.status()['recent'][:1] and service.status()['recent'][0]['status'] == 'failed')
     world.send_error = None
-    clock.advance(6)  # Clear the command rate limiter's spacing window.
+    await wait_until(lambda: world.subscriptions == [0, 900])
     world.queue.put_nowait(event(clock, 901, '/agent second', guid='cmd-2'))
     await wait_until(lambda: len(world.sent) == 2)
     assert world.send_attempts == 2
@@ -1790,6 +1790,21 @@ class SlowModel(FakeModel):
     async def answer(self, prompt, context, history='', style=''):
         await self.release.wait()
         return 'Summary'
+
+
+async def test_a_restart_skips_the_commands_still_waiting(tmp_path, registry):
+    world, clock, model = FakeWorld(), Clock(), SlowModel()
+    service = make_service(tmp_path, world, clock, registry=registry, model=model)
+    await pair(service, world)
+    await service.enable()
+    world.send_error = MessagesBridgeError('send_blocked')
+    for rowid in (900, 901, 902):
+        world.queue.put_nowait(event(clock, rowid, '/agent tell me a joke', guid=f'cmd-{rowid}'))
+    await wait_until(lambda: len(service.status()['recent']) == 3)
+    model.release.set()
+    await wait_until(lambda: world.subscriptions == [0, 902])
+    assert sorted(item['status'] for item in service.status()['recent']) == ['failed', 'skipped', 'skipped']
+    await service.stop()
 
 
 @pytest.mark.parametrize('request_text,words', [('any unread email?', 'Checking your email…'), ('tell me a joke', 'Working on it…')])

@@ -58,7 +58,7 @@ CONTROL = re.compile(r'[\x00-\x1f\x7f]')
 # 'approve <code>' or 'deny <code>' typed in the paired self-chat. Shared with the approval reply handler.
 APPROVAL_REPLY = re.compile(r'\s*(approve|deny)\s+([0-9a-fA-F]{6})\s*', re.IGNORECASE)
 # The answer to a job's question, with the code from the summary.
-JOB_ANSWER = re.compile(r'answer ([0-9a-f]{6})(?:[ \t\n:,]+(.*))?', re.IGNORECASE | re.DOTALL)
+JOB_ANSWER = re.compile(r'answer ([0-9a-f]{6})(?:(?:[:,]|(?=\s))\s*(.*))?', re.IGNORECASE | re.DOTALL)
 
 
 # Plans that mean the user moved on to another lookup instead of continuing a pending draft.

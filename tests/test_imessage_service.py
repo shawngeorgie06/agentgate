@@ -2707,3 +2707,14 @@ async def test_an_answer_that_waited_is_not_saved_once_job_texts_are_off(tmp_pat
 def test_no_reply_of_its_own_can_read_back_as_the_owners_words(said):
     from broker.imessage_agent import FALLBACK_MESSAGE, _clean_reply
     assert _clean_reply(said) == FALLBACK_MESSAGE
+
+
+@pytest.mark.parametrize('text, words', [
+    ('answer 3fa9c1 Red', 'Red'), ('answer 3fa9c1: Red', 'Red'), ('Answer 3FA9C1,Red', 'Red'), ('answer 3fa9c1\nRed\nplease', 'Red\nplease'),
+    ('answer 3fa9c1 ::1', '::1'), ('answer 3fa9c1 , or not', ', or not'), ('answer 3fa9c1', ''), ('answer 3fa9c1:', ''),
+    ('/agent answer 3fa9c1 Red', 'Red'), ('answer 3fa9c12 Red', None), ('answer 3fa9c Red', None), ('answer me', None), ('please answer 3fa9c1 Red', None)])
+def test_an_answer_keeps_its_own_words(text, words):
+    from broker.imessage_commands import parse_answer, parse_command
+    parsed = parse_answer(event(Clock(), 1, text, guid='g'), SELF_CHAT)
+    assert (parsed and parsed[3:]) == (None if words is None else ('3fa9c1', words))
+    assert parse_command(event(Clock(), 1, text, guid='g'), SELF_CHAT) is None

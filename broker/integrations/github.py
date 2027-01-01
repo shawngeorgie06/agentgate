@@ -418,5 +418,5 @@ class GitHub(SignInState):
 
     @classmethod
     def _run(cls, item: object) -> dict:
-        return cls._picked(item, ("id", "name", "event", "status", "conclusion", "run_attempt", "html_url",
+        return cls._picked(item, ("id", "workflow_id", "name", "event", "status", "conclusion", "run_attempt", "html_url",
                                   "head_sha", "created_at", "updated_at"))

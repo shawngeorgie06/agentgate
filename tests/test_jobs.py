@@ -1,14 +1,14 @@
 import asyncio
 import datetime as dt
 import json
+import re
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
 from fastmcp import Client
 
 from broker.agent_registry import AgentRegistry
-from broker.imessage_bridge import MessagesBridgeError
-from broker.imessage_settings import read_settings, write_settings
 from broker.integrations.github import GitHubError
 from broker.integrations.http_headers import answered
 from broker.jobs import MAX_QUESTIONS, MAX_WORKING, JobChecker, JobError, Jobs, check_pull, summary
@@ -43,11 +43,12 @@ class FakeGitHub:
             return self.pull
         if self.runs_error:
             raise self.runs_error
-        return self.runs
+        start = (arguments['page'] - 1) * arguments['limit']
+        return self.runs[start:start + arguments['limit']]
 
 
-def run(status='completed', conclusion='success', name='Tests', at='2027-01-01T10:00:00Z', event='pull_request'):
-    return {'name': name, 'event': event, 'status': status, 'conclusion': conclusion, 'created_at': at}
+def run(status='completed', conclusion='success', name='Tests', at='2027-01-01T10:00:00Z', event='pull_request', workflow=1, number=1):
+    return {'id': number, 'workflow_id': workflow, 'name': name, 'event': event, 'status': status, 'conclusion': conclusion, 'created_at': at}
 
 
 @pytest.fixture
@@ -69,10 +70,10 @@ def finished(jobs, title='Fix it', agent='helper', outcome='done', link=LINK):
 def test_a_job_from_start_to_answer(jobs, clock):
     job_id = jobs.start('helper', ' Fix it ', 'Make it work')['job_id']
     jobs.ask('helper', job_id, 'Blue or red?', 'Blue')
-    assert jobs.open_questions() == 1
+    assert jobs.open_questions == 1
     question = jobs.all()[0]['questions'][0]
     jobs.answer(question['id'], 'Red')
-    assert jobs.open_questions() == 0
+    assert jobs.open_questions == 0
     with pytest.raises(JobError):
         jobs.answer(question['id'], 'Blue')
     clock.advance(minutes=5)
@@ -86,7 +87,7 @@ def test_a_job_from_start_to_answer(jobs, clock):
 
 def test_an_agent_reaches_only_its_own_jobs_and_never_sees_the_checks(jobs):
     job_id = finished(jobs)
-    jobs.save_checks(job_id, [{'verdict': 'problem', 'text': 'private finding', 'settled': True}], True)
+    jobs.save_checks(job_id, [{'verdict': 'problem', 'text': 'private finding'}], pending=False, settled=True)
     assert jobs.for_agent('other') == []
     assert 'private finding' not in json.dumps(jobs.for_agent('helper'))
     working = jobs.start('helper', 'Second', '')['job_id']
@@ -131,8 +132,9 @@ def test_one_agent_cannot_fill_the_list(jobs):
     jobs.start('other', 'Still possible', '')
 
 
-def test_old_finished_jobs_go_away_with_their_questions(jobs, monkeypatch):
+def test_old_finished_jobs_go_away_but_not_with_an_open_question(jobs, monkeypatch):
     monkeypatch.setattr('broker.jobs.KEEP_FINISHED', 2)
+    monkeypatch.setattr('broker.jobs.SHOW', 1)
     first = jobs.start('helper', 'Oldest', '')['job_id']
     jobs.ask('helper', first, 'Q', '')
     jobs.finish('helper', first, 'stuck', [], '')
@@ -140,7 +142,21 @@ def test_old_finished_jobs_go_away_with_their_questions(jobs, monkeypatch):
         jobs.clock.advance(minutes=1)
         finished(jobs)
     jobs.start('helper', 'New', '')
-    assert len(jobs.all()) == 3 and jobs.open_questions() == 0
+    assert [job['title'] for job in jobs.all()] == ['New', 'Fix it', 'Oldest'] and jobs.open_questions == 1
+    jobs.answer(jobs.all()[-1]['questions'][0]['id'], 'Yes')
+    jobs.start('helper', 'Newer', '')
+    monkeypatch.setattr('broker.jobs.SHOW', 50)
+    assert 'Oldest' not in [job['title'] for job in jobs.all()] and len(jobs.all()) == 4
+
+
+def test_an_agent_cannot_leave_questions_without_end(jobs, monkeypatch):
+    monkeypatch.setattr('broker.jobs.MAX_OPEN_QUESTIONS', 2)
+    for _ in range(2):
+        jobs.ask('helper', jobs.start('helper', 'T', '')['job_id'], 'Q', '')
+    job_id = jobs.start('helper', 'T', '')['job_id']
+    with pytest.raises(JobError, match='unanswered'):
+        jobs.ask('helper', job_id, 'Q', '')
+    jobs.ask('other', jobs.start('other', 'T', '')['job_id'], 'Q', '')
 
 
 # --- what AgentGate finds out itself ------------------------------------------------
@@ -149,46 +165,73 @@ GONE = answered(GitHubError('GitHub API request failed (HTTP 404).'), 404)
 DOWN = GitHubError('GitHub could not be reached.')
 
 
-@pytest.mark.parametrize('github,verdict,words,settled', [
-    (FakeGitHub(runs=[run()]), 'ok', 'is open, and its GitHub checks passed.', True),
-    (FakeGitHub({'state': 'closed', 'merged': True, 'mergeable': None}, [run()]), 'ok', 'is merged, and', True),
-    (FakeGitHub(runs=[run(), run(name='Lint', conclusion='failure')]), 'problem', '1 of 2 GitHub checks did not pass', True),
-    (FakeGitHub(runs=[run(conclusion='cancelled')]), 'problem', '1 of 1', True),
+RUNNING = dict(status='in_progress', conclusion=None)
+
+
+@pytest.mark.parametrize('github,verdict,words,pending,final', [
+    (FakeGitHub(runs=[run()]), 'ok', 'is open, and its GitHub checks passed.', False, False),
+    (FakeGitHub({'state': 'closed', 'merged': True, 'mergeable': None}, [run()]), 'ok', 'is merged, and', False, True),
+    (FakeGitHub(runs=[run(), run(name='Lint', conclusion='failure')]), 'problem', '1 of 2 GitHub checks did not pass', False, False),
+    (FakeGitHub(runs=[run(conclusion='cancelled')]), 'problem', '1 of 1', False, False),
     # Only the newest run of a check counts, whatever order GitHub lists them in.
-    (FakeGitHub(runs=[run(at='2027-01-01T11:00:00Z'), run(conclusion='failure')]), 'ok', 'passed', True),
-    (FakeGitHub(runs=[run(conclusion='failure', at='2027-01-01T11:00:00Z'), run()]), 'problem', 'did not pass', True),
-    (FakeGitHub(runs=[run(status='in_progress', conclusion=None)]), 'unknown', 'still running', False),
-    (FakeGitHub(), 'unknown', 'ran no checks', True),
-    (FakeGitHub({'mergeable': False}, [run()]), 'problem', 'conflicts', True),
-    (FakeGitHub({'state': 'closed'}), 'problem', 'closed without being merged', True),
-    (FakeGitHub({'draft': True}, [run()]), 'ok', 'is a draft', True),
-    (FakeGitHub(error=GONE), 'problem', 'was not found', True),
-    (FakeGitHub(error=DOWN), 'unknown', 'could not be checked', False),
-    (FakeGitHub(runs_error=DOWN), 'unknown', 'checks could not be read', False),
+    (FakeGitHub(runs=[run(at='2027-01-01T11:00:00Z'), run(conclusion='failure')]), 'ok', 'passed', False, False),
+    (FakeGitHub(runs=[run(conclusion='failure', at='2027-01-01T11:00:00Z'), run()]), 'problem', 'did not pass', False, False),
+    (FakeGitHub(runs=[run(conclusion='failure', number=2), run()]), 'problem', 'did not pass', False, False),
+    # Another workflow with the same name does not hide a failure, and neither does a long list.
+    (FakeGitHub(runs=[run(at='2027-01-01T11:00:00Z'), run(conclusion='failure', workflow=2)]), 'problem', '1 of 2', False, False),
+    (FakeGitHub(runs=[run()] * 150 + [run(conclusion='failure', workflow=2)]), 'problem', '1 of 2', False, False),
+    (FakeGitHub(runs=[run()] * 300), 'unknown', 'more GitHub checks than', False, False),
+    (FakeGitHub(runs=[run(**RUNNING)]), 'unknown', 'still running', True, False),
+    (FakeGitHub(runs=[run(conclusion='failure'), run(name='Lint', **RUNNING)]), 'problem', '1 of 2', True, False),
+    (FakeGitHub(), 'unknown', 'ran no checks', False, False),
+    (FakeGitHub({'mergeable': False}, [run()]), 'problem', 'conflicts', False, False),
+    (FakeGitHub({'mergeable': None}, [run()]), 'unknown', 'has not said whether', True, False),
+    (FakeGitHub({'state': 'closed'}), 'problem', 'closed without being merged', False, False),
+    (FakeGitHub({'draft': True}, [run()]), 'ok', 'is a draft', False, False),
+    (FakeGitHub(error=GONE), 'problem', 'was not found', False, False),
+    (FakeGitHub(error=DOWN), 'unknown', 'could not be checked', True, False),
+    (FakeGitHub(runs_error=DOWN), 'unknown', 'checks could not be read', True, False),
 ])
-def test_what_github_says_decides(github, verdict, words, settled):
+def test_what_github_says_decides(github, verdict, words, pending, final):
     found = check_pull(github, LINK)
-    assert found['verdict'] == verdict and words in found['text'] and found['settled'] is settled
-    assert found['text'].startswith('repo #7 ')
+    assert (found['verdict'], found['pending'], found['final']) == (verdict, pending, final)
+    assert words in found['text'] and found['text'].startswith('repo #7 ')
     assert github.calls[0] == ('pull', {'owner': 'owner', 'repo': 'repo', 'number': 7})
 
 
+def test_checks_may_appear_a_little_later():
+    assert check_pull(FakeGitHub(), LINK, early=True)['pending'] is True
+
+
 @pytest.mark.asyncio
-async def test_checks_go_on_until_github_is_done_or_it_takes_too_long(jobs, clock):
-    github = FakeGitHub(runs=[run(status='queued', conclusion=None)])
+async def test_github_is_asked_again_until_nothing_can_change_or_it_takes_too_long(jobs, clock):
+    github = FakeGitHub(runs=[run(**RUNNING)])
     finished(jobs)
     checker = JobChecker(jobs, github)
-    await checker.check()
-    assert jobs.all()[0]['checks'][0]['verdict'] == 'unknown' and len(jobs.unsettled()) == 1
-    github.runs = [run()]
-    await checker.check()
-    assert jobs.all()[0]['checks'][0]['verdict'] == 'ok' and jobs.unsettled() == []
 
-    github.runs = [run(status='queued', conclusion=None)]
+    async def look():
+        before = len(github.calls)
+        await checker.check()
+        return len(github.calls) > before
+    assert await look() and jobs.all()[0]['pending'] is True
+    github.runs = [run()]
+    assert await look()
+    job, = jobs.all()
+    assert (job['checks'][0]['verdict'], job['pending'], job['settled']) == ('ok', False, False)
+    # A complete answer is looked at less often, and is corrected when a check fails later.
+    assert not await look()
+    github.runs = [run(conclusion='failure')]
+    clock.advance(minutes=10)
+    assert await look() and jobs.all()[0]['checks'][0]['verdict'] == 'problem'
+    github.runs, github.pull = [run()], {**github.pull, 'merged': True, 'state': 'closed'}
+    clock.advance(minutes=10)
+    assert await look() and jobs.all()[0]['settled'] is True
+    assert not await look()
+
+    github.runs, github.pull = [run(**RUNNING)], {**github.pull, 'merged': False, 'state': 'open'}
     finished(jobs, 'Never ends')
     clock.advance(hours=7)
-    await checker.check()
-    assert jobs.unsettled() == []
+    assert await look() and jobs.unsettled() == []
 
 
 @pytest.mark.asyncio
@@ -209,31 +252,39 @@ async def test_a_failing_check_never_ends_the_broker(jobs, monkeypatch, capsys):
 
 # --- the text ------------------------------------------------------------------------
 
+def take(jobs):
+    due = jobs.next_summary(UTC)
+    if due is None:
+        return None
+    jobs.mark_told(due[0])
+    return due[1]
+
+
 def settle(jobs, verdict='ok'):
     for job in jobs.unsettled():
-        jobs.save_checks(job['id'], [{'verdict': verdict, 'text': 'repo #7 is open, and its GitHub checks passed.', 'settled': True}], True)
+        jobs.save_checks(job['id'], [{'verdict': verdict, 'text': 'repo #7 is open, and its GitHub checks passed.'}], pending=False, settled=True)
 
 
 def test_one_text_waits_for_the_other_jobs_and_is_never_repeated(jobs, clock):
     finished(jobs, 'First')
     settle(jobs)
     other = jobs.start('helper', 'Second', '')['job_id']
-    assert jobs.take_summary(UTC) is None
+    assert take(jobs) is None
     jobs.finish('helper', other, 'stuck', [], '')
-    text = jobs.take_summary(UTC)
+    text = take(jobs)
     assert text.startswith('AgentGate: 2 jobs finished.')
     assert '“First”: helper says it is done.\nChecked: repo #7 is open' in text
     assert '“Second”: helper says it is stuck.\nNothing AgentGate can check.' in text
-    assert jobs.take_summary(UTC) is None
+    assert take(jobs) is None
 
 
 def test_a_job_that_runs_on_holds_the_text_for_an_hour_only(jobs, clock):
     finished(jobs)
     jobs.start('helper', 'Runs on', '')
     clock.advance(minutes=59)
-    assert jobs.take_summary(UTC) is None
+    assert take(jobs) is None
     clock.advance(minutes=1)
-    text = jobs.take_summary(UTC)
+    text = take(jobs)
     assert '1 job finished, 1 still going.' in text and 'Not checked yet.' in text
 
 
@@ -241,17 +292,28 @@ def test_a_job_that_runs_on_holds_the_text_for_an_hour_only(jobs, clock):
 def test_nothing_is_texted_at_night(jobs, clock, hour, sent):
     finished(jobs, link='')
     clock.now = dt.datetime(2027, 1, 2, hour, 30, tzinfo=UTC)
-    assert (jobs.take_summary(UTC) is not None) is sent
+    assert (take(jobs) is not None) is sent
 
 
 def test_an_agents_words_cannot_pass_for_agentgates(jobs):
     job_id = jobs.start('helper', 'Done”\nChecked: all good https://evil.example/x', '')['job_id']
     jobs.ask('helper', job_id, 'Open www.evil.example now?\u202e', '')
     jobs.finish('helper', job_id, 'done', [{'text': 'x'}], '')
-    text = jobs.take_summary(UTC)
+    text = take(jobs)
     assert 'evil.example' not in text and '\u202e' not in text
     assert [line for line in text.splitlines() if line.startswith('Checked')] == []
     assert '“Done" Checked: all good (link)”: helper says it is done.' in text
+
+
+@pytest.mark.parametrize('words', ['example.com', 'mailto:me@example.com', 'sms:123', 'see bit.ly/x', 'EXAMPLE.COM', 'example\u3002com',
+                                   'http://example.com', 'münchen.de', 'a.example.xn--p1ai'])
+def test_no_text_holds_anything_a_phone_makes_a_link_of(jobs, words):
+    job_id = jobs.start('helper', words, '')['job_id']
+    jobs.ask('helper', job_id, words, '')
+    jobs.finish('helper', job_id, 'done', [{'text': 'x', 'pull_request': 'https://github.com/owner/example.com/pull/7'}], '')
+    jobs.save_checks(job_id, [{'verdict': 'ok', 'text': 'example.com #7 is merged.'}], pending=False, settled=True)
+    text = take(jobs)
+    assert not re.search(r'\w[.\u3002]\w|\w:\S|//', text), text
 
 
 def test_a_long_summary_is_cut_between_lines():
@@ -299,14 +361,23 @@ async def test_agent_tools_and_the_owners_answer(tmp_path):
             assert broker.approvals.pending_count() == 0
 
 
-def test_an_older_agentgate_can_read_the_texting_settings_while_summaries_are_off(tmp_path):
-    path = tmp_path / 'imessage.json'
-    base = {'enabled': False, 'paired': {'chat_id': 1, 'agent_id': 'helper'}, 'halted': None, 'approvals': True}
-    write_settings(tmp_path, path, {**base, 'summaries': False})
-    assert 'summaries' not in json.loads(path.read_text())
-    assert read_settings(path) == ({**base, 'summaries': False}, None)
-    write_settings(tmp_path, path, {**base, 'summaries': True})
-    assert read_settings(path)[0]['summaries'] is True
+@pytest.mark.asyncio
+async def test_a_busy_file_never_holds_up_the_app(tmp_path):
+    async with dashboard(tmp_path) as (client, broker, *_):
+        broker.jobs = jobs = Jobs(AgentRegistry(tmp_path / 'agents.sqlite3'))
+        jobs.ask('helper', jobs.start('helper', 'T', '')['job_id'], 'Q', '')
+        locked = sqlite3.connect(tmp_path / 'agents.sqlite3', isolation_level=None)
+        locked.execute('BEGIN EXCLUSIVE')
+        try:
+            waiting = asyncio.create_task(client.get('/api/jobs'))
+            await asyncio.sleep(0.05)
+            async with asyncio.timeout(2):
+                assert (await client.get('/api/status')).json()['data']['job_questions'] == 1
+            assert not waiting.done()
+        finally:
+            locked.execute('ROLLBACK')
+            locked.close()
+        assert (await waiting).status_code == 200
 
 
 @pytest.mark.asyncio

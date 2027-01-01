@@ -1131,7 +1131,7 @@ async def test_a_jobs_question_is_answered_and_its_claims_stand_apart_from_what_
         jobs.ask('local-agent', job_id, 'Blue or red?', 'Blue')
         link = 'https://github.com/owner/repo/pull/7'
         jobs.finish('local-agent', job_id, 'done', [{'text': 'All checks passed', 'pull_request': link}, {'text': 'Told nobody'}], 'Phones')
-        jobs.save_checks(job_id, [{'verdict': 'problem', 'text': 'repo #7 was not found.', 'settled': True}, None], True)
+        jobs.save_checks(job_id, [{'verdict': 'problem', 'text': 'repo #7 was not found.'}, None], pending=False, settled=True)
         page = app.page
         await expect(page.locator('#jobs-badge')).to_have_text('1')
         await page.click('.nav-item[data-view=jobs]')

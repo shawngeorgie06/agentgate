@@ -2262,12 +2262,17 @@ def finish_job(jobs, title):
     jobs.finish('helper', jobs.start('helper', title, '')['job_id'], 'done', [], '')
 
 
+def texts_any_time(monkeypatch):
+    monkeypatch.setattr(svc, 'SUMMARY_EVERY', dt.timedelta(0))
+    monkeypatch.setattr(svc, 'APPROVAL_POLL_SECONDS', 0.01)
+    monkeypatch.setattr('broker.jobs.FIRST_HOUR', 0)
+    monkeypatch.setattr('broker.jobs.LAST_HOUR', 24)
+
+
 @pytest.mark.parametrize('error', [None, 'send_failed', 'send_uncertain'])
 async def test_job_summaries_are_off_until_turned_on_and_each_is_sent_at_most_once(tmp_path, registry, monkeypatch, error):
     from broker.jobs import Jobs
-    monkeypatch.setattr(svc, 'SUMMARY_POLL_SECONDS', 0.01)
-    monkeypatch.setattr('broker.jobs.FIRST_HOUR', 0)
-    monkeypatch.setattr('broker.jobs.LAST_HOUR', 24)
+    texts_any_time(monkeypatch)
     world, clock = FakeWorld(), Clock()
     jobs = Jobs(registry, clock)
     service = make_service(tmp_path, world, clock, registry=registry, jobs=jobs)
@@ -2299,4 +2304,79 @@ async def test_job_summaries_are_off_until_turned_on_and_each_is_sent_at_most_on
     assert not any('Later' in text for text in texts())
     await service.unpair()
     assert service.status()['summaries'] is False
+    await service.stop()
+
+
+async def test_a_new_pairing_starts_without_job_summaries(tmp_path, registry):
+    from broker.jobs import Jobs
+    world, clock, jobs = FakeWorld(), Clock(), Jobs(registry)
+    service = make_service(tmp_path, world, clock, registry=registry, jobs=jobs)
+    await pair(service, world)
+    assert (await service.enable_summaries())['summaries'] is True
+    assert Jobs(registry).text_chat == SELF_CHAT  # a restart keeps it
+    await service.unpair()
+    assert Jobs(registry).text_chat is None
+    await pair(service, world)
+    assert service.status()['summaries'] is False
+    # An older AgentGate refuses a settings file with a key it does not know.
+    await service.enable_summaries()
+    assert set(json.loads(settings_path(tmp_path).read_text())) == {'enabled', 'paired', 'halted', 'approvals'}
+    await service.stop()
+
+
+async def test_a_summary_goes_after_a_waiting_request_and_its_failure_does_not_cut_that_off(tmp_path, registry, monkeypatch):
+    from broker.jobs import Jobs
+    texts_any_time(monkeypatch)
+    world, clock = FakeWorld(), Clock()
+    service, queue = await approvals_on(tmp_path, world, clock, registry)
+    service._jobs = jobs = Jobs(registry, clock)
+    await service.enable_summaries()
+    order, slow, bridge_send = [], asyncio.Event(), FakeBridge.send_text
+
+    async def send_text(self, text):
+        if text.startswith('AgentGate: '):
+            order.append('summary')
+            raise MessagesBridgeError('send_uncertain')
+        order.append('request')
+        await slow.wait()
+        return await bridge_send(self, text)
+    monkeypatch.setattr(FakeBridge, 'send_text', send_text)
+    task = await submit(queue, details=email_details())
+    await wait_until(lambda: order)
+    finish_job(jobs, 'While the request is being sent')
+    await asyncio.sleep(0.05)
+    assert order == ['request']
+    slow.set()
+    await wait_until(lambda: 'summary' in order)
+    assert len(approval_texts(world)) == 1 and order == ['request', 'summary']
+    queue.resolve(queue.get_pending(), False)
+    await task
+    await service.stop()
+
+
+async def test_a_summary_stopped_before_it_was_sent_is_still_to_come(tmp_path, registry, monkeypatch):
+    from broker.jobs import Jobs
+    jobs = Jobs(registry, Clock())
+    monkeypatch.setattr('broker.jobs.FIRST_HOUR', 0)
+    monkeypatch.setattr('broker.jobs.LAST_HOUR', 24)
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry, jobs=jobs)
+    await pair(service, world)
+    await service.enable_summaries()
+    finish_job(jobs, 'Night work')
+    started, go_on, mark = threading.Event(), threading.Event(), jobs.mark_told
+
+    def slow_mark(job_ids, told=True):
+        started.set()
+        go_on.wait(3)
+        mark(job_ids, told)
+    jobs.mark_told = slow_mark
+    sending = asyncio.create_task(service._send_summary(None))
+    await wait_until(started.is_set)
+    sending.cancel()
+    await asyncio.sleep(0)
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await sending
+    assert jobs.next_summary() is not None
     await service.stop()

@@ -30,7 +30,7 @@ from broker.imessage_state import MessageLedger, MessageLedgerError
 from broker.imessage_style import MIN_MESSAGES, TextingStyle
 
 PAIRING_POLL_SECONDS = 2.0
-SUMMARY_POLL_SECONDS = 15.0
+SUMMARY_EVERY = dt.timedelta(seconds=15)
 APPROVAL_POLL_SECONDS = 2.0  # a new request is announced at once; this finds what could not be then
 WORKING_AFTER_SECONDS = 4.0
 APPROVAL_TRACK_LIMIT = 256
@@ -295,7 +295,15 @@ class IMessageService:
         return self._approvals is not None and not self._unreadable and self._settings['approvals'] is True
 
     def _summaries_on(self):
-        return self._jobs is not None and not self._unreadable and self._settings['summaries'] is True
+        paired = self._paired()
+        return self._jobs is not None and paired is not None and self._jobs.text_chat == paired['chat_id']
+
+    async def _stop_summaries(self):
+        if self._jobs is not None and self._jobs.text_chat is not None:
+            try:
+                await asyncio.to_thread(self._jobs.send_texts_to, None)
+            except (sqlite3.Error, ValueError):
+                self._jobs.text_chat = None  # off until a restart at least; the chat must be the paired one too
 
     def _loop_running(self):
         return self._loop_task is not None and not self._loop_task.done()
@@ -358,8 +366,7 @@ class IMessageService:
 
     def _settings_with(self, **changes):
         settings = {'enabled': self._settings['enabled'], 'paired': self._settings['paired'],
-                    'halted': self._settings['halted'], 'approvals': self._settings['approvals'],
-                    'summaries': self._settings['summaries']}
+                    'halted': self._settings['halted'], 'approvals': self._settings['approvals']}
         settings.update(changes)
         return settings
 
@@ -421,6 +428,7 @@ class IMessageService:
             await bridge.close()
         if chat_id is None:
             return
+        await self._stop_summaries()  # a new pairing starts with them off
         if self._complete_pairing(chat_id, agent_id, identity):
             await self._confirm(chat_id)
 
@@ -462,7 +470,7 @@ class IMessageService:
             return False
         # A new pairing starts with approvals off, so nothing is announced until the owner turns it on again.
         if not self._save({'enabled': False, 'paired': {'chat_id': chat_id, 'agent_id': agent_id}, 'halted': None,
-                           'approvals': False, 'summaries': False}):
+                           'approvals': False}):
             return False
         self._forget_requests()
         self._error = None
@@ -493,7 +501,8 @@ class IMessageService:
         await self._stop_loop()
         await self._cancel_pairing()
         self._forget_requests()
-        if self._save({'enabled': False, 'paired': None, 'halted': None, 'approvals': False, 'summaries': False}):
+        await self._stop_summaries()
+        if self._save({'enabled': False, 'paired': None, 'halted': None, 'approvals': False}):
             self._error = None
         else:
             self._stall(self._error)
@@ -523,23 +532,28 @@ class IMessageService:
     @_serialized
     async def enable_summaries(self):
         """Text the owner once when jobs finish. Jobs that finished before this moment are not texted."""
-        if self._paired() is None:
+        paired = self._paired()
+        if paired is None:
             self._error = ERR_NOT_PAIRED
             return self.status()
-        if self._jobs is None:
-            return self.status()
-        if not self._summaries_on():
-            self._jobs.forget_untold()
-        saved = self._save(self._settings_with(summaries=True))
-        self._audit_operator('imessage:summaries-enable', 'operator-settings', 'completed' if saved else 'failed')
+        await self._set_summaries(paired['chat_id'], 'imessage:summaries-enable')
         return self.status()
 
     @_serialized
     async def disable_summaries(self):
-        if not self._unreadable and self._settings['summaries']:
-            saved = self._save(self._settings_with(summaries=False))
-            self._audit_operator('imessage:summaries-disable', 'operator-settings', 'completed' if saved else 'failed')
+        if self._summaries_on():
+            await self._set_summaries(None, 'imessage:summaries-disable')
         return self.status()
+
+    async def _set_summaries(self, chat_id, resource):
+        if self._jobs is None:
+            return
+        try:
+            await asyncio.to_thread(self._jobs.send_texts_to, chat_id)
+            saved = True
+        except (sqlite3.Error, ValueError):
+            saved, self._error = False, ERR_SAVE
+        self._audit_operator(resource, 'operator-settings', 'completed' if saved else 'failed')
 
     # --- enablement ------------------------------------------------------------
 
@@ -698,7 +712,6 @@ class IMessageService:
             asyncio.create_task(self._read(bridge, chat_id, agent_id, identity, jobs)),
             asyncio.create_task(self._work(bridge, agent_id, jobs)),
             asyncio.create_task(self._announce(bridge)),
-            asyncio.create_task(self._summarize(bridge)),
         }
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -782,13 +795,20 @@ class IMessageService:
         await self._notify(bridge, text)
 
     async def _announce(self, bridge):
+        summary_at = self._clock()
         while True:
+            if self._approvals is not None:
+                self._approvals.arrived.clear()
+            while self._approvals_on() and await self._announce_pending(bridge):
+                pass  # checked before each text, because it can be turned off while one is being sent
+            # Here and not in a task of its own: a summary that fails restarts the helper, which must not cut off a request
+            # that is just being texted. Requests go first.
+            if self._summaries_on() and self._clock() >= summary_at:
+                summary_at = self._clock() + SUMMARY_EVERY
+                await self._send_summary(bridge)
             if self._approvals is None:
                 await asyncio.sleep(APPROVAL_POLL_SECONDS)
                 continue
-            self._approvals.arrived.clear()
-            while self._approvals_on() and await self._announce_pending(bridge):
-                pass  # checked before each text, because it can be turned off while one is being sent
             try:
                 async with asyncio.timeout(APPROVAL_POLL_SECONDS):
                     await self._approvals.arrived.wait()
@@ -816,22 +836,33 @@ class IMessageService:
             self._delivered_requests.add(pending.request_id)
         return True
 
-    async def _summarize(self, bridge):
-        """Text what finished jobs reported. Each summary is attempted once and never resent."""
-        while True:
-            text = None
-            if self._summaries_on():
-                try:
-                    text = self._jobs.take_summary()
-                except (sqlite3.Error, ValueError):
-                    pass  # a busy file: the jobs are still untold, so the next round finds them
-            if text is not None:
-                try:
-                    await bridge.send_text(text)
-                except MessagesBridgeError as error:
-                    if error.code in RESTART_CODES:
-                        raise _Restart()
-            await asyncio.sleep(SUMMARY_POLL_SECONDS)
+    async def _send_summary(self, bridge):
+        """Text what finished jobs reported, if that is due. Each summary is attempted once and never resent."""
+        try:
+            due = await asyncio.to_thread(self._jobs.next_summary)
+        except (sqlite3.Error, ValueError):
+            return  # a busy file: the next round finds the same jobs
+        if due is None or not self._summaries_on():
+            return
+        job_ids, text = due
+        marking = asyncio.ensure_future(asyncio.to_thread(self._jobs.mark_told, job_ids))
+        try:
+            await asyncio.shield(marking)
+        except (sqlite3.Error, ValueError):
+            return  # without the mark it could be sent twice
+        except asyncio.CancelledError:
+            # Stopped before anything was sent, so these jobs are still to be told.
+            await asyncio.gather(marking, return_exceptions=True)
+            try:
+                await asyncio.to_thread(self._jobs.mark_told, job_ids, False)
+            except (sqlite3.Error, ValueError):
+                pass
+            raise
+        try:
+            await bridge.send_text(text)
+        except MessagesBridgeError as error:
+            if error.code in RESTART_CODES:
+                raise _Restart()
 
     async def _approval_reply(self, bridge, chat_id, identity, approval):
         message_id, rowid, date, verb, code = approval

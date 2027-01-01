@@ -8,7 +8,6 @@ import asyncio
 import json
 import os
 import re
-import sqlite3
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
@@ -250,10 +249,7 @@ class OperatorApi:
 
     def _job_questions(self):
         jobs = getattr(self.broker, 'jobs', None)
-        try:
-            return jobs.open_questions() if jobs is not None else 0
-        except (sqlite3.Error, ValueError):
-            return 0  # approvals must keep working
+        return jobs.open_questions if jobs is not None else 0
 
     def _jobs(self):
         jobs = getattr(self.broker, 'jobs', None)
@@ -262,11 +258,11 @@ class OperatorApi:
         return jobs
 
     async def list_jobs(self, query):
-        return {'jobs': self._jobs().all()}
+        return {'jobs': await asyncio.to_thread(self._jobs().all)}
 
     async def answer_job_question(self, payload):
         try:
-            self._jobs().answer(payload.get('question_id'), payload.get('answer'))
+            await asyncio.to_thread(self._jobs().answer, payload.get('question_id'), payload.get('answer'))
         except JobError as exc:
             raise Refused(409, str(exc))
         self.audit_applied('job:answer', 'operator-jobs', 'completed')
@@ -274,7 +270,7 @@ class OperatorApi:
 
     async def remove_job(self, payload):
         try:
-            self._jobs().remove(payload.get('job_id'))
+            await asyncio.to_thread(self._jobs().remove, payload.get('job_id'))
         except JobError as exc:
             raise Refused(404, str(exc))
         self.audit_applied('job:remove', 'operator-jobs', 'completed')

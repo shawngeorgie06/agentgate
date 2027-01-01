@@ -35,9 +35,9 @@ An agent's report is its own word, and the **Jobs** page shows it as that. When 
 
 - **Confirmed:** it is open or merged, and the newest run of every GitHub Actions check passed.
 - **Look at this:** it does not exist for your sign-in, was closed without being merged, conflicts, or a check did not pass.
-- **Not confirmed:** the checks are still running, there are none, or GitHub could not be reached.
+- **Not confirmed:** the checks are still running, there are none or more than it reads (300 runs), GitHub has not said whether it can be merged, or GitHub could not be reached.
 
-It looks again every minute while the answer can still change, for up to 6 hours. This says nothing about whether the change is good, or whether the pull request is about this job. Checks from services other than GitHub Actions are not read. The agent never sees what AgentGate found.
+It looks again every minute while an answer is missing, and every 10 minutes after that, until the pull request is merged with its checks passed or 6 hours after the job finished. This says nothing about whether the change is good, or whether the pull request is about this job. Checks from services other than GitHub Actions are not read. The agent never sees what AgentGate found.
 
 ## Questions
 
@@ -50,10 +50,10 @@ With [iMessage](imessage.md) set up, turn on **Text me when jobs finish** in the
 - Jobs that finish around the same time come in one text. It waits for jobs that are still going, but for no more than an hour.
 - Texts go out between 8 in the morning and 10 at night on this Mac's clock, so a night's work arrives at 8.
 - Each text is attempted once. If sending fails, see the Jobs page.
-- It holds the job titles, what AgentGate found and up to 3 open questions for each job. An agent's words are in quotes, shortened, and without links.
+- It holds the job titles, what AgentGate found and up to 3 open questions for each job. An agent's words are in quotes, shortened, and without links: a web address in them is taken out or broken up, so `example.com` comes as `example .com`.
 
 Requests that need your approval still come one by one, and still run out as before.
 
 ## What is kept
 
-Jobs, questions and answers are in the private file that holds your agent identities. The last 200 finished jobs are kept. Removing one from the list deletes it, and does not stop the agent. The audit log records that a job started, asked or finished, never the text.
+Jobs, questions and answers are in the private file that holds your agent identities. The last 200 finished jobs are kept, and older ones that still have an open question. Removing one from the list deletes it, and does not stop the agent. The audit log records that a job started, asked or finished, never the text.

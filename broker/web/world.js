@@ -1,9 +1,10 @@
-// The 3D gate: a podium for each agent, up to two tracks with a door each, and a dish for each service.
+// The 3D gate: a tower for each agent, up to two tracks with a door each, a tray behind the wall, and from it a chute to
+// the dish of each service. Marbles cross the open tray, so no two tracks ever meet.
 // map.js decides what is there and writes every label. Nothing moves here unless something happened or something waits.
 import * as T from './three.module.min.js';
 
 const V = (x, y, z) => new T.Vector3(x, y, z), clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
-const R = .5, AGENT_X = -7.6, SERVICE_X = 7.9, WAITING_X = -1.28;
+const R = .5, AGENT_X = -7.6, SERVICE_X = 9.4, WAITING_X = -1.28, TRAY = {from: .5, to: 5.2, high: .8, chute: .72, bend: .55};
 const spread = (count, gap) => Array.from({length: count}, (_, i) => (i - (count - 1) / 2) * gap);
 // As close to where each one wants to be as the room between them allows.
 function apart(wanted, gap) {
@@ -64,12 +65,15 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
 
   // A shallow channel along a curve.
   const PROFILE = [[-.8, .36], [-.66, .36], [-.6, .2], [-.49, .1], [-.34, .04], [-.17, .01], [0, 0], [.17, .01], [.34, .04], [.49, .1], [.6, .2], [.66, .36], [.8, .36], [.8, -.2], [-.8, -.2]];
-  function channel(curve, from = 0, steps = Math.round(90 * (1 - from))) {
-    const points = [], index = [], n = PROFILE.length;
-    for (let i = 0; i <= steps; i++) {
-      const t = from + (1 - from) * i / steps, at = curve.getPointAt(t), along = curve.getTangentAt(t), side = V(-along.z, 0, along.x).normalize();
-      for (const [x, y] of PROFILE) points.push(at.x + side.x * x, at.y + y, at.z + side.z * x);
-    }
+  const RIM = [[-.07, -.22], [-.07, .3], [-.04, .35], [.04, .35], [.07, .3], [.07, -.22]];
+  function channel(curve) { return ribbon(curve.getSpacedPoints(90), PROFILE); }
+  // The same outline all along a row of points.
+  function ribbon(row, profile) {
+    const line = row.filter((at, i) => !i || at.distanceTo(row[i - 1]) > .001), steps = line.length - 1, points = [], index = [], n = profile.length;
+    line.forEach((at, i) => {
+      const along = line[Math.min(i + 1, steps)].clone().sub(line[Math.max(i - 1, 0)]), side = V(-along.z, 0, along.x).normalize();
+      for (const [x, y] of profile) points.push(at.x + side.x * x, at.y + y, at.z + side.z * x);
+    });
     for (let i = 0; i < steps; i++) for (let j = 0; j < n; j++) {
       const k = (j + 1) % n, a = i * n + j, b = i * n + k; index.push(a, b, a + n, b, b + n, a + n);
     }
@@ -82,6 +86,11 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
     const path = new Shape(); path.moveTo(z - width, low); path.lineTo(z + width, low); path.lineTo(z + width, high - width);
     path.absarc(z, high - width, width, 0, Math.PI, false); path.lineTo(z - width, low);
     return path;
+  };
+  const rounded = (x, z, radius) => {
+    const shape = new T.Shape(); shape.absarc(x - radius, z - radius, radius, 0, Math.PI / 2); shape.absarc(radius - x, z - radius, radius, Math.PI / 2, Math.PI);
+    shape.absarc(radius - x, radius - z, radius, Math.PI, Math.PI * 1.5); shape.absarc(x - radius, radius - z, radius, Math.PI * 1.5, Math.PI * 2);
+    return shape;
   };
   const dish = new T.LatheGeometry([[0, .2], [1.3, .22], [1.75, .42], [1.95, .72], [2.05, .76], [2.12, .68], [1.9, .3], [1.5, 0], [0, 0]].map(point => new T.Vector2(...point)), 72);
   const slab = new T.ExtrudeGeometry(arch(.79, .84, 2.72, 0, T.Shape), {depth: .14, bevelEnabled: true, bevelSize: .02, bevelThickness: .03, curveSegments: 28}); slab.rotateY(Math.PI / 2);
@@ -106,42 +115,55 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
     wanted.forEach((z, i) => { if (z === null) wanted[i] = i ? wanted[i - 1] + .01 : -wall / 2; });
     const podiums = apart(wanted, 3.4), dishes = spread(plan.ends.length, clamp(wall * .36, 4.7, 6.2));
     agents = plan.rows.map((row, i) => {
-      const z = podiums[i], x = AGENT_X - .35;
-      add(new T.CylinderGeometry(1.15, 1.25, 2.35, 64), M.body, x, 1.175, z); add(new T.TorusGeometry(1.02, .13, 20, 64), M.body, x, 2.35, z).rotation.x = Math.PI / 2;
+      // A tower wide enough for its tracks to leave side by side, with a seat for the marble.
+      const z = podiums[i], x = AGENT_X - .35, two = plan.lanes.filter(lane => lane.agent === row.id).length > 1, size = two ? 1.74 : 1.15;
+      const tower = new T.ExtrudeGeometry(rounded(1.15 - .08, size - .08, two ? .62 : 1.07), {depth: 2.27, bevelEnabled: true, bevelSize: .08, bevelThickness: .08, bevelSegments: 5, curveSegments: 32});
+      tower.rotateX(-Math.PI / 2); add(tower, M.body, x, 0, z); add(new T.TorusGeometry(.6, .13, 20, 64), M.body, x, 2.36, z).rotation.x = Math.PI / 2;
       const own = marble(row.color, .95); own.position.set(x, 3.28, z); own.userData.look = Math.PI / 4; own.userData.face.rotation.y = own.userData.look;
-      return {id: row.id, z, marble: own};
+      return {id: row.id, z, wide: size - 1.15, marble: own};
     });
     ends = plan.ends.map((end, i) => { add(dish, shell, SERVICE_X, 0, dishes[i], true); return {id: end.id, z: dishes[i]}; });
     // The wall, with an opening for each door.
-    const high = 3.5, round = .5, shape = new T.Shape();
+    const high = 3.3, round = .5, shape = new T.Shape();
     shape.moveTo(-wall / 2, 0); shape.lineTo(wall / 2, 0); shape.lineTo(wall / 2, high - round); shape.quadraticCurveTo(wall / 2, high, wall / 2 - round, high);
     shape.lineTo(-wall / 2 + round, high); shape.quadraticCurveTo(-wall / 2, high, -wall / 2, high - round); shape.lineTo(-wall / 2, 0);
     for (const z of doors) shape.holes.push(arch(.82, .82, 2.75, -z));
     const front = new T.ExtrudeGeometry(shape, {depth: 1.1, bevelEnabled: true, bevelSize: .07, bevelThickness: .07, bevelSegments: 4, curveSegments: 28});
     front.rotateY(Math.PI / 2); front.translate(-.55, 0, 0); add(front, M.body);
+    // The tray and its chutes are one piece: a floor, and a low rim along its edge that leads into each chute.
+    const half = Math.max(wall / 2 - .2, ...ends.map(end => Math.abs(end.z) + 2)), sorted = [...ends].sort((a, b) => a.z - b.z), edge = [], rims = [[]], tip = SERVICE_X - 1.98;
+    const point = (x, z) => { edge.push([x, z]); rims.at(-1).push(V(x, TRAY.high, z)); };
+    const turn = (x, z, radius, from, way) => { for (let i = 0; i <= 24; i++) { const angle = from + way * i / 24 * Math.PI / 2; point(x + Math.cos(angle) * radius, z + Math.sin(angle) * radius); } };
+    const {to, chute, bend} = TRAY, corner = 1.3;
+    point(TRAY.from, -half); turn(to - corner, -half + corner, corner, -Math.PI / 2, 1);
+    for (const {z} of sorted) {
+      turn(to + bend, z - chute - bend, bend, Math.PI, -1); point(tip, z - chute);
+      rims.push([]); point(tip, z + chute); turn(to + bend, z + chute + bend, bend, -Math.PI / 2, -1);
+    }
+    turn(to - corner, half - corner, corner, 0, 1); point(TRAY.from, half);
+    const base = new T.ExtrudeGeometry(new T.Shape(edge.map(([x, z]) => new T.Vector2(x, z))), {depth: .22, bevelEnabled: false}); base.rotateX(Math.PI / 2); add(base, M.body, 0, TRAY.high);
+    for (const points of rims) {
+      add(ribbon(points, RIM), shell);
+      for (const at of [points[0], points.at(-1)]) add(new T.CylinderGeometry(.07, .07, .57, 16), M.body, at.x, TRAY.high + .065, at.z);
+    }
+    for (const z of spread(Math.max(2, Math.round(half / 3)), 2 * (half - 1) / (Math.max(2, Math.round(half / 3)) - 1))) add(new T.CylinderGeometry(.13, .13, TRAY.high - .2, 20), M.body, TRAY.to - .7, (TRAY.high - .2) / 2, z);
     const old = new Map(lanes.map(lane => [lane.key, lane]));
     lanes = plan.lanes.map((lane, i) => {
       const z = doors[i], from = agents.find(item => item.id === lane.agent).z;
-      const own = plan.lanes.filter(other => other.agent === lane.agent), at = own.indexOf(lane) - (own.length - 1) / 2, side = at * Math.min(1.5, 5 / own.length);
-      const start = clamp(side * .5, -.55, .55), points = [V(AGENT_X + .7, 2.5, from + start), V(AGENT_X + 1.9, 2.25, from + side * 1.05 + (z - from - side) * .12),
-        V(-4.1, 1.72, from + side + (z - from - side) * .72), V(-2.1, 1.1, z), V(0, .98, z)];
-      // One way for each service behind the door, which part after the wall. Without one, the track ends inside it.
-      const ways = (lane.ends.length ? lane.ends : [null]).map((id, i) => {
-        const to = ends.find(item => item.id === id)?.z, finish = to + clamp((z - to) * .3, -.95, .95);
-        const curve = new T.CatmullRomCurve3([...points, ...(id === null ? [V(.45, .97, z)] : [V(2, .91, z), V(3.7, .85, z + (finish - z) * .5), V(SERVICE_X - 2.9, .8, finish), V(SERVICE_X - 1.9, .72, finish)])], false, 'centripetal');
-        const reaches = x => { let t = 0; while (t < 1 && curve.getPointAt(t).x < x) t += .002; return t; };
-        add(channel(curve, i ? reaches(.2) : 0), shell);
-        for (const x of [-5.2, -2.9, ...(id === null ? [] : [4.4])]) if (x > 0 || !i) { const p = curve.getPointAt(reaches(x)); add(new T.CylinderGeometry(.13, .13, p.y - .15, 20), M.body, p.x, (p.y - .15) / 2, p.z); }
-        return {id, curve, length: curve.getLength(), gate: reaches(WAITING_X)};
-      });
+      const own = plan.lanes.filter(other => other.agent === lane.agent), side = (own.indexOf(lane) - (own.length - 1) / 2) * 1.64;
+      // One even curve from the tower down to the door, level at both ends.
+      const start = from + side, points = Array.from({length: 15}, (_, i) => { const t = i / 14, ease = t * t * (3 - 2 * t); return V(AGENT_X + .3 + t * (-2.1 - AGENT_X - .3), 2.42 - 1.5 * ease, start + (z - start) * ease); });
+      points.push(V(-1, .9, z), V(0, .87, z));
+      const track = new T.CatmullRomCurve3([...points, V(.75, .84, z)], false, 'centripetal'); add(channel(track), shell);
+      for (const t of [.3, .62]) { const p = track.getPointAt(t); add(new T.CylinderGeometry(.13, .13, p.y - .15, 20), M.body, p.x, (p.y - .15) / 2, p.z); }
       const door = add(slab, M.door, -.36, 0, z, true), open = old.get(lane.key)?.open ?? (lane.open ? 1 : 0);
       const lamp = new T.PointLight('#ffc27a', dark ? 26 : 0, 7, 1.6); lamp.position.set(-1.1, 2.9, z); scene.add(lamp); built.push(lamp);
-      return {key: lane.key, z, ways, door, open, want: lane.open ? 1 : 0};
+      return {key: lane.key, z, points, ways: {}, door, open, want: lane.open ? 1 : 0};
     });
     // What went through stays in its dish until the page is closed.
     for (const [id, list] of Object.entries(parked)) { const end = ends.find(item => item.id === id); for (const item of list) { item.marble.visible = !!end; if (end) settle(item, end); } }
     extent = [];
-    for (const {z} of agents) for (const y of [0, 4.3]) for (const x of [-1.2, 1.2]) extent.push(V(AGENT_X - .35 + x, y, z));
+    for (const {z} of agents) for (const y of [0, 4.3]) for (const x of [-1.5, 1.5]) extent.push(V(AGENT_X - .35 + x, y, z));
     for (const {z} of ends) for (const x of [-2.2, 2.2]) extent.push(V(SERVICE_X + x, .5, z), V(SERVICE_X, .5, z + x));
     for (const z of [-wall / 2, wall / 2]) extent.push(V(0, 0, z), V(0, 4.9, z));
     const reach = Math.max(wall / 2, ...agents.map(item => Math.abs(item.z)), ...ends.map(item => Math.abs(item.z))) + 10;
@@ -152,14 +174,26 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
   const settle = (item, end) => item.marble.position.copy(spot(item.spot, end));
 
   const laneOf = item => lanes.find(lane => lane.key === item.lane);
-  const wayOf = item => laneOf(item).ways.find(way => way.id === item.end);
+  // The whole way of a marble: its track, a smooth bend across the tray, and the chute of its service.
+  function wayOf(item) {
+    const lane = laneOf(item);
+    if (lane.ways[item.end]) return lane.ways[item.end];
+    const {z, points} = lane, to = ends.find(end => end.id === item.end).z, from = .8, until = TRAY.to - .1, pull = (until - from) * .75, bend = [];
+    for (let i = 0; i <= 20; i++) {
+      const t = i / 20, s = 1 - t;
+      bend.push(V(s ** 3 * from + 3 * s * s * t * (from + pull) + 3 * s * t * t * (until - pull) + t ** 3 * until, TRAY.high, z + (to - z) * t * t * (3 - 2 * t)));
+    }
+    const curve = new T.CatmullRomCurve3([...points, ...bend, V(6.3, TRAY.high, to), V(SERVICE_X - 1.9, TRAY.high, to)], false, 'centripetal'); curve.arcLengthDivisions = 400;
+    let gate = 0; while (gate < 1 && curve.getPointAt(gate).x < WAITING_X) gate += .002;
+    return lane.ways[item.end] = {curve, length: curve.getLength(), gate};
+  }
   const stopAt = item => wayOf(item).gate - item.place * (2 * R + .1) / wayOf(item).length;
   function put(item) { const p = wayOf(item).curve.getPointAt(clamp(item.t)); item.marble.position.set(p.x, p.y + R + .02, p.z); }
   function roll(id, lane, end, color, place = 0) { const item = {id, lane, end, color, place, t: .02, v: 0, hop: 0, pause: 0, state: 'wait', marble: marble(color, R)}; rolling.push(item); put(item); return item; }
 
   function apply(plan) {
     waitingPlan = null;
-    const shape = JSON.stringify([plan.rows.map(row => [row.id, row.color]), plan.ends.map(end => end.id), plan.lanes.map(lane => [lane.key, lane.ends])]);
+    const shape = JSON.stringify([plan.rows.map(row => [row.id, row.color]), plan.ends.map(end => end.id), plan.lanes.map(lane => lane.key)]);
     for (const item of rolling) if (item.state !== 'wait' && item.state !== 'land') drop(item.marble);
     rolling = rolling.filter(item => item.state === 'wait' || item.state === 'land');
     if (shape !== drawn) {
@@ -182,6 +216,9 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
     if (item.rest) { item.rest.marble.visible = true; item.rest.marble.userData.body.quaternion.copy(item.marble.userData.body.quaternion); }
     drop(item.marble);
   }
+  // On the tray, where ways meet, the marble with more of its way ahead lets the other one go first.
+  const ahead = item => (1 - item.t) * wayOf(item).length;
+  const givesWay = item => rolling.some(other => other !== item && other.state === 'through' && other.pause <= 0 && other.marble.position.distanceTo(item.marble.position) < 2.6 * R && ahead(other) < ahead(item));
   const leaving = () => rolling.some(item => item.state === 'through' || item.state === 'back');
 
   let raf = 0, last = 0, awake = 0;
@@ -216,7 +253,7 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
         const left = (stopAt(item) - item.t) * way.length;
         if (Math.abs(left) > .02) { const top = Math.min(5.2, Math.sqrt(Math.abs(left) * 9) + .02); item.v += (top - item.v) * Math.min(1, dt * 8); moved = Math.sign(left) * Math.min(item.v * dt, Math.abs(left)); busy = true; } else item.v = 0;
       } else if (item.state === 'through') {
-        if (item.pause > 0) item.pause -= dt; else { item.v = Math.min(6.8, item.v + dt * 6); moved = item.v * dt; }
+        if (item.pause > 0) item.pause -= dt; else { item.v = Math.min(givesWay(item) ? 1.4 : 6.8, item.v + dt * 6); moved = item.v * dt; }
         busy = true;
       } else { item.v = Math.min(6.5, item.v + dt * 7); moved = -item.v * dt; busy = true; }
       item.t += moved / way.length; put(item);
@@ -252,7 +289,7 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
   // Moves the camera back until everything is inside the box, then shifts the picture so that it is in the middle of it.
   function frameBox() {
     if (!extent.length) return;
-    const center = V(.1, .7, .5), direction = V(-.86, 1.02, 1).normalize(); let distance = 22, x0, x1, y0, y1;
+    const center = V(.8, .7, .5), direction = V(-.86, 1.02, 1).normalize(); let distance = 22, x0, x1, y0, y1;
     camera.aspect = width / height; camera.clearViewOffset();
     for (let i = 0; i < 220; i++) {
       camera.position.copy(center).addScaledVector(direction, distance); camera.lookAt(center); camera.updateMatrixWorld(); camera.updateProjectionMatrix();
@@ -287,9 +324,9 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
     answer(id, approved) { const item = rolling.find(other => other.id === id); if (item) { item.state = approved ? 'through' : 'back'; item.v = 0; item.pause = approved ? .35 : 0; item.hop = approved ? 0 : .35; wake(); } },
     use(key, end, color) { const item = roll(null, key, end, color); item.state = 'through'; wake(); },
     get moving() { return leaving(); },
-    agentAt: id => { const item = agents.find(other => other.id === id); return item && project(AGENT_X - 1.95, 1.05, item.z); },
+    agentAt: id => { const item = agents.find(other => other.id === id); return item && project(AGENT_X - 2.2 - item.wide, 1.05, item.z - item.wide); },
     serviceAt: id => { const item = ends.find(other => other.id === id); return item && project(SERVICE_X + 1.75, .45, item.z + 1.5); },
-    doorAt: key => { const item = lanes.find(other => other.key === key); return item && project(-.55, 4.15, item.z); },
+    doorAt: key => { const item = lanes.find(other => other.key === key); return item && project(-.55, 3.95, item.z); },
   };
 }
 

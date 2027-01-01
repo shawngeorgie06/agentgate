@@ -114,20 +114,13 @@ export function createMap(target, {onRequest, onAgent}) {
     return {rows, ends, hidden: onlyWaiting ? 0 : all - rows.length};
   }
 
-  // At most two doors for each agent: one that stands open, and one where it has to ask. Behind the closed one, a track leads on
-  // only to what a waiting request is for.
-  function doors({rows, ends: given}) {
+  // At most two doors for each agent: one that stands open, and one where it has to ask.
+  function doors({rows, ends}) {
     const lanes = [], waiting = [];
-    // Services in the order of the agents that reach them, so that few tracks cross. Requests do not change it.
-    const place = new Map(given.map((end, i) => {
-      const from = rows.flatMap((row, at) => row.passes.includes(end.id) ? [at] : []);
-      return [end, (from.length ? from.reduce((sum, at) => sum + at, 0) / from.length : (i + .5) * rows.length / given.length) + i / 100];
-    }));
-    const ends = [...given].sort((a, b) => place.get(a) - place.get(b));
     for (const row of rows) {
       if (row.passes.length) lanes.push({key: JSON.stringify([row.id, 'open']), agent: row.id, ends: row.passes, open: true});
       if (!row.held.length && !row.asks.length) continue;
-      const key = JSON.stringify([row.id, 'ask']); lanes.push({key, agent: row.id, ends: [...new Set(row.held.map(item => item.end))], open: false});
+      const key = JSON.stringify([row.id, 'ask']); lanes.push({key, agent: row.id, open: false});
       row.held.forEach((item, place) => waiting.push({id: item.id, item, row, lane: key, end: item.end, color: row.color, place, current: item.id === data.current}));
     }
     return {rows, ends, lanes, waiting};
@@ -146,7 +139,7 @@ export function createMap(target, {onRequest, onAgent}) {
     for (const lane of all.lanes) {
       const held = all.waiting.filter(item => item.lane === lane.key);
       if (!held.length) { const sign = node('span', lane.open ? 'Open' : 'Asks', 'map-door'); sign.setAttribute('aria-hidden', 'true'); label(sign, () => world.doorAt(lane.key), '-50%'); }
-      held.forEach(({item, row}, k) => label(requestLabel(item, row), () => { const at = world.doorAt(lane.key); return at && [at[0], at[1] - (k + (item.id === data.current && all.lanes.length > 1)) * 32]; }, '-50%'));
+      held.forEach(({item, row}, k) => label(requestLabel(item, row), () => { const at = world.doorAt(lane.key); return at && [at[0], at[1] - k * 32]; }, '-50%'));
     }
     target.append(captionOf()); addMore(hidden); addEmpty(all.rows);
     world.size(wide, high, small ? {x: 58, y: 62, w: wide - 142, h: high - 78} : data.room ? {x: 152, y: 128, w: data.room - 152 - 140, h: high - 196} : {x: 166, y: 190, w: wide - 340, h: high - 270});
@@ -165,7 +158,7 @@ export function createMap(target, {onRequest, onAgent}) {
     if (row.known) {
       const list = ids => ids.map(id => ends.find(service => service.id === id).label).join(', ') || 'nothing';
       name.setAttribute('aria-label', `${row.name}. May use without asking: ${list(row.passes)}. Asks first: ${list(row.asks)}.`);
-      name.addEventListener('click', () => onAgent(row.id));
+      name.title = name.getAttribute('aria-label'); name.addEventListener('click', () => onAgent(row.id));
     }
     return name;
   }

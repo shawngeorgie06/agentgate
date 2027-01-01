@@ -806,12 +806,13 @@ class IMessageService:
                             self._ledger.mark_result(message_id, 'skipped')
                             continue
                         title = await _to_the_end(self._jobs.answer_by_code, code, words)
-                    reply = f'Saved your answer for {quoted(title, 80)}.'
-                    self._audit_operator('job:answer', 'imessage-jobs', 'completed')
                 except JobError as error:
                     reply = str(error)
-                except (sqlite3.Error, ValueError):
+                except Exception:  # a damaged file too: it must not end the connection, which approvals use as well
                     reply = NOT_SAVED_REPLY
+                else:
+                    reply = f'Saved your answer for {quoted(title, 80)}.'
+                    self._audit_operator('job:answer', 'imessage-jobs', 'completed')
             try:
                 await bridge.send_text(reply)
             except MessagesBridgeError as error:

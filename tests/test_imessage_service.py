@@ -2718,3 +2718,15 @@ def test_an_answer_keeps_its_own_words(text, words):
     parsed = parse_answer(event(Clock(), 1, text, guid='g'), SELF_CHAT)
     assert (parsed and parsed[3:]) == (None if words is None else ('3fa9c1', words))
     assert parse_command(event(Clock(), 1, text, guid='g'), SELF_CHAT) is None
+
+
+async def test_a_damaged_jobs_file_does_not_end_the_connection(tmp_path, registry, monkeypatch):
+    service, world, clock, jobs, code = await asked_by_text(tmp_path, registry, monkeypatch)
+    job_id = jobs.start('helper', 'Other', '')['job_id']
+    jobs.ask('helper', job_id, 'Third?', '')
+    with jobs._open() as conn:
+        conn.execute("UPDATE job_questions SET id=x'00ff' WHERE job_id=?", (job_id,))
+    world.queue.put_nowait(event(clock, 900, f'answer {code} Red', guid='damaged'))
+    await wait_until(lambda: world.sent[-1][1] == svc.NOT_SAVED_REPLY)
+    assert service.status()['connected'] is True and service.status()['error'] is None
+    await service.stop()

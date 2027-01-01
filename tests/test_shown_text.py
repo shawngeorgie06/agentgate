@@ -15,6 +15,7 @@ CASES = {
     'z\u200bw': 'z[U+200B]w',
     'a\ufe0fb': 'a[U+FE0F]b',
     'team1\ufe0f@x \ufe0f\u20e3': 'team1[U+FE0F]@x [U+FE0F]\u20e3',
+    'z[U+200B]w [U+x] [1]': 'z[U+005B]U+200B]w [U+x] [1]',
     't\U000e0041': 't[U+E0041]',
     '\u2764\ufe0f 1\ufe0f\u20e3': '\u2764\ufe0f 1\ufe0f\u20e3',
 }

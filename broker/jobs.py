@@ -230,8 +230,10 @@ class Jobs:
 
     def send_texts_to(self, chat_id: int | None) -> None:
         """Turn the summaries on for one chat, or off. Jobs that finished before are not news."""
+        if chat_id is not None and chat_id == self.text_chat:
+            return  # on already, so a text that is still to come stays so
         with self._open() as conn:
-            if chat_id is not None and chat_id != self.text_chat:
+            if chat_id is not None:
                 conn.execute("UPDATE jobs SET told=1 WHERE status!='working'")
             conn.execute('INSERT OR REPLACE INTO job_texts VALUES (1, ?)', (chat_id,))
         self.text_chat = chat_id
@@ -428,7 +430,7 @@ class JobChecker:
                 finally:
                     github.stopped = True
             made = [check for check in checks if check]
-            late = age >= STOP_CHECKING
+            late = age >= STOP_CHECKING  # looked at once all the same: AgentGate may not have been running before
             pending = not late and any(check['pending'] for check in made)
             await asyncio.to_thread(self._jobs.save_checks, job['id'], checks, pending=pending,
                                     settled=late or all(check['final'] for check in made))

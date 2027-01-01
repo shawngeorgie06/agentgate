@@ -2407,6 +2407,8 @@ async def test_a_summary_stopped_before_it_was_sent_is_still_to_come(tmp_path, r
     with pytest.raises(asyncio.CancelledError):
         await sending
     assert sent == [] and jobs.next_summary() is not None
+    await service.enable_summaries()  # on already, so it changes nothing
+    assert jobs.next_summary() is not None
     await service.stop()
 
 
@@ -2535,4 +2537,13 @@ async def test_a_cancelled_pairing_cannot_turn_summaries_off_later(tmp_path, reg
         await clearing
     assert (await on)['summaries'] is True
     assert order == [None, SELF_CHAT] and Jobs(registry).text_chat == SELF_CHAT
+    await service.stop()
+
+
+async def test_summaries_say_so_when_there_are_no_jobs_to_text(tmp_path, registry):
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry)
+    await pair(service, world)
+    status = await service.enable_summaries()
+    assert status['summaries'] is False and status['error'] == 'jobs_unavailable'
     await service.stop()

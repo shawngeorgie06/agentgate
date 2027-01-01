@@ -37,7 +37,7 @@ An agent's report is its own word, and the **Jobs** page shows it as that. When 
 - **Look at this:** it does not exist for your sign-in, was closed without being merged, conflicts, or a check did not pass.
 - **Not confirmed:** the checks are still running, there are none or more than it reads (300 runs), GitHub has not said whether it can be merged, or GitHub could not be reached.
 
-It looks again every minute while an answer is missing (for a pull request without any checks, only in the first 5 minutes), and every 10 minutes after that, until the pull request is merged with its checks passed or 6 hours after the job finished. This says nothing about whether the change is good, or whether the pull request is about this job. Checks from services other than GitHub Actions are not read. The agent never sees what AgentGate found.
+It looks again every minute while an answer is missing (for a pull request without any checks, only in the first 5 minutes), and every 10 minutes after that, until the pull request is merged with its checks passed or 6 hours after the job finished. If AgentGate was not running in those 6 hours, it looks once when it is back. This says nothing about whether the change is good, or whether the pull request is about this job. Checks from services other than GitHub Actions are not read. The agent never sees what AgentGate found.
 
 ## Questions
 

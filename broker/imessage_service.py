@@ -22,7 +22,7 @@ from broker.imessage_approval_text import announcement
 from broker.imessage_bridge import MessagesBridge, MessagesBridgeError, is_self_chat, verify_helper
 from broker.imessage_commands import HOURLY_APPROVALS, CommandLimiter, Conversation, RecentIds, parse_approval, parse_command, visible_text
 from broker.imessage_settings import (
-    CONNECT_CODES, ERR_ACCESS, ERR_EXPIRED, ERR_LOOP, ERR_MODEL, ERR_NOT_PAIRED, ERR_REVOKED, ERR_SAVE,
+    CONNECT_CODES, ERR_ACCESS, ERR_EXPIRED, ERR_JOBS, ERR_LOOP, ERR_MODEL, ERR_NOT_PAIRED, ERR_REVOKED, ERR_SAVE,
     ERR_STALE, ERR_STYLE_RESET, ERR_UNAVAILABLE, ERR_UNREADABLE, RESTART_CODES, SETTINGS_FILE, read_settings,
     write_settings,
 )
@@ -576,10 +576,13 @@ class IMessageService:
 
     async def _set_summaries(self, chat_id, resource):
         if self._jobs is None:
+            self._error = ERR_JOBS
             return
         saved = await self._choose_text_chat(chat_id)
         if not saved:
             self._error = ERR_SAVE
+        elif self._error == ERR_SAVE:
+            self._error = None
         self._audit_operator(resource, 'operator-settings', 'completed' if saved else 'failed')
 
     # --- enablement ------------------------------------------------------------

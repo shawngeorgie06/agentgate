@@ -40,6 +40,7 @@ const ERROR_TEXT = {
   pairing_expired: 'The pairing code expired. Start pairing again.',
   settings_unreadable: 'The iMessage settings could not be read.',
   settings_not_saved: 'The iMessage settings could not be saved.',
+  jobs_unavailable: 'Jobs are not available, so there is nothing to text. Restart AgentGate and try again.',
   access_denied: 'macOS is not letting AgentGate read Messages.',
   unsafe_helper: 'The Messages helper is missing or not safely installed.',
   startup_failed: 'The Messages helper could not be started. AgentGate keeps retrying.',

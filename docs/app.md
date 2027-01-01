@@ -1,6 +1,6 @@
 # AgentGate local app
 
-The first app runs locally in your browser. It opens on **Approvals**, with a live map of your agents, what they may use, and what is waiting for you. **Agents** holds identities, permissions, temporary access, connections, API keys and iMessage; **Mail** holds your inbox and drafts. Connections shows your Gmail, GitHub and Google Calendar accounts; Temporary access provides expiring per-agent grants. It also gives you a Gmail inbox, message reading, unsent draft creation and previews, approval buttons, access-mode control, and recent activity. Agents keep using the existing MCP endpoint or JSON commands. The app does not generate AI summaries yet. For questions and approvals by text, see [iMessage](imessage.md).
+The first app runs locally in your browser. It opens on **Approvals**, with a live map of your agents, what they may use, and what is waiting for you. **Jobs** shows [work you handed off](jobs.md) and the questions it left for you. **Agents** holds identities, permissions, temporary access, connections, API keys and iMessage; **Mail** holds your inbox and drafts. Connections shows your Gmail, GitHub and Google Calendar accounts; Temporary access provides expiring per-agent grants. It also gives you a Gmail inbox, message reading, unsent draft creation and previews, approval buttons, access-mode control, and recent activity. Agents keep using the existing MCP endpoint or JSON commands. The app does not generate AI summaries yet. For questions and approvals by text, see [iMessage](imessage.md).
 
 ## Setup
 

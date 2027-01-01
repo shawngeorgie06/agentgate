@@ -70,13 +70,13 @@ main > #panel { min-width: 0; }
 .view { background: var(--sheet); border-radius: 12px; padding: 26px 30px 30px; box-shadow: var(--shadow); }
 footer { padding: 0 32px 18px; font-size: 14px; }
 .offline #map { opacity: .35; }
-#layout:is([data-section=mail], [data-view=apikeys], [data-view=imessage]) #map { display: none; }
-#layout:is([data-view=apikeys], [data-view=imessage]) #panel { max-width: 860px; margin: 0 auto; }
+#layout:is([data-section=mail], [data-view=jobs], [data-view=apikeys], [data-view=imessage]) #map { display: none; }
+#layout:is([data-view=jobs], [data-view=apikeys], [data-view=imessage]) #panel { max-width: 860px; margin: 0 auto; }
 @media (min-width: 940px) {
-  #layout:not([data-section=mail], [data-view=apikeys], [data-view=imessage]) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(400px, 480px); gap: 0 28px; align-items: start; padding-left: 0; }
+  #layout:not([data-section=mail], [data-view=jobs], [data-view=apikeys], [data-view=imessage]) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(400px, 480px); gap: 0 28px; align-items: start; padding-left: 0; }
   #map { position: sticky; top: 0; }
   #layout .subnav { padding-left: 32px; justify-content: flex-end; }
-  #layout:is([data-section=mail], [data-view=apikeys], [data-view=imessage]) .subnav { padding-left: 0; }
+  #layout:is([data-section=mail], [data-view=jobs], [data-view=apikeys], [data-view=imessage]) .subnav { padding-left: 0; }
 }
 
 /* Live map, drawn by map.js */
@@ -242,3 +242,13 @@ dialog::backdrop { background: #0b133099; }
   .toolbar { flex-direction: column; } .mail-layout { grid-template-columns: minmax(0, 1fr); } .message-list { max-height: 320px; border-right: 0; border-bottom: 1px solid var(--rule); padding: 0; } .message-detail { padding: 18px 0 0; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* Jobs: an agent's words stand in a well, what AgentGate found does not. */
+#jobs-view .card-head { align-items: baseline; flex-wrap: wrap; gap: 0 16px; } #jobs-view .card-head h3 { margin: 0; overflow-wrap: anywhere; }
+#jobs-view time { color: var(--soft); font-size: 14px; } #jobs-view p { margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+#jobs-view .question { font-size: 18px; line-height: 26px; font-weight: 650; margin: 10px 0; }
+#jobs-view .job-questions { margin-top: 22px; }
+.said, .job-result { margin: 12px 0; } .said p, .job-result > p:first-child { padding: 10px 14px; border-radius: 8px; background: var(--well); }
+.job-result a { display: inline-block; margin-top: 4px; overflow-wrap: anywhere; }
+.found-ok { color: var(--ok); } .found-problem { color: var(--no); } .found-unknown { color: var(--ask); }
+#jobs-view .card > .quiet { margin-top: 8px; }

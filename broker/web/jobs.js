@@ -1,0 +1,96 @@
+import {node, shown} from './message.js';
+
+const SAYS = {working: 'is working on it', done: 'says it is done', stuck: 'says it is stuck'};
+const FOUND = {ok: 'Confirmed', problem: 'Look at this', unknown: 'Not confirmed'};
+const when = value => new Date(value).toLocaleString(undefined, {weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
+
+// A title an agent wrote, so that it cannot pass for the app's own words.
+const quoted = title => `“${shown(title)}”`;
+// An agent's own words, always marked as its words.
+function said(label, text) {
+  const box = node('div', undefined, 'said');
+  box.append(node('div', label, 'detail-label'), node('p', shown(text)));
+  return box;
+}
+
+export async function renderJobs(container, api, {notice, colorOf}) {
+  const post = (action, data) => api(action, {method: 'POST', body: JSON.stringify(data)});
+  const load = () => renderJobs(container, api, {notice, colorOf});
+  const heading = node('div', undefined, 'section-heading'), refresh = node('button', 'Refresh');
+  refresh.type = 'button'; refresh.addEventListener('click', () => load().catch(e => notice(e.message, true)));
+  heading.append(node('h2', 'Jobs'), refresh);
+  const {jobs} = await api('jobs');
+  // What the owner has typed but not saved outlives a reload of the list.
+  const typed = new Map([...container.querySelectorAll('textarea')].map(field => [field.dataset.question, field.value]));
+  container.replaceChildren(heading, node('p', 'Work you handed to an agent. It reports here, leaves its questions for you, and AgentGate looks up the pull requests it names.', 'hint'));
+  if (!jobs.length) {
+    container.append(node('div', 'No jobs yet. Tell an agent: “Report this job to AgentGate with jobs.start, jobs.ask and jobs.finish.”', 'empty'));
+    return;
+  }
+  // What needs the owner comes first.
+  const open = job => job.questions.filter(question => question.answer === null);
+  const waiting = jobs.flatMap(job => open(job).map(question => ({job, question})));
+  if (waiting.length) {
+    const section = node('section', undefined, 'job-questions');
+    section.append(node('h3', waiting.length === 1 ? '1 question for you' : `${waiting.length} questions for you`));
+    for (const {job, question} of waiting) section.append(questionCard(job, question));
+    container.append(section);
+  }
+  for (const job of jobs) container.append(jobCard(job));
+
+  function questionCard(job, question) {
+    const card = node('article', undefined, 'card'), form = node('form'), label = node('label', 'Your answer'), field = node('textarea');
+    const who = node('p', undefined, 'asker');
+    who.append(node('b', job.agent, 'agent-' + colorOf(job.agent)), ' asks about ', node('b', quoted(job.title)));
+    field.required = true; field.maxLength = 1000; field.rows = 2; label.append(field);
+    field.dataset.question = question.id; field.value = typed.get(question.id) || '';
+    const actions = node('div', undefined, 'actions'), send = node('button', 'Save answer', 'primary');
+    const asked = said('It asks', question.text); asked.lastChild.className = 'question'; card.append(who, asked);
+    if (question.suggestion) {
+      card.append(said('It suggests', question.suggestion));
+      const agree = node('button', 'Agree with its suggestion'); agree.type = 'button';
+      agree.addEventListener('click', () => answer('Yes, do what you suggested.')); actions.append(agree);
+    }
+    async function answer(text) {
+      actions.querySelectorAll('button').forEach(button => { button.disabled = true; });
+      try { await post('job-answer', {question_id: question.id, answer: text}); await load(); notice('Saved. The agent sees it the next time it looks.'); }
+      catch (e) { notice(e.message, true); actions.querySelectorAll('button').forEach(button => { button.disabled = false; }); }
+    }
+    actions.append(send); form.append(label, actions); card.append(form);
+    form.addEventListener('submit', event => { event.preventDefault(); answer(field.value); });
+    return card;
+  }
+
+  function jobCard(job) {
+    const card = node('article', undefined, 'card job'), head = node('div', undefined, 'card-head');
+    head.append(node('h3', quoted(job.title)), node('time', when(job.finished_at || job.started_at)));
+    const who = node('p', undefined, 'asker');
+    who.append(node('b', job.agent, 'agent-' + colorOf(job.agent)), ' ' + SAYS[job.status]);
+    card.append(head, who);
+    if (job.goal) card.append(said('What it was asked to do, in its words', job.goal));
+    job.results.forEach((result, at) => {
+      const item = node('div', undefined, 'job-result'), check = job.checks?.[at];
+      item.append(node('p', shown(result.text)));
+      if (result.pull_request) {
+        const link = node('a', result.pull_request.replace('https://github.com/', '')); link.href = result.pull_request; link.target = '_blank'; link.rel = 'noreferrer';
+        item.append(link);
+      }
+      const found = node('p', undefined, 'found');
+      if (check) found.append(node('b', FOUND[check.verdict], 'found-' + check.verdict), ' ' + check.text);
+      else found.append(node('b', result.pull_request ? 'Checking…' : 'Its word only'), result.pull_request ? '' : ' There is nothing here AgentGate can look up.');
+      item.append(found); card.append(item);
+    });
+    if (job.status !== 'working' && job.not_checked) card.append(said('It did not check', job.not_checked));
+    for (const question of job.questions.filter(item => item.answer !== null)) {
+      card.append(said('It asked', question.text), said('You answered', question.answer));
+    }
+    const remove = node('button', 'Remove from this list', 'quiet'); remove.type = 'button';
+    remove.addEventListener('click', async () => {
+      remove.disabled = true;
+      try { await post('job-remove', {job_id: job.id}); await load(); notice('Removed from the list. This does not stop the agent.'); }
+      catch (e) { notice(e.message, true); remove.disabled = false; }
+    });
+    card.append(remove);
+    return card;
+  }
+}

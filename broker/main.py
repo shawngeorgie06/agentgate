@@ -6,6 +6,7 @@ import getpass
 import os
 import sys
 import secrets
+import sqlite3
 import shlex
 import stat
 import webbrowser
@@ -91,7 +92,8 @@ def build_imessage_service(config: Config, registry: AgentRegistry, broker: Brok
     try:
         return IMessageService(config_dir, registry, gmail_tools, github_tools, imsg_path=imsg_path,
                                model_helper_path=model_helper_path, audit=broker.audit,
-                               approvals=getattr(broker, 'approvals', None), calendar_tools=calendar_tools)
+                               approvals=getattr(broker, 'approvals', None), calendar_tools=calendar_tools,
+                               jobs=getattr(broker, 'jobs', None))
     except MessageLedgerError:
         # An unreadable ledger disables only the iMessage agent; the rest of the broker still starts.
         return UnavailableIMessageService(ERR_LEDGER)
@@ -161,6 +163,12 @@ async def _run_locked(
         if registry is not None:
             from broker.grants import TemporaryGrants
             broker.temporary_grants = TemporaryGrants(registry)
+            from broker.jobs import Jobs
+            try:
+                broker.jobs = Jobs(registry)
+            except (sqlite3.Error, ValueError):  # approvals must work without them
+                broker.jobs = None
+                print('[AgentGate] jobs are unavailable: jobs.sqlite3 could not be opened.', file=sys.stderr)
         gmail_tools = None
         if operator_token:
             from broker.gmail_tools import GmailTools
@@ -185,6 +193,10 @@ async def _run_locked(
             )
             if operator_token:
                 from broker.dashboard import create_dashboard
+                if broker.jobs is not None:
+                    from broker.jobs import JobChecker
+                    broker.job_checker = JobChecker(broker.jobs, github_tools.github)
+                    tasks.append(asyncio.create_task(broker.job_checker.run()))
                 imessage_service = build_imessage_service(config, registry, broker, gmail_tools, github_tools,
                                                           calendar_tools=calendar_tools)
                 broker.imessage_service = imessage_service

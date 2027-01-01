@@ -1,6 +1,7 @@
 import {renderConnections} from './connections.js';
 import {renderGrants} from './grants.js';
 import {errorText, renderIMessage} from './imessage.js';
+import {renderJobs} from './jobs.js';
 import {renderApiKeys} from './apikeys.js';
 import {node, detail, preview, shown} from './message.js';
 import {renderPermissions} from './permissions.js';
@@ -30,7 +31,7 @@ async function api(action, options = {}) {
   if (!response.ok || !result.ok) throw Object.assign(new Error(result.reason || 'Request failed.'), {answered: response.status !== 500});
   return result.data;
 }
-const TITLES = {inbox:'Inbox', drafts:'Drafts', approvals:'Approvals', activity:'Activity', agents:'Agents', permissions:'Permissions', connections:'Connections', apikeys:'API keys', grants:'Temporary access', imessage:'iMessage'};
+const TITLES = {inbox:'Inbox', drafts:'Drafts', approvals:'Approvals', jobs:'Jobs', activity:'Activity', agents:'Agents', permissions:'Permissions', connections:'Connections', apikeys:'API keys', grants:'Temporary access', imessage:'iMessage'};
 const SECTIONS = {inbox:'mail', drafts:'mail', permissions:'agents', connections:'agents', apikeys:'agents', grants:'agents', imessage:'agents'};
 const post = (action, data) => api(action, {method: 'POST', body: JSON.stringify(data)});
 function showView(view) {
@@ -48,6 +49,7 @@ function showView(view) {
   updateMap(); loadAccess();
   if (view === 'connections') renderConnections($('connections-view'), api).then(controller => { if (generation === viewGeneration) viewController = controller; else controller?.destroy?.(); }).catch(e => notice(e.message,true));
   if (view === 'imessage') renderIMessage($('imessage-view'), api).then(controller => { if (generation === viewGeneration) viewController = controller; else controller?.destroy?.(); }).catch(e => notice(e.message,true));
+  if (view === 'jobs') renderJobs($('jobs-view'), api, {notice, colorOf: id => colorOf(access.agents, id)}).catch(e => notice(e.message,true));
   if (view === 'apikeys') renderApiKeys($('apikeys-view'), api).catch(e => notice(e.message,true));
   if (view === 'grants') renderGrants($('grants-view'), api).catch(e => notice(e.message,true));
   if (view === 'drafts') loadDrafts().catch(e => notice(e.message, true));
@@ -171,7 +173,7 @@ function updateMap() {
   catch (e) { console.error(e); }
   const left = $('time-left'), item = waitingNow.find(row => row.id === pendingId);
   if (left && item) left.textContent = timeLeft(item.expires_at);
-  const asker = document.querySelector('.asker b'); if (asker) asker.className = 'agent-' + colorOf(access.agents, asker.textContent);
+  for (const asker of document.querySelectorAll('.asker b:first-child')) asker.className = 'agent-' + colorOf(access.agents, asker.textContent);
 }
 narrow.addEventListener('change', updateMap);
 // Show no access rather than access that may be gone. Waiting requests stay on the map.
@@ -179,7 +181,7 @@ function forgetAccess() { accessGeneration++; accessLoading = 0; stopWaiting(); 
 function stopWaiting() { clearTimeout(accessTimer); accessTimer = 0; }
 async function loadAccess() {
   // Without a good status check, nothing on the map may look current.
-  if (!token || !reachable || document.hidden || !$('map').clientWidth) return;
+  if (!token || !reachable || document.hidden || !($('map').clientWidth || activeView === 'jobs')) return;
   const generation = accessLoading = ++accessGeneration;
   // Counted from the first question without an answer: each page that opens asks again, with a timeout of its own.
   accessTimer ||= setTimeout(forgetAccess, 10000);
@@ -499,6 +501,7 @@ async function pollStatus() {
     reachable = true;
     $('layout').classList.remove('offline'); $('connection-label').textContent = status.demo ? 'Sample data, no real accounts.' : 'Connected to AgentGate.';
     $('approval-badge').textContent = status.pending_count; $('approval-badge').hidden = !status.pending_count;
+    $('jobs-badge').textContent = status.job_questions; $('jobs-badge').hidden = !status.job_questions;
     // Visible from another tab, so a request is not missed until it times out.
     document.title = status.pending_count ? `(${status.pending_count}) AgentGate` : 'AgentGate';
     if (disconnected) { disconnected = false; notice('Broker reconnected.'); }

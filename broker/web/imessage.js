@@ -40,6 +40,7 @@ const ERROR_TEXT = {
   pairing_expired: 'The pairing code expired. Start pairing again.',
   settings_unreadable: 'The iMessage settings could not be read.',
   settings_not_saved: 'The iMessage settings could not be saved.',
+  jobs_unavailable: 'Jobs are not available, so there is nothing to text. Restart AgentGate and try again.',
   access_denied: 'macOS is not letting AgentGate read Messages.',
   unsafe_helper: 'The Messages helper is missing or not safely installed.',
   startup_failed: 'The Messages helper could not be started. AgentGate keeps retrying.',
@@ -340,9 +341,16 @@ export async function renderIMessage(container, api) {
       await load();
     }, status.approvals ? 'iMessage approvals off.' : 'iMessage approvals on.'));
     approvalToggle.setAttribute('aria-pressed', String(status.approvals === true));
-    actions.append(toggle, approvalToggle, unpairOpen);
+    const summaryToggle = button('Text me when jobs finish', status.summaries ? 'primary' : '', () => run([summaryToggle], async () => {
+      await post(status.summaries ? 'imessage-summaries-disable' : 'imessage-summaries-enable');
+      await load();
+    }, status.summaries ? 'Job summaries off.' : status.enabled ? 'Job summaries on.' : 'Job summaries on. They are sent once you enable iMessage.'));
+    summaryToggle.setAttribute('aria-pressed', String(status.summaries === true));
+    actions.append(toggle, approvalToggle, summaryToggle, unpairOpen);
     card.append(actions);
     card.append(element('p', 'When on, a text gets a code only if the request is shown in full. Reply "approve CODE" or "deny CODE". Anything else must be approved in the dashboard.', 'hint'));
+
+    card.append(element('p', 'Job summaries: one text when your jobs finish, between 8 in the morning and 10 at night. Jobs that finish overnight arrive together in the morning.', 'hint'));
 
     // In-page confirmation before unpairing; the trigger hides while it is open.
     const confirm = element('div', undefined, 'imessage-confirm');

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import stat
 import sys
 import threading
@@ -155,7 +156,7 @@ def event(clock, rowid, text, *, chat_id=SELF_CHAT, from_me=True, is_group=False
 
 
 def make_service(tmp_path, world, clock, *, registry=None, helpers=True, model=None, approvals=None, gmail=None,
-                 calendar=None):
+                 calendar=None, jobs=None):
     registry = registry or AgentRegistry(tmp_path / 'agents.sqlite3')
     bin_dir = tmp_path / 'bin'
     bin_dir.mkdir(exist_ok=True)
@@ -168,7 +169,7 @@ def make_service(tmp_path, world, clock, *, registry=None, helpers=True, model=N
     return IMessageService(tmp_path / 'config', registry, gmail or FakeTools(), FakeTools(),
                            imsg_path=imsg, model_helper_path=model_helper,
                            bridge_factory=world.bridge, model=model or FakeModel(), clock=clock,
-                           approvals=approvals, calendar_tools=calendar)
+                           approvals=approvals, calendar_tools=calendar, jobs=jobs)
 
 
 def settings_path(tmp_path):
@@ -215,7 +216,7 @@ async def test_status_without_helpers_reports_unavailable_and_nothing_else(tmp_p
         'available': False, 'enabled': False, 'paired': False, 'running': False, 'agent': None,
         'model': {'available': True, 'reason': 'Available on this Mac.'},
         'pairing': None, 'recent': [], 'style': {'messages': 0, 'learning': True, 'needed': svc.MIN_MESSAGES}, 'error': None,
-        'approvals': False, 'connected': False, 'grant_path': None,
+        'approvals': False, 'summaries': False, 'connected': False, 'grant_path': None,
     }
 
 
@@ -2253,4 +2254,321 @@ async def test_a_busy_agent_cannot_flood_the_phone(tmp_path, registry, monkeypat
     await wait_until(lambda: len(approval_texts(world)) == 3)
     queue.reject_agent_requests()
     await asyncio.gather(*tasks)
+    await service.stop()
+
+
+# --- job summaries -------------------------------------------------------------------
+
+def finish_job(jobs, title):
+    jobs.finish('helper', jobs.start('helper', title, '')['job_id'], 'done', [], '')
+
+
+def texts_any_time(monkeypatch):
+    monkeypatch.setattr(svc, 'SUMMARY_SECONDS', 0.01)
+    monkeypatch.setattr('broker.jobs.FIRST_HOUR', 0)
+    monkeypatch.setattr('broker.jobs.LAST_HOUR', 24)
+
+
+@pytest.mark.parametrize('error', [None, 'send_failed', 'send_uncertain'])
+async def test_job_summaries_are_off_until_turned_on_and_each_is_sent_at_most_once(tmp_path, registry, monkeypatch, error):
+    from broker.jobs import Jobs
+    texts_any_time(monkeypatch)
+    world, clock = FakeWorld(), Clock()
+    jobs = Jobs(registry, clock)
+    service = make_service(tmp_path, world, clock, registry=registry, jobs=jobs)
+    assert (await service.enable_summaries())['error'] == svc.ERR_NOT_PAIRED
+    await pair(service, world)
+    await service.enable()
+    finish_job(jobs, 'Before')
+    await asyncio.sleep(0.05)
+    texts = lambda: [text for _, text in world.sent if text.startswith('AgentGate: ')]
+    assert texts() == []
+    assert (await service.enable_summaries())['summaries'] is True
+    await asyncio.sleep(0.05)
+    assert texts() == []  # it finished before this was on
+    if error:
+        attempts, world.send_error = world.send_attempts, MessagesBridgeError(error)
+    finish_job(jobs, 'After')
+    if error:
+        await wait_until(lambda: world.send_attempts > attempts)
+        world.send_error = None
+        await asyncio.sleep(0.1)
+        assert texts() == [] and world.send_attempts == attempts + 1
+    else:
+        await wait_until(texts)
+        await asyncio.sleep(0.05)
+        assert len(texts()) == 1 and 'After' in texts()[0] and 'Before' not in texts()[0]
+    assert (await service.disable_summaries())['summaries'] is False
+    finish_job(jobs, 'Later')
+    await asyncio.sleep(0.05)
+    assert not any('Later' in text for text in texts())
+    await service.unpair()
+    assert service.status()['summaries'] is False
+    await service.stop()
+
+
+async def test_a_new_pairing_starts_without_job_summaries(tmp_path, registry):
+    from broker.jobs import Jobs
+    world, clock, jobs = FakeWorld(), Clock(), Jobs(registry)
+    service = make_service(tmp_path, world, clock, registry=registry, jobs=jobs)
+    await pair(service, world)
+    assert (await service.enable_summaries())['summaries'] is True
+    assert Jobs(registry).text_chat == SELF_CHAT  # a restart keeps it
+    await service.unpair()
+    assert Jobs(registry).text_chat is None
+    await pair(service, world)
+    assert service.status()['summaries'] is False
+    # An older AgentGate refuses a settings file with a key it does not know.
+    await service.enable_summaries()
+    assert set(json.loads(settings_path(tmp_path).read_text())) == {'enabled', 'paired', 'halted', 'approvals'}
+    await service.stop()
+
+
+async def test_a_summary_and_a_request_never_hold_each_other_up_or_cut_each_other_off(tmp_path, registry, monkeypatch):
+    from broker.jobs import Jobs
+    texts_any_time(monkeypatch)
+    world, clock = FakeWorld(), Clock()
+    service, queue = await approvals_on(tmp_path, world, clock, registry)
+    service._jobs = jobs = Jobs(registry, clock)
+    await service.enable_summaries()
+    sending, slow_summary, slow_request, bridge_send = asyncio.Event(), asyncio.Event(), asyncio.Event(), FakeBridge.send_text
+    requests = []
+
+    async def send_text(self, text):
+        if text.startswith('AgentGate: '):
+            sending.set()
+            await slow_summary.wait()
+            raise MessagesBridgeError('send_uncertain')
+        requests.append(text)
+        await slow_request.wait()
+        return await bridge_send(self, text)
+    monkeypatch.setattr(FakeBridge, 'send_text', send_text)
+    finish_job(jobs, 'Night work')
+    await asyncio.wait_for(sending.wait(), 3)
+    task = await submit(queue, details=email_details())
+    await wait_until(lambda: requests)  # while the summary is still being sent
+    slow_summary.set()
+    await asyncio.sleep(0.05)
+    assert service.status()['connected'] is True  # the failed summary waits for the request before it restarts the helper
+    slow_request.set()
+    await wait_until(lambda: approval_texts(world))
+    assert len(requests) == 1
+    queue.resolve(queue.get_pending(), False)
+    await task
+    await service.stop()
+
+
+async def summary_being_marked(tmp_path, registry, monkeypatch):
+    """A service whose summary is stopped just while its jobs are being marked, and what lets it go on."""
+    from broker.jobs import Jobs
+    texts_any_time(monkeypatch)
+    jobs, world = Jobs(registry, Clock()), FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry, jobs=jobs)
+    await pair(service, world)
+    await service.enable_summaries()
+    finish_job(jobs, 'Night work')
+    started, go_on, mark = threading.Event(), threading.Event(), jobs.mark_told
+
+    def slow_mark(job_ids):
+        started.set()
+        go_on.wait(3)
+        mark(job_ids)
+    jobs.mark_told = slow_mark
+    sent = []
+
+    class Bridge:
+        async def send_text(self, text):
+            sent.append(text)
+    sending = asyncio.create_task(service._send_summary(Bridge()))
+    await wait_until(started.is_set)
+    return service, jobs, sending, go_on, sent
+
+
+@pytest.mark.parametrize('busy', [False, True])
+async def test_a_summary_stopped_before_it_was_sent_is_still_to_come(tmp_path, registry, monkeypatch, busy):
+    service, jobs, sending, go_on, sent = await summary_being_marked(tmp_path, registry, monkeypatch)
+    open_file = jobs._open
+
+    def locked(write=True):
+        if write and go_on.is_set():
+            raise sqlite3.OperationalError('database is locked')
+        return open_file(write)
+    if busy:
+        taking_back = jobs.not_told
+
+        def not_told(*arguments):
+            jobs._open = locked
+            taking_back(*arguments)
+            jobs._open = open_file
+        jobs.not_told = not_told
+    sending.cancel()
+    await asyncio.sleep(0)
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await sending
+    assert sent == [] and jobs.next_summary() is not None
+    await service.enable_summaries()  # on already, so it changes nothing
+    assert jobs.next_summary() is not None
+    await service.stop()
+
+
+@pytest.mark.parametrize('on_again', [False, True])
+async def test_a_summary_turned_off_at_the_last_moment_is_not_sent(tmp_path, registry, monkeypatch, on_again):
+    service, jobs, sending, go_on, sent = await summary_being_marked(tmp_path, registry, monkeypatch)
+    changing = asyncio.create_task(service.disable_summaries())
+    await asyncio.sleep(0.02)
+    go_on.set()
+    await sending
+    await changing
+    if on_again:
+        await service.enable_summaries()
+    assert sent == [] and service.status()['summaries'] is on_again
+    if on_again:
+        assert jobs.next_summary() is None  # it finished before they were turned on
+    await service.stop()
+
+
+async def test_no_pairing_is_made_while_the_old_choice_cannot_be_cleared(tmp_path, registry, monkeypatch):
+    from broker.jobs import Jobs
+    world, jobs = FakeWorld(), Jobs(registry)
+    service = make_service(tmp_path, world, Clock(), registry=registry, jobs=jobs)
+    await pair(service, world)
+    await service.enable_summaries()
+    save = jobs.send_texts_to
+
+    def locked(_chat_id):
+        raise sqlite3.OperationalError('database is locked')
+    jobs.send_texts_to = locked
+    assert (await service.unpair())['paired'] is False
+    with pytest.raises(AssertionError):
+        await pair(service, world)
+    assert service.status()['paired'] is False
+    jobs.send_texts_to = save
+    await service.cancel_pairing()
+    await pair(service, world)
+    assert service.status()['summaries'] is False and Jobs(registry).text_chat is None
+    await service.stop()
+
+
+@pytest.mark.parametrize('pause', ['next_summary', 'mark_told'])
+async def test_a_job_that_finishes_after_summaries_are_on_again_keeps_its_text(tmp_path, registry, monkeypatch, pause):
+    from broker.jobs import Jobs
+    texts_any_time(monkeypatch)
+    jobs, world = Jobs(registry, Clock()), FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry, jobs=jobs)
+    await pair(service, world)
+    await service.enable_summaries()
+    finish_job(jobs, 'Before')
+    started, go_on, real = threading.Event(), threading.Event(), getattr(jobs, pause)
+
+    def paused(*arguments):
+        started.set()
+        go_on.wait(3)
+        return real(*arguments)
+    setattr(jobs, pause, paused)
+    sent = []
+
+    class Bridge:
+        async def send_text(self, text):
+            sent.append(text)
+    sending = asyncio.create_task(service._send_summary(Bridge()))
+    await wait_until(started.is_set)
+    off = asyncio.create_task(service.disable_summaries())
+    on = asyncio.create_task(service.enable_summaries())
+    await asyncio.sleep(0.02)
+    go_on.set()
+    await asyncio.gather(sending, off, on)
+    finish_job(jobs, 'After')
+    assert sent == []
+    await service._send_summary(Bridge())
+    assert len(sent) == 1 and 'After' in sent[0] and 'Before' not in sent[0]
+    await service._send_summary(Bridge())
+    assert len(sent) == 1
+    await service.stop()
+
+
+async def test_turning_summaries_on_twice_loses_no_text(tmp_path, registry, monkeypatch):
+    service, jobs, sending, go_on, sent = await summary_being_marked(tmp_path, registry, monkeypatch)
+    again = asyncio.create_task(service.enable_summaries())  # from a second tab
+    await asyncio.sleep(0.02)
+    go_on.set()
+    await asyncio.gather(sending, again)
+    assert len(sent) == 1
+    await service.stop()
+
+
+async def test_a_switch_that_cannot_be_turned_off_loses_no_text(tmp_path, registry, monkeypatch):
+    service, jobs, sending, go_on, sent = await summary_being_marked(tmp_path, registry, monkeypatch)
+
+    def locked(_chat_id):
+        raise sqlite3.OperationalError('database is locked')
+    jobs.send_texts_to = locked
+    off = asyncio.create_task(service.disable_summaries())
+    await asyncio.sleep(0.02)
+    go_on.set()
+    await sending
+    status = await off
+    assert sent == [] and status['summaries'] is True and status['error'] == svc.ERR_SAVE
+    assert jobs.next_summary() is not None
+    await service.stop()
+
+
+async def test_a_cancelled_pairing_cannot_turn_summaries_off_later(tmp_path, registry):
+    from broker.jobs import Jobs
+    world, jobs = FakeWorld(), Jobs(registry)
+    service = make_service(tmp_path, world, Clock(), registry=registry, jobs=jobs)
+    await pair(service, world)
+    started, go_on, real, order = threading.Event(), threading.Event(), jobs.send_texts_to, []
+
+    def slow(chat_id):
+        if chat_id is None:
+            started.set()
+            go_on.wait(3)
+        real(chat_id)
+        order.append(chat_id)
+    jobs.send_texts_to = slow
+    clearing = asyncio.create_task(service._choose_text_chat(None))
+    await wait_until(started.is_set)
+    clearing.cancel()
+    on = asyncio.create_task(service.enable_summaries())
+    await asyncio.sleep(0.02)
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await clearing
+    assert (await on)['summaries'] is True
+    assert order == [None, SELF_CHAT] and Jobs(registry).text_chat == SELF_CHAT
+    await service.stop()
+
+
+async def test_summaries_say_so_when_there_are_no_jobs_to_text(tmp_path, registry):
+    world = FakeWorld()
+    service = make_service(tmp_path, world, Clock(), registry=registry)
+    await pair(service, world)
+    status = await service.enable_summaries()
+    assert status['summaries'] is False and status['error'] == 'jobs_unavailable'
+    await service.stop()
+
+
+async def test_a_choice_for_the_old_pairing_is_not_saved_for_the_new_one(tmp_path, registry):
+    from broker.jobs import Jobs
+    world, jobs = FakeWorld(), Jobs(registry)
+    service = make_service(tmp_path, world, Clock(), registry=registry, jobs=jobs)
+    await pair(service, world)
+    started, go_on, real = threading.Event(), threading.Event(), jobs.send_texts_to
+
+    def slow(chat_id):
+        if chat_id is None:
+            started.set()
+            go_on.wait(3)
+        real(chat_id)
+    jobs.send_texts_to = slow
+    pairing = asyncio.create_task(pair(service, world))
+    await wait_until(started.is_set)
+    late = asyncio.create_task(service.enable_summaries())
+    await asyncio.sleep(0.02)
+    go_on.set()
+    await pairing
+    assert (await late)['error'] == svc.ERR_SAVE
+    assert service.status()['summaries'] is False and Jobs(registry).text_chat is None
+    assert (await service.enable_summaries())['summaries'] is True
     await service.stop()

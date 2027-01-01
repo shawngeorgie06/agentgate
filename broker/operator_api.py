@@ -26,6 +26,7 @@ from broker.integrations.api_proxy import ApiError
 from broker.integrations.calendar import Calendar, TOKEN_NAME as CALENDAR_TOKEN
 from broker.integrations.github import GitHub, GitHubError, TOKEN_NAME as GITHUB_TOKEN
 from broker.integrations.gmail import INTERNAL_PREFIX, TOKEN_NAME
+from broker.jobs import JobError
 from broker.notifier import NotifierError
 from broker.permissions import Permissions
 from broker.services import MAIN, SERVICES, base_and_account, for_account
@@ -39,6 +40,8 @@ IMESSAGE_MUTATIONS = {
     'imessage-disable': 'disable',
     'imessage-unpair': 'unpair',
     'imessage-style-reset': 'reset_style',
+    'imessage-summaries-enable': 'enable_summaries',
+    'imessage-summaries-disable': 'disable_summaries',
     'imessage-approvals-enable': 'enable_approvals',
     'imessage-approvals-disable': 'disable_approvals',
 }
@@ -47,7 +50,7 @@ ALREADY_CONNECTED = ('An account is already connected, so nothing changed. Press
 
 
 def _imessage_unavailable():
-    return {'available': False, 'enabled': False, 'paired': False, 'running': False, 'approvals': False,
+    return {'available': False, 'enabled': False, 'paired': False, 'running': False, 'approvals': False, 'summaries': False,
             'agent': None,
             'model': {'available': False, 'reason': 'iMessage is not available on this broker.'},
             'pairing': None, 'recent': [],
@@ -135,6 +138,7 @@ class OperatorApi:
             'api-keys': self.api_keys,
             'permissions': self.read_permissions,
             'activity': self.activity,
+            'jobs': self.list_jobs,
             'activity-check': self.activity_check,
             'inbox': partial(self.mail, action='inbox'),
             'read': partial(self.mail, action='read'),
@@ -160,6 +164,8 @@ class OperatorApi:
             **{action: partial(self.change_imessage, action=action) for action in IMESSAGE_MUTATIONS},
             'mac-notifications': self.change_mac_notifications,
             'mode': self.change_mode,
+            'job-answer': self.answer_job_question,
+            'job-remove': self.remove_job,
             'draft': self.save_draft,
             'send': self.send_draft,
         }
@@ -234,11 +240,41 @@ class OperatorApi:
                 'imessage_problem': imessage.problem() if imessage is not None else None,
                 'mac_notifications': notifier.status() if notifier is not None else None,
                 'pending_count': len(waiting),
+                'job_questions': self._job_questions(),
                 'waiting': [{'id': item.request_id, 'agent': item.agent, 'credential': item.credential,
                              'expires_at': item.expires_at} for item in waiting],
                 'pending': {'id': pending.request_id, 'agent': pending.agent,
                             'credential': pending.credential, 'expires_at': pending.expires_at,
                             'account': self.account_of(pending), 'preview': details} if pending else None}
+
+    def _job_questions(self):
+        jobs = getattr(self.broker, 'jobs', None)
+        return jobs.open_questions if jobs is not None else 0
+
+    def _jobs(self):
+        jobs = getattr(self.broker, 'jobs', None)
+        if jobs is None:
+            raise Refused(503, 'Jobs are not available on this broker.')
+        return jobs
+
+    async def list_jobs(self, query):
+        return {'jobs': await asyncio.to_thread(self._jobs().all)}
+
+    async def answer_job_question(self, payload):
+        try:
+            await asyncio.to_thread(self._jobs().answer, payload.get('question_id'), payload.get('answer'))
+        except JobError as exc:
+            raise Refused(409, str(exc))
+        self.audit_applied('job:answer', 'operator-jobs', 'completed')
+        return {'answered': True}
+
+    async def remove_job(self, payload):
+        try:
+            await asyncio.to_thread(self._jobs().remove, payload.get('job_id'))
+        except JobError as exc:
+            raise Refused(404, str(exc))
+        self.audit_applied('job:remove', 'operator-jobs', 'completed')
+        return {'removed': True}
 
     async def access(self, query):
         stored = self.broker.store.list_names()

@@ -18,6 +18,7 @@ AgentGate runs on one person's computer. It assumes an agent may be careless, or
 | An agent pretends to be another | Over HTTP, identity comes from its bearer token, never from what it says. Over STDIO it is set by whoever launches the process, and revoking an agent in the app does not reach it |
 | An agent approves its own request | Agent tokens cannot use the operator API |
 | Text in an email or page carries instructions | It is data. It cannot change a rule or approve anything |
+| An agent reports work that it did not do, or hides a problem | Its report is shown as its word. AgentGate looks up the pull requests itself, accepts only links of the form `https://github.com/OWNER/REPO/pull/NUMBER`, and only reads. What it finds goes to the owner, never to the agent, because it uses the owner's GitHub sign-in whatever that agent may read. In texts, an agent's words are one quoted line without links |
 | A website reaches the local broker through the browser | Host and Origin checks, and no third-party scripts. Email is shown as text |
 | Another program takes AgentGate's port | AgentGate.app and a Mac notification open the page with a one-time proof, never the operator key, and only after the broker has proved itself. The link that a broker started in a terminal opens does hold the key |
 | Someone copies the vault file | Argon2id and AES-256-GCM under the master password |

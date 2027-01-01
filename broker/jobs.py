@@ -1,0 +1,524 @@
+"""Jobs the owner handed to an agent: what it says it did, what it needs to know, and what AgentGate found itself.
+
+A job gives an agent no access. Everything an agent writes here is a claim and is shown as one. AgentGate looks up the
+pull requests it names with the owner's own GitHub sign-in. Only the owner sees what it found, never the agent.
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import json
+import re
+import secrets
+import sqlite3
+import sys
+
+from broker.agent_registry import AgentRegistry
+from broker.imessage_wording import _LINK, one_line
+
+MAX_WORKING = 20
+MAX_QUESTIONS = 10
+MAX_OPEN_QUESTIONS = 50  # of one agent, over all its jobs
+MAX_RESULTS = 10
+KEEP_FINISHED = 200
+TITLE_LIMIT, GOAL_LIMIT, TEXT_LIMIT = 120, 4000, 1000
+OUTCOMES = ('done', 'stuck')
+PULL = re.compile(r'https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]{0,8})/?')
+PASSED = frozenset({'success', 'skipped', 'neutral'})
+
+CHECK_SECONDS = 60
+CHECK_TIMEOUT = 45
+# An answer that is complete can still change, when a check is run again or a pull request is merged.
+LOOK_AGAIN = dt.timedelta(minutes=10)
+# GitHub needs a moment before it lists the checks of a new commit.
+CHECKS_APPEAR = dt.timedelta(minutes=5)
+RUN_PAGES = 3
+STOP_CHECKING = dt.timedelta(hours=6)
+# One text for the jobs that finish together: it waits for the others, but not for one that runs on or went silent.
+WAIT_FOR_OTHERS = dt.timedelta(hours=1)
+FIRST_HOUR, LAST_HOUR = 8, 22  # texts go out from 8 in the morning until 10 at night, on this computer's clock
+SUMMARY_JOBS = 8
+
+
+class JobError(ValueError):
+    """A fixed message for the agent or the owner."""
+
+
+def _stamp(value: dt.datetime) -> str:
+    return value.astimezone(dt.timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+
+
+def _when(value: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(value.replace('Z', '+00:00'))
+
+
+def _text(value, label: str, limit: int, *, empty: bool = False) -> str:
+    if not isinstance(value, str) or len(value) > limit or (not empty and not value.strip()):
+        raise JobError(f'{label} must be {"at most" if empty else "1 to"} {limit} characters of text.')
+    return value.strip()
+
+
+def _results(value) -> list[dict]:
+    if not isinstance(value, list) or len(value) > MAX_RESULTS:
+        raise JobError(f'results must be a list of at most {MAX_RESULTS} items.')
+    results = []
+    for item in value:
+        if not isinstance(item, dict) or not {'text'} <= set(item) <= {'text', 'pull_request'}:
+            raise JobError('Each result needs text, and may have pull_request.')
+        link = item.get('pull_request') or ''
+        if link and (not isinstance(link, str) or not PULL.fullmatch(link)):
+            raise JobError('pull_request must look like https://github.com/OWNER/REPO/pull/NUMBER.')
+        results.append({'text': _text(item['text'], 'A result', TEXT_LIMIT), 'pull_request': link.rstrip('/')})
+    return results
+
+
+class _JobsFile(AgentRegistry):
+    """As private as the identities, but a file of its own: a busy one must never hold up a sign-in or an approval."""
+
+    def _initialize(self) -> None:
+        pass  # Jobs makes its own tables
+
+
+class Jobs:
+    """Kept in a private SQLite file next to the identities."""
+
+    def __init__(self, registry, clock=None):
+        self._file = _JobsFile(registry.path.with_name('jobs.sqlite3'))
+        self.clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
+        self._not_told = set()  # jobs whose text was stopped after it was marked
+        with self._open() as conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS jobs (
+                id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, title TEXT NOT NULL, goal TEXT NOT NULL,
+                status TEXT NOT NULL, started_at TEXT NOT NULL, active_at TEXT NOT NULL, finished_at TEXT,
+                results TEXT NOT NULL DEFAULT '[]', not_checked TEXT NOT NULL DEFAULT '',
+                checks TEXT, pending INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0,
+                told INTEGER NOT NULL DEFAULT 0)""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS job_questions (
+                id TEXT PRIMARY KEY, job_id TEXT NOT NULL, text TEXT NOT NULL, suggestion TEXT NOT NULL,
+                asked_at TEXT NOT NULL, answer TEXT, answered_at TEXT)""")
+            conn.execute('CREATE TABLE IF NOT EXISTS job_texts (only_row INTEGER PRIMARY KEY CHECK (only_row=1), chat_id INTEGER)')
+            row = conn.execute('SELECT chat_id FROM job_texts').fetchone()
+            self._count(conn)
+        # Which chat gets the summaries. Not in the iMessage settings, which an older AgentGate must be able to read.
+        self.text_chat = row['chat_id'] if row else None
+
+    def _open(self, write: bool = True):
+        return _Transaction(self._file, write)
+
+    def _count(self, conn) -> None:
+        """Kept in memory, because the app asks every second or two and may never wait for the file."""
+        self.open_questions = conn.execute('SELECT COUNT(*) FROM job_questions WHERE answer IS NULL').fetchone()[0]
+
+    @staticmethod
+    def _job(conn, row) -> dict:
+        questions = conn.execute('SELECT * FROM job_questions WHERE job_id=? ORDER BY asked_at, rowid', (row['id'],))
+        return {'id': row['id'], 'agent': row['agent_id'], 'title': row['title'], 'goal': row['goal'],
+                'status': row['status'], 'started_at': row['started_at'], 'active_at': row['active_at'],
+                'finished_at': row['finished_at'], 'results': json.loads(row['results']),
+                'not_checked': row['not_checked'], 'checks': json.loads(row['checks']) if row['checks'] else None,
+                'pending': bool(row['pending']), 'settled': bool(row['settled']),
+                'questions': [{key: item[key] for key in ('id', 'text', 'suggestion', 'asked_at', 'answer', 'answered_at')}
+                              for item in questions]}
+
+    def _mine(self, conn, agent: str, job_id, *, working: bool = True):
+        row = conn.execute('SELECT * FROM jobs WHERE id=? AND agent_id=?', (job_id if isinstance(job_id, str) else '', agent)).fetchone()
+        if row is None:
+            raise JobError('You have no job with this job_id. Use jobs.list to see yours.')
+        if working and row['status'] != 'working':
+            raise JobError('This job is already finished. Start a new one for more work.')
+        return row
+
+    # --- what an agent can do ------------------------------------------------------
+
+    def start(self, agent: str, title, goal) -> dict:
+        title, goal = _text(title, 'title', TITLE_LIMIT), _text(goal, 'goal', GOAL_LIMIT, empty=True)
+        now, job_id = _stamp(self.clock()), secrets.token_urlsafe(9)
+        with self._open() as conn:
+            if conn.execute("SELECT COUNT(*) FROM jobs WHERE agent_id=? AND status='working'", (agent,)).fetchone()[0] >= MAX_WORKING:
+                raise JobError('You have too many unfinished jobs. Finish one first.')
+            conn.execute("INSERT INTO jobs (id, agent_id, title, goal, status, started_at, active_at) VALUES (?, ?, ?, ?, 'working', ?, ?)",
+                         (job_id, agent, title, goal, now, now))
+            old = [row['id'] for row in conn.execute(
+                """SELECT id FROM jobs WHERE status!='working' AND id NOT IN (SELECT job_id FROM job_questions WHERE answer IS NULL)
+                   ORDER BY MAX(finished_at, COALESCE((SELECT MAX(answered_at) FROM job_questions WHERE job_id=jobs.id), '')) DESC,
+                   rowid DESC LIMIT -1 OFFSET ?""", (KEEP_FINISHED,))]  # the agent has still to read a new answer
+            for item in old:
+                self._delete(conn, item)
+        return {'job_id': job_id}
+
+    def ask(self, agent: str, job_id, question, suggestion) -> dict:
+        question = _text(question, 'question', TEXT_LIMIT)
+        suggestion = _text(suggestion, 'suggestion', TEXT_LIMIT, empty=True)
+        now, question_id = _stamp(self.clock()), secrets.token_urlsafe(9)
+        with self._open() as conn:
+            row = self._mine(conn, agent, job_id)
+            if conn.execute('SELECT COUNT(*) FROM job_questions WHERE job_id=?', (row['id'],)).fetchone()[0] >= MAX_QUESTIONS:
+                raise JobError('This job already has the most questions it can have.')
+            if conn.execute("""SELECT COUNT(*) FROM job_questions JOIN jobs ON jobs.id=job_id
+                               WHERE agent_id=? AND answer IS NULL""", (agent,)).fetchone()[0] >= MAX_OPEN_QUESTIONS:
+                raise JobError('Too many of your questions are still unanswered. Go on without this one.')
+            conn.execute('INSERT INTO job_questions VALUES (?, ?, ?, ?, ?, NULL, NULL)', (question_id, row['id'], question, suggestion, now))
+            conn.execute('UPDATE jobs SET active_at=? WHERE id=?', (now, row['id']))
+            self._count(conn)
+        return {'question_id': question_id}
+
+    def finish(self, agent: str, job_id, outcome, results, not_checked) -> dict:
+        if outcome not in OUTCOMES:
+            raise JobError('outcome must be done or stuck.')
+        results, not_checked = _results(results), _text(not_checked, 'not_checked', TEXT_LIMIT, empty=True)
+        now = _stamp(self.clock())
+        with self._open() as conn:
+            row = self._mine(conn, agent, job_id)
+            look = any(item['pull_request'] for item in results)
+            conn.execute('UPDATE jobs SET status=?, results=?, not_checked=?, finished_at=?, active_at=?, pending=?, settled=? WHERE id=?',
+                         (outcome, json.dumps(results), not_checked, now, now, int(look), int(not look), row['id']))
+        return {'finished': True}
+
+    def for_agent(self, agent: str, job_id='') -> list[dict]:
+        """One of an agent's own jobs, or all: the unfinished ones first, then by start or latest answer, with the owner's answers and without what AgentGate found."""
+        with self._open(write=False) as conn:
+            rows = [self._mine(conn, agent, job_id, working=False)] if job_id else conn.execute(
+                """SELECT * FROM jobs WHERE agent_id=? ORDER BY status!='working', MAX(started_at, COALESCE(
+                       (SELECT MAX(answered_at) FROM job_questions WHERE job_id=jobs.id), '')) DESC, rowid DESC LIMIT ?""",
+                (agent, MAX_WORKING + 20)).fetchall()
+            jobs = [self._job(conn, row) for row in rows]
+        return [{'job_id': job['id'], **{key: job[key] for key in ('title', 'goal', 'status', 'started_at', 'finished_at')},
+                 'questions': [{key: item[key] for key in ('text', 'suggestion', 'answer')} for item in job['questions']]}
+                for job in jobs]
+
+    # --- what the owner sees and does ----------------------------------------------
+
+    def all(self) -> list[dict]:
+        """Every job that is kept: working ones first, then the newest."""
+        with self._open(write=False) as conn:
+            rows = conn.execute("""SELECT * FROM jobs ORDER BY status!='working', COALESCE(finished_at, started_at) DESC,
+                                   rowid DESC""").fetchall()
+            return [self._job(conn, row) for row in rows]
+
+    def answer(self, question_id, answer) -> None:
+        answer = _text(answer, 'The answer', TEXT_LIMIT)
+        with self._open() as conn:
+            changed = conn.execute('UPDATE job_questions SET answer=?, answered_at=? WHERE id=? AND answer IS NULL',
+                                   (answer, _stamp(self.clock()), question_id if isinstance(question_id, str) else ''))
+            if not changed.rowcount:
+                raise JobError('That question was already answered or removed.')
+            self._count(conn)
+
+    @staticmethod
+    def _delete(conn, job_id) -> int:
+        conn.execute('DELETE FROM job_questions WHERE job_id=?', (job_id,))
+        return conn.execute('DELETE FROM jobs WHERE id=?', (job_id,)).rowcount
+
+    def remove(self, job_id) -> None:
+        with self._open() as conn:
+            if not self._delete(conn, job_id if isinstance(job_id, str) else ''):
+                raise JobError('That job was already removed.')
+            self._count(conn)
+
+    # --- checking and telling ------------------------------------------------------
+
+    def unsettled(self) -> list[dict]:
+        with self._open(write=False) as conn:
+            rows = conn.execute("SELECT * FROM jobs WHERE status!='working' AND settled=0 ORDER BY finished_at").fetchall()
+            return [self._job(conn, row) for row in rows]
+
+    def save_checks(self, job_id: str, checks: list[dict], *, pending: bool, settled: bool) -> None:
+        """``pending``: a better answer should come soon. ``settled``: there is no reason to look again."""
+        with self._open() as conn:
+            conn.execute('UPDATE jobs SET checks=?, pending=?, settled=? WHERE id=?',
+                         (json.dumps(checks), int(pending), int(settled), job_id))
+
+    def send_texts_to(self, chat_id: int | None) -> None:
+        """Turn the summaries on for one chat, or off. Jobs that finished before are not news."""
+        if chat_id is not None and chat_id == self.text_chat:
+            return  # on already, so a text that is still to come stays so
+        with self._open() as conn:
+            if chat_id is not None:
+                conn.execute("UPDATE jobs SET told=1 WHERE status!='working'")
+            conn.execute('INSERT OR REPLACE INTO job_texts VALUES (1, ?)', (chat_id,))
+        self.text_chat = chat_id
+        self._not_told.clear()
+
+    def next_summary(self, zone=None) -> tuple[list[str], str] | None:
+        """The text that is due now, with the jobs in it. Call ``mark_told`` just before sending it."""
+        now = self.clock()
+        if not FIRST_HOUR <= now.astimezone(zone).hour < LAST_HOUR:
+            return None
+        with self._open(write=False) as conn:
+            rows = [row for row in conn.execute("SELECT * FROM jobs WHERE status!='working' ORDER BY finished_at, rowid")
+                    if not row['told'] or row['id'] in self._not_told]
+            if not rows:
+                return None
+            working = conn.execute("SELECT COUNT(*) FROM jobs WHERE status='working'").fetchone()[0]
+            waited = now - _when(rows[0]['finished_at']) >= WAIT_FOR_OTHERS
+            if not waited and (working or any(row['pending'] for row in rows)):
+                return None
+            return [row['id'] for row in rows], summary([self._job(conn, row) for row in rows], working)
+
+    def mark_told(self, job_ids: list[str]) -> None:
+        with self._open() as conn:
+            conn.executemany('UPDATE jobs SET told=1 WHERE id=?', [(job_id,) for job_id in job_ids])
+        self._not_told.difference_update(job_ids)
+
+    def not_told(self, job_ids: list[str]) -> None:
+        """Their text was not sent after all. It still comes if this cannot be saved, unless AgentGate ends first."""
+        self._not_told.update(job_ids)
+        try:
+            with self._open() as conn:
+                conn.executemany('UPDATE jobs SET told=0 WHERE id=?', [(job_id,) for job_id in job_ids])
+        except (sqlite3.Error, ValueError):
+            pass
+
+
+class _Transaction:
+    def __init__(self, file: _JobsFile, write: bool):
+        self._file, self._write = file, write
+
+    def __enter__(self):
+        self._conn = self._file._connect()
+        try:
+            self._conn.execute('BEGIN IMMEDIATE' if self._write else 'BEGIN')
+        except BaseException:
+            self._conn.close()
+            raise
+        return self._conn
+
+    def __exit__(self, kind, *_):
+        try:
+            self._conn.execute('ROLLBACK' if kind else 'COMMIT')
+        finally:
+            self._conn.close()
+
+
+# --- the text ----------------------------------------------------------------------
+
+_SCHEME = re.compile(r'\b([a-z][a-z0-9+.-]*:)(?=\S)', re.IGNORECASE)
+_DOT = re.compile(r'(?<=\S)[.\u3002\uff0e\uff61](?=\w*[^\W\d])')
+_ADDRESS = re.compile(r'\d{1,3}(?:\.\d{1,3}){3}')
+
+
+def _no_links(text: str) -> str:
+    """A phone also makes links of bare names such as example.com and of mailto:. A space keeps them readable and dead."""
+    text = _ADDRESS.sub(lambda found: found[0].replace('.', ' .'), _LINK.sub('(link)', text))
+    return _DOT.sub(' .', _SCHEME.sub(r'\1 ', text))
+
+
+def _quote(text: str, limit: int) -> str:
+    """An agent's words as one short line in quotes, which can neither hold a link nor end the quote early."""
+    line = one_line(_no_links(one_line(text, limit * 2)), limit)
+    return '“' + line.replace('“', '"').replace('”', '"') + '”'
+
+
+def summary(jobs: list[dict], working: int = 0) -> str:
+    count = f'{len(jobs)} job{"" if len(jobs) == 1 else "s"}'
+    lines = [f'AgentGate: {count} finished{f", {working} still going" if working else ""}.']
+    for job in jobs[:SUMMARY_JOBS]:
+        lines.append('')
+        lines.append(f'{_quote(job["title"], 80)}: {_no_links(one_line(job["agent"], 40))} says it is {job["status"]}.')
+        checks = [check for check in job['checks'] or [] if check]
+        lines += [f'Checked: {_no_links(check["text"])}' for check in checks]  # an agent chose the repository's name
+        if not checks:
+            lines.append('Not checked yet.' if any(item['pull_request'] for item in job['results']) else 'Nothing AgentGate can check.')
+        lines += [f'Asks you: {_quote(question["text"], 160)}' for question in job['questions'] if question['answer'] is None][:3]
+    if len(jobs) > SUMMARY_JOBS:
+        lines += ['', f'And {len(jobs) - SUMMARY_JOBS} more.']
+    lines += ['', 'Answer and see the rest in AgentGate → Jobs.']
+    text = '\n'.join(lines)
+    return text if len(text) <= 3500 else text[:3400].rsplit('\n', 1)[0] + '\n…\nSee the rest in AgentGate → Jobs.'
+
+
+# --- looking for itself ------------------------------------------------------------
+
+def _runs(github, **where) -> tuple[list[dict], bool]:
+    """Every workflow run of a commit, and whether that is all of them."""
+    runs = []
+    for page in range(1, RUN_PAGES + 1):
+        found = github.call('workflow_runs', **where, limit=100, page=page)
+        runs += found
+        if len(found) < 100:
+            return runs, True
+    return runs, False
+
+
+def _passed(run: dict) -> bool:
+    return run.get('status') == 'completed' and run.get('conclusion') in PASSED
+
+
+def check_pull(github, link: str, *, early: bool = False) -> dict:
+    """What GitHub says about a pull request an agent named. Only AgentGate's words and GitHub's facts.
+
+    ``pending``: a better answer should come soon. ``final``: it cannot change any more.
+    """
+    owner, repo, number = PULL.fullmatch(link).groups()
+
+    def found(verdict, text, *, pending=False, final=False):
+        return {'verdict': verdict, 'text': f'{repo} #{number} {text}', 'pending': pending, 'final': final}
+    try:
+        pull = github.call('pull', owner=owner, repo=repo, number=int(number))
+    except Exception as error:  # the message may hold anything; only whether GitHub knows it matters
+        if getattr(error, 'status', None) == 404:
+            return found('problem', 'was not found with your GitHub sign-in.')
+        return found('unknown', 'could not be checked.', pending=True)
+    merged = pull.get('merged') is True
+    if pull.get('state') != 'open' and not merged:
+        return found('problem', 'was closed without being merged.')
+    state = 'is merged' if merged else 'is a draft' if pull.get('draft') else 'is open'
+    try:
+        runs, complete = _runs(github, owner=owner, repo=repo, commit=(pull.get('head') or {}).get('sha'))
+    except Exception:
+        return found('unknown', f'{state}, but its checks could not be read.', pending=True)
+    branch = (pull.get('head') or {}).get('ref')
+    newest, unclear = {}, False  # two workflows may have the same name, so the name alone does not tell them apart
+    for run in sorted(runs, key=lambda run: (str(run.get('created_at')), run.get('id') or 0)):
+        # Two pull requests can have the same commit, and a check of one says nothing about the other.
+        same_branch = branch is not None and run.get('head_branch') == branch
+        if str(run.get('event')).startswith('pull_request'):
+            pulls = set(run.get('pull_requests') or ())
+            if int(number) not in pulls if pulls else not same_branch:
+                continue
+            related, surely = True, pulls == {int(number)}
+        else:  # a run for a branch, such as after a push
+            related = surely = same_branch
+        key = run.get('workflow_id'), run.get('name'), run.get('event'), run.get('head_branch')
+        older, older_surely, _ = newest.get(key, (None, True, True))
+        # Runs for another branch follow each other there, so only those for this pull request can be mixed up.
+        unclear = unclear or related and older is not None and not _passed(older) and not (surely and older_surely)
+        newest[key] = run, surely, related
+    # The commit failing on another branch is worth a look. Passing there does not confirm this pull request.
+    newest = [run for run, _, related in newest.values() if related or not _passed(run)]
+    failed = [run for run in newest if run.get('status') == 'completed' and not _passed(run)]
+    running = any(run.get('status') != 'completed' for run in newest)
+    if failed:
+        return found('problem', f'{state}, and {len(failed)} of {len(newest)} GitHub checks did not pass.', pending=running)
+    if running:
+        return found('unknown', f'{state}, and its GitHub checks are still running.', pending=True)
+    if unclear:
+        return found('unknown', f'{state}. An earlier GitHub check did not pass, and the later one may be for another pull request.')
+    if not complete:
+        return found('unknown', f'{state}, and has more GitHub checks than AgentGate reads.')
+    if not merged and pull.get('mergeable') is False:
+        return found('problem', f'{state}, and conflicts with the branch it goes into.')
+    if not newest:
+        return found('unknown', f'{state}. GitHub ran no checks on it.', pending=early)
+    if not merged and pull.get('mergeable') is not True:
+        return found('unknown', f'{state}, and GitHub has not said whether it can be merged.', pending=True)
+    return found('ok', f'{state}, and its GitHub checks passed.', final=merged)
+
+
+class _Stoppable:
+    """GitHub for one lookup. A thread cannot be ended, so after a stop it makes no further request."""
+
+    def __init__(self, github):
+        self._github, self.stopped = github, False
+
+    def _go_on(self):
+        if self.stopped:
+            raise JobError('The lookup was stopped.')
+
+    def call(self, operation, **arguments):
+        # The client may wait for another request first, so it asks again just before sending.
+        return self._github.call(operation, before_dispatch=self._go_on, **arguments)
+
+
+class JobChecker:
+    """Looks up what finished jobs claim, while GitHub's answer can still change."""
+
+    def __init__(self, jobs: Jobs, github, *, seconds: float = CHECK_SECONDS):
+        self._jobs, self._github, self._seconds = jobs, github, seconds
+        self._finished = asyncio.Event()
+        self._looked = {}  # job id -> when, for answers that are complete
+
+    def finished(self) -> None:
+        self._finished.set()
+
+    async def check(self) -> None:
+        unsettled = await asyncio.to_thread(self._jobs.unsettled)
+        self._looked = {job['id']: self._looked[job['id']] for job in unsettled if job['id'] in self._looked}
+        for job in unsettled:
+            now = self._jobs.clock()
+            if job['id'] in self._looked and now - self._looked[job['id']] < LOOK_AGAIN:
+                continue
+            age, checks = now - _when(job['finished_at']), []
+            for result in job['results']:
+                if not result['pull_request']:
+                    checks.append(None)
+                    continue
+                github = _Stoppable(self._github)
+                try:
+                    async with asyncio.timeout(CHECK_TIMEOUT):
+                        checks.append(await asyncio.to_thread(check_pull, github, result['pull_request'], early=age < CHECKS_APPEAR))
+                except asyncio.TimeoutError:
+                    checks.append({'verdict': 'unknown', 'text': 'GitHub did not answer in time.', 'pending': True, 'final': False})
+                finally:
+                    github.stopped = True
+            made = [check for check in checks if check]
+            late = age >= STOP_CHECKING  # looked at once all the same: AgentGate may not have been running before
+            pending = not late and any(check['pending'] for check in made)
+            await asyncio.to_thread(self._jobs.save_checks, job['id'], checks, pending=pending,
+                                    settled=late or all(check['final'] for check in made))
+            if not pending:
+                self._looked[job['id']] = now
+
+    async def run(self) -> None:
+        while True:
+            self._finished.clear()
+            try:
+                await self.check()
+            except Exception as error:
+                # The broker ends when one of its tasks does, and a failed check is no reason for that.
+                print(f'[AgentGate] finished jobs could not be checked ({type(error).__name__}).', file=sys.stderr)
+            try:
+                async with asyncio.timeout(self._seconds):
+                    await self._finished.wait()
+            except asyncio.TimeoutError:
+                pass
+
+
+def register_job_tools(mcp, broker, *, identity_resolver) -> None:
+    async def act(agent, method: str, *arguments) -> dict:
+        resolved, guard = identity_resolver(agent)
+        if resolved is None or not guard():
+            return {'ok': False, 'reason': 'Authenticated agent identity is missing, inactive, or does not match the request.'}
+        jobs = getattr(broker, 'jobs', None)
+        if jobs is None:
+            return {'ok': False, 'reason': 'Jobs are not available on this broker.'}
+        try:
+            data = await asyncio.to_thread(getattr(jobs, method), resolved, *arguments)
+        except JobError as error:
+            return {'ok': False, 'reason': str(error)}
+        except (sqlite3.Error, ValueError):
+            return {'ok': False, 'reason': 'The job could not be saved.'}
+        if method != 'for_agent':
+            broker.audit.log_applied(agent=resolved, credential_requested=f'job:{method}', policy_matched='jobs',
+                                     decision='completed', mode='jobs', token_expiry=None)
+        checker = getattr(broker, 'job_checker', None)
+        if method == 'finish' and checker is not None:
+            checker.finished()
+        return {'ok': True, 'data': data}
+
+    @mcp.tool(name='jobs.start')
+    async def start(title: str, goal: str = '', agent: str | None = None) -> dict:
+        """Say that you are starting a job the owner handed you. Returns its job_id. It gives you no extra access."""
+        return await act(agent, 'start', title, goal)
+
+    @mcp.tool(name='jobs.list')
+    async def list_jobs(job_id: str = '', agent: str | None = None) -> dict:
+        """List your own jobs with the owner's answers to your questions, or only the one with this job_id."""
+        return await act(agent, 'for_agent', job_id)
+
+    @mcp.tool(name='jobs.ask')
+    async def ask(job_id: str, question: str, suggestion: str = '', agent: str | None = None) -> dict:
+        """Leave a question for the owner and go on with the rest of the job. It returns at once, without an answer.
+
+        Ask only what the owner has to decide, and say what you would do. Look for the answer with jobs.list.
+        """
+        return await act(agent, 'ask', job_id, question, suggestion)
+
+    @mcp.tool(name='jobs.finish')
+    async def finish(job_id: str, outcome: str, results: list[dict], not_checked: str = '', agent: str | None = None) -> dict:
+        """Report a job as done or stuck. The owner gets this report, and AgentGate checks the pull requests itself.
+
+        Each result is {"text": ..., "pull_request": "https://github.com/OWNER/REPO/pull/NUMBER"}; leave out
+        pull_request when there is none. Say in not_checked what you did not test.
+        """
+        return await act(agent, 'finish', job_id, outcome, results, not_checked)

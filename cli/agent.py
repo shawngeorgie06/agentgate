@@ -124,6 +124,24 @@ def build_parser() -> argparse.ArgumentParser:
     create_issue.add_argument('title')
     create_issue.add_argument('--body-file', default='-', help='UTF-8 file, or - to read stdin (default)')
     create_issue.add_argument('--request-id', required=True, help='stable URL-safe ID reused for retries of this logical issue')
+    jobs = commands.add_parser('jobs', help='report on a job the owner handed you')
+    jobs_commands = jobs.add_subparsers(dest='jobs_command', required=True)
+    job_list = jobs_commands.add_parser('list', help="list your jobs with the owner's answers")
+    job_list.add_argument('job_id', nargs='?', default='', help='only this job')
+    job_start = jobs_commands.add_parser('start', help='say that you are starting a job; prints its job_id')
+    job_start.add_argument('title')
+    job_start.add_argument('--goal', default='')
+    job_ask = jobs_commands.add_parser('ask', help='leave a question for the owner and go on')
+    job_ask.add_argument('job_id')
+    job_ask.add_argument('question')
+    job_ask.add_argument('--suggestion', default='', help='what you would do')
+    job_finish = jobs_commands.add_parser('finish', help='report a job as done or stuck')
+    job_finish.add_argument('job_id')
+    job_finish.add_argument('outcome', choices=('done', 'stuck'))
+    job_finish.add_argument('--result', action='append', default=[], metavar='TEXT', help='repeat for several results')
+    job_finish.add_argument('--pull-request', action='append', default=[], metavar='URL',
+                            help='pull request for the result at the same place; use "" for a result without one')
+    job_finish.add_argument('--not-checked', default='', help='what you did not test')
     api = commands.add_parser('api', help='call an API with a stored key, which is never shown to you')
     api_commands = api.add_subparsers(dest='api_command', required=True)
     api_commands.add_parser('list', help='list usable keys with their addresses and methods')
@@ -232,6 +250,21 @@ async def execute(args: argparse.Namespace) -> dict:
                 raise AgentClientError(f'Cannot read the {"comment" if commenting else "issue body"}. Supply an existing UTF-8 file with --body-file, or provide the body on stdin.') from None
             values.update(owner=args.owner, repo=args.repo, body=body, request_id=args.request_id)
             values.update(number=args.number) if commenting else values.update(title=args.title)
+    elif args.command == 'jobs':
+        tool = f'jobs.{args.jobs_command}'
+        if args.jobs_command == 'start':
+            values.update(title=args.title, goal=args.goal)
+        elif args.jobs_command == 'list':
+            values.update(job_id=args.job_id)
+        elif args.jobs_command == 'ask':
+            values.update(job_id=args.job_id, question=args.question, suggestion=args.suggestion)
+        elif args.jobs_command == 'finish':
+            if len(args.pull_request) > len(args.result):
+                raise AgentClientError('Give a --result for every --pull-request.')
+            links = args.pull_request + [''] * (len(args.result) - len(args.pull_request))
+            values.update(job_id=args.job_id, outcome=args.outcome, not_checked=args.not_checked,
+                          results=[{'text': text, **({'pull_request': link} if link else {})}
+                                   for text, link in zip(args.result, links)])
     elif args.command == 'api':
         if args.api_command == 'list':
             tool = 'api.list'
@@ -303,7 +336,7 @@ def run(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error('--port must be between 1 and 65535')
-    if args.account is not None and args.command in ('status', 'accounts', 'api'):
+    if args.account is not None and args.command in ('status', 'accounts', 'api', 'jobs'):
         parser.error('--account only applies to Gmail, GitHub and Calendar commands')
     if args.command == 'search' and not 1 <= args.limit <= 100:
         parser.error('--limit must be between 1 and 100')

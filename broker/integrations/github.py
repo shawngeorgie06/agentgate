@@ -418,5 +418,10 @@ class GitHub(SignInState):
 
     @classmethod
     def _run(cls, item: object) -> dict:
-        return cls._picked(item, ("id", "name", "event", "status", "conclusion", "run_attempt", "html_url",
-                                  "head_sha", "created_at", "updated_at"))
+        run = cls._picked(item, ("id", "workflow_id", "name", "event", "status", "conclusion", "run_attempt", "html_url",
+                                 "head_branch", "head_sha", "created_at", "updated_at"))
+        # Only open ones in this repository; GitHub names none for a closed one or one from a fork.
+        pulls = item.get("pull_requests")
+        run["pull_requests"] = [pull["number"] for pull in pulls if isinstance(pull, dict) and isinstance(pull.get("number"), int)] \
+            if isinstance(pulls, list) else []
+        return run

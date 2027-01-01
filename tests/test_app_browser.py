@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import socket
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -24,6 +25,7 @@ from broker.agent_registry import AgentRegistry
 from broker.dashboard import create_dashboard
 from broker.grants import TemporaryGrants
 from broker.http_auth import create_token_file, token_verifier
+from broker.jobs import Jobs
 from broker.mcp_server import build_mcp
 from broker.notifier import NotifierError
 from broker.policy_engine import PolicyEngine
@@ -1120,3 +1122,63 @@ async def test_a_draft_that_was_not_saved_says_to_check_only_when_it_may_exist(t
             await app.page.fill(f'#compose-form [name={name}]', 'x')
         await app.page.click('#compose-form [type=submit]')
         await expect(app.page.locator('#notice')).to_have_text(words)
+
+
+@pytest.mark.parametrize('width', [1280, 390])
+async def test_a_jobs_question_is_answered_and_its_claims_stand_apart_from_what_was_found(tmp_path, width):
+    async with opened_app(tmp_path, width=width) as app:
+        jobs = app.broker.jobs = Jobs(app.broker.agent_registry)
+        job_id = jobs.start('local-agent', 'Fix <b>it</b>\u202e', 'No merging')['job_id']
+        jobs.ask('local-agent', job_id, 'Blue or red?', 'Blue')
+        link = 'https://github.com/owner/repo/pull/7'
+        jobs.finish('local-agent', job_id, 'done', [{'text': 'All checks passed', 'pull_request': link}, {'text': 'Told nobody'}], 'Phones')
+        jobs.save_checks(job_id, [{'verdict': 'problem', 'text': 'repo #7 was not found.'}, None], pending=False, settled=True)
+        page = app.page
+        await expect(page.locator('#jobs-badge')).to_have_text('1')
+        await page.click('.nav-item[data-view=jobs]')
+        job = page.locator('.job')
+        await expect(page.locator('.job-questions .said .question')).to_have_text('Blue or red?')
+        await expect(job.locator('h3')).to_have_text('“Fix <b>it</b>[U+202E]”')
+        await expect(job).to_contain_text('local-agent says it is done')
+        await expect(job.locator('.found').nth(0)).to_have_text('Look at this repo #7 was not found.')
+        await expect(job.locator('.found').nth(1)).to_contain_text('Its word only')
+        await expect(job.locator('a')).to_have_attribute('href', link)
+        assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        await page.get_by_label('Your answer').fill('Red, please')
+        await page.click('text=Save answer')
+        await expect(job).to_contain_text('Red, please')
+        await expect(page.locator('.job-questions')).to_have_count(0)
+        await expect(page.locator('#jobs-view h2')).to_be_focused()
+        assert jobs.all()[0]['questions'][0]['answer'] == 'Red, please'
+        await page.click('text=Remove from this list')
+        await expect(page.locator('#jobs-view .empty')).to_be_visible()
+        assert jobs.all() == []
+
+
+async def test_jobs_gives_agents_their_colour_back_after_a_lost_connection(tmp_path):
+    async with opened_app(tmp_path) as app:
+        jobs = app.broker.jobs = Jobs(app.broker.agent_registry)
+        jobs.start('local-agent', 'Fix it', '')
+        await app.page.click('.nav-item[data-view=jobs]')
+        who = app.page.locator('.job .asker b')
+        await expect(who).to_have_class(re.compile(r'agent-\d'))
+        await app.page.route('**/api/access', lambda route: route.abort())
+        await app.page.click('#jobs-view >> text=Refresh')
+        await expect(who).to_have_class('agent-own', timeout=15000)
+        await app.page.unroute('**/api/access')
+        await expect(who).to_have_class(re.compile(r'agent-\d'), timeout=15000)
+
+
+async def test_saving_one_answer_keeps_what_was_typed_for_another(tmp_path):
+    async with opened_app(tmp_path) as app:
+        jobs = app.broker.jobs = Jobs(app.broker.agent_registry)
+        job_id = jobs.start('local-agent', 'Fix it', '')['job_id']
+        jobs.ask('local-agent', job_id, 'First?', '')
+        jobs.ask('local-agent', job_id, 'Second?', '')
+        await app.page.click('.nav-item[data-view=jobs]')
+        answers = app.page.get_by_label('Your answer')
+        await answers.nth(0).fill('One')
+        await answers.nth(1).fill('Two, not saved yet')
+        await app.page.locator('text=Save answer').nth(0).click()
+        await expect(answers).to_have_count(1)
+        await expect(answers).to_have_value('Two, not saved yet')

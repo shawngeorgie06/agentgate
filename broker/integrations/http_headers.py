@@ -13,4 +13,5 @@ _REFUSED = frozenset({400, 401, 403, 404, 410, 412, 413, 422, 429})
 def answered(error: Exception, status: int) -> Exception:
     """Note on ``error`` whether the service said that it did not carry out the request."""
     error.nothing_happened = status in _REFUSED
+    error.status = status
     return error

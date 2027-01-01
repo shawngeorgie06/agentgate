@@ -46,6 +46,14 @@ It looks again every minute while an answer is missing (for a pull request witho
 
 Questions wait on the **Jobs** page for as long as you like. Your answer is saved for the agent, but it does not wake the agent: one that has already stopped needs to be started again. An answer is only text. It never approves a request or changes a permission.
 
+You can also answer from the [summary text](#one-text). Reply with the code beside the question and your answer, up to 1,000 characters:
+
+```text
+answer 3fa9c1 Keep the old name
+```
+
+`/agent answer 3fa9c1 …` works too. AgentGate replies with the title of the job it saved the answer for. A question gets a code only if the text shows it and the agent's suggestion exactly as written. A long one, or one with a web address or line breaks, has to be answered on the Jobs page. Anyone who can send from your Apple ID into that chat can answer.
+
 ## Requests that wait
 
 An ordinary request runs out after a few minutes, so one made at night is refused before you wake up. An agent can hand a change to its job instead, with `jobs.request`. AgentGate keeps it for you and makes the change only after you approve it in **Approvals**, where the card names the job. The agent can stop in the meantime, and the **Jobs** page shows what came of it.
@@ -67,7 +75,7 @@ With [iMessage](imessage.md) set up, turn on **Text me when jobs finish** in the
 - Jobs that finish around the same time come in one text. It waits for jobs that are still going, but for no more than an hour.
 - Texts go out between 8 in the morning and 10 at night on this Mac's clock, so a night's work arrives at 8.
 - Each text is attempted once. If sending fails, see the Jobs page.
-- It holds the job titles, what AgentGate found, how many requests wait for your approval and up to 3 open questions for each job. An agent's words are in quotes, shortened, and without links: a web address in them is taken out or broken up, so `example.com` comes as `example .com`.
+- It holds the job titles, what AgentGate found, how many requests wait for your approval and up to 3 open questions for each job, with what the agent would do. An agent's words are in quotes, shortened, and without links: a web address in them is taken out or broken up, so `example.com` comes as `example .com`.
 
 Requests that need your approval still come one by one. Those made without `jobs.request` still run out as before.
 

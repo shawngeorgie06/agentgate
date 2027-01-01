@@ -350,7 +350,7 @@ export async function renderIMessage(container, api) {
     card.append(actions);
     card.append(element('p', 'When on, a text gets a code only if the request is shown in full. Reply "approve CODE" or "deny CODE". Anything else must be approved in the dashboard.', 'hint'));
 
-    card.append(element('p', 'Job summaries: one text when your jobs finish, between 8 in the morning and 10 at night. Jobs that finish overnight arrive together in the morning.', 'hint'));
+    card.append(element('p', 'Job summaries: one text when your jobs finish, between 8 in the morning and 10 at night. Jobs that finish overnight arrive together in the morning. You can answer an agent’s question by replying with its code.', 'hint'));
 
     // In-page confirmation before unpairing; the trigger hides while it is open.
     const confirm = element('div', undefined, 'imessage-confirm');

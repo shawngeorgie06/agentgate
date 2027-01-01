@@ -12,7 +12,7 @@ from fastmcp import Client
 from broker.agent_registry import AgentRegistry
 from broker.integrations.github import GitHubError
 from broker.integrations.http_headers import answered
-from broker.jobs import MAX_QUESTIONS, MAX_WORKING, JobChecker, JobError, Jobs, check_pull, summary
+from broker.jobs import MAX_QUESTIONS, MAX_WORKING, JobChecker, JobError, Jobs, answer_code, check_pull, summary
 from tests.test_dashboard import dashboard
 
 UTC = dt.timezone.utc
@@ -434,7 +434,7 @@ def test_no_text_holds_anything_a_phone_makes_a_link_of(jobs, words):
 
 
 def test_a_long_summary_is_cut_between_lines():
-    questions = [{'text': 'q' * 900, 'answer': None}] * 10
+    questions = [{'id': 'q', 'text': 'q' * 900, 'suggestion': '', 'answer': None}] * 10
     job = {'title': 't' * 120, 'agent': 'a' * 64, 'status': 'done', 'settled': True, 'questions': questions,
            'checks': [{'text': 'r' * 100 + ' #1 is open.'}] * 10}
     text = summary([job] * 30)
@@ -527,3 +527,30 @@ async def test_the_command_line_sends_each_result_with_its_pull_request(monkeypa
     for wrong in ('[]', 'draft_id=d'):
         with pytest.raises(cli.AgentClientError):
             await cli.execute(parse('request', 'id', 'gmail.send_draft', wrong))
+
+
+@pytest.mark.parametrize('question, suggestion, whole', [
+    ('Blue or red?', 'Blue', True), ('Blue or red?', '', True), ('x' * 161, '', False), ('Blue?', 'x ' * 90, False),
+    ('Use example.com?', '', False), ('Two\nlines?', '', False), ('Hidden\u202e?', '', False), ('A “quote”?', '', False)])
+def test_a_question_gets_a_code_only_when_it_is_shown_as_written(jobs, question, suggestion, whole):
+    job_id = jobs.start('helper', 'T', '')['job_id']
+    code = answer_code(jobs.ask('helper', job_id, question, suggestion)['question_id'])
+    jobs.finish('helper', job_id, 'done', [], '')
+    text = summary(jobs.all())
+    assert (f'Reply "answer {code}" and your answer.' in text) is whole
+    assert ('Shown in part.' in text) is not whole
+
+
+def test_an_answer_by_code_goes_to_its_own_open_question_only(jobs, monkeypatch):
+    job_id = jobs.start('helper', 'Title', '')['job_id']
+    first, second = (jobs.ask('helper', job_id, text, '')['question_id'] for text in ('First?', 'Second?'))
+    assert jobs.answer_by_code(answer_code(second), ' Yes ') == 'Title' and jobs.open_questions == 1
+    assert [item['answer'] for item in jobs.all()[0]['questions']] == [None, 'Yes']
+    for code, words in ((answer_code(second), 'No'), ('000000', 'No'), (answer_code(first), 'x' * 1001)):
+        with pytest.raises(JobError):
+            jobs.answer_by_code(code, words)
+    jobs.ask('helper', job_id, 'Third?', '')
+    monkeypatch.setattr('broker.jobs.answer_code', lambda _id: 'abcdef')  # two with the same code
+    with pytest.raises(JobError):
+        jobs.answer_by_code('abcdef', 'No')
+    assert jobs.open_questions == 2

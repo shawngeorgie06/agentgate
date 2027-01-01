@@ -2608,3 +2608,73 @@ async def test_a_request_that_can_wait_is_not_texted_at_night(tmp_path, registry
     queue.resolve(queue.get_pending(), False)
     assert await waiting is False
     await service.stop()
+
+
+async def asked_by_text(tmp_path, registry, monkeypatch):
+    from broker.jobs import Jobs, answer_code
+    texts_any_time(monkeypatch)
+    world, clock = FakeWorld(), Clock()
+    jobs = Jobs(registry, clock)
+    service = make_service(tmp_path, world, clock, registry=registry, jobs=jobs)
+    await pair(service, world)
+    await service.enable()
+    await service.enable_summaries()
+    job_id = jobs.start('helper', 'Paint it', '')['job_id']
+    code = answer_code(jobs.ask('helper', job_id, 'Blue or red?', 'Blue')['question_id'])
+    jobs.finish('helper', job_id, 'done', [], '')
+    await wait_until(lambda: any(code in text for _, text in world.sent))
+    return service, world, clock, jobs, code
+
+
+async def test_a_question_is_answered_by_text(tmp_path, registry, monkeypatch):
+    service, world, clock, jobs, code = await asked_by_text(tmp_path, registry, monkeypatch)
+    answer = lambda: jobs.all()[0]['questions'][0]['answer']
+    last = lambda: world.sent[-1][1]
+    for rowid, text, reply in ((900, f'answer {code}', svc.NO_ANSWER_REPLY), (901, 'answer 000000 Red', 'No open question'),
+                               (902, f'answer {code} ' + 'x' * 1001, 'The answer must be')):
+        world.queue.put_nowait(event(clock, rowid, text, guid=f'answer-{rowid}'))
+        await wait_until(lambda: last().startswith(reply))
+    assert answer() is None
+    world.queue.put_nowait(event(clock, 903, f'/agent Answer {code.upper()} Red,\nplease', guid='answer-903'))
+    await wait_until(lambda: last() == 'Saved your answer for “Paint it”.')
+    assert answer() == 'Red,\nplease'
+    world.queue.put_nowait(event(clock, 904, f'answer {code} Blue', guid='answer-904'))
+    await wait_until(lambda: last().startswith('No open question'))
+    assert answer() == 'Red,\nplease'
+    await service.stop()
+
+
+async def test_answers_by_text_are_read_only_from_the_owner_while_job_texts_are_on(tmp_path, registry, monkeypatch):
+    service, world, clock, jobs, code = await asked_by_text(tmp_path, registry, monkeypatch)
+    sent = len(world.sent)
+    world.queue.put_nowait({**event(clock, 900, f'answer {code} Red', guid='other'), 'is_from_me': False})
+    await service.disable_summaries()
+    world.queue.put_nowait(event(clock, 901, f'answer {code} Red', guid='off'))
+    await asyncio.sleep(0.1)
+    assert jobs.open_questions == 1 and len(world.sent) == sent
+    await service.stop()
+
+
+async def test_a_busy_jobs_file_holds_up_no_approval_and_the_owner_hears_of_it(tmp_path, registry, monkeypatch):
+    import sqlite3
+    import threading
+    service, world, clock, jobs, code = await asked_by_text(tmp_path, registry, monkeypatch)
+    queue = service._approvals = ApprovalQueue()
+    await service.enable_approvals()
+    entered, go_on = threading.Event(), threading.Event()
+
+    def busy(*_):
+        entered.set()
+        go_on.wait(5)
+        raise sqlite3.OperationalError('locked')
+    monkeypatch.setattr(jobs, 'answer_by_code', busy)
+    world.queue.put_nowait(event(clock, 900, f'answer {code} Red', guid='busy'))
+    await asyncio.to_thread(entered.wait, 5)
+    waiting = await submit(queue, 'github:read', None)
+    queue.arrived.set()
+    service._delivered_requests.add(queue.get_pending().request_id)
+    world.queue.put_nowait(event(clock, 901, f'approve {queue.get_pending().approval_code}', guid='yes'))
+    assert await asyncio.wait_for(waiting, 3) is True
+    go_on.set()
+    await wait_until(lambda: world.sent[-1][1] == svc.NOT_SAVED_REPLY)
+    await service.stop()

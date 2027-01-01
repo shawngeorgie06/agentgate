@@ -181,7 +181,7 @@ These are the iMessage view controls:
 - **Start pairing** and **Cancel pairing**: create or cancel a pairing code.
 - **Enable iMessage** and **Disable iMessage**: turn the command loop on or off. Disabling keeps the pairing.
 - **Approve from iMessage**: announce pending approvals by text and accept replies.
-- **Text me when jobs finish**: send [one text](jobs.md#one-text) when jobs finish. Off after pairing and after unpairing.
+- **Text me when jobs finish**: send [one text](jobs.md#one-text) when jobs finish, and accept [answers](jobs.md#questions) to the questions in it. Off after pairing and after unpairing.
 - **Unpair…**, then **Unpair**: stop answering and turn approvals and job texts off. **Keep paired** cancels. Pending requests stay in the dashboard.
 - **Reset style**: clears the learned texting style. It appears only after some style has been learned.
 

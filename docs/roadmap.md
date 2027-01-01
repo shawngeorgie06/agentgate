@@ -14,7 +14,6 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 
 | Item | Why | Size |
 |---|---|---|
-| Answer a job's question by text | Questions are in the text, but need the app to answer | S |
 | Slack | The [shared connector layer](connectors.md) is ready for it. Posting a message needs approval, like Gmail send | M |
 
 ## Code health

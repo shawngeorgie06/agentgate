@@ -20,7 +20,7 @@ from broker.apple_model import AppleModel
 from broker.imessage_agent import MessageAgent
 from broker.imessage_approval_text import announcement
 from broker.imessage_bridge import MessagesBridge, MessagesBridgeError, is_self_chat, verify_helper
-from broker.imessage_commands import HOURLY_APPROVALS, CommandLimiter, Conversation, RecentIds, parse_approval, parse_command, visible_text
+from broker.imessage_commands import HOURLY_APPROVALS, CommandLimiter, Conversation, RecentIds, parse_answer, parse_approval, parse_command, visible_text
 from broker.imessage_settings import (
     CONNECT_CODES, ERR_ACCESS, ERR_EXPIRED, ERR_JOBS, ERR_LOOP, ERR_MODEL, ERR_NOT_PAIRED, ERR_REVOKED, ERR_SAVE,
     ERR_STALE, ERR_STYLE_RESET, ERR_UNAVAILABLE, ERR_UNREADABLE, RESTART_CODES, SETTINGS_FILE, read_settings,
@@ -28,7 +28,7 @@ from broker.imessage_settings import (
 )
 from broker.imessage_state import MessageLedger, MessageLedgerError
 from broker.imessage_style import MIN_MESSAGES, TextingStyle
-from broker.jobs import daytime, to_the_end
+from broker.jobs import JobError, daytime, quoted, to_the_end
 
 PAIRING_POLL_SECONDS = 2.0
 SUMMARY_SECONDS = 15.0
@@ -51,6 +51,8 @@ CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 NO_MATCH_REPLY = 'No pending approval matches that code.'
 APPROVED_REPLY = 'Approved.'
 DENIED_REPLY = 'Denied.'
+NO_ANSWER_REPLY = 'Put your answer after the code, in the same text.'
+NOT_SAVED_REPLY = 'Your answer could not be saved. Please send it again in a moment.'
 WORKING = {'gmail': 'Checking your email…', 'github': 'Checking GitHub…', 'calendar': 'Checking your calendar…'}
 
 PROBLEM_AFTER = 3  # failed connections in a row before the whole app shows it
@@ -224,6 +226,7 @@ class IMessageService:
         self._cursor = 0
         self._clock = clock or _utcnow
         self._limiter = CommandLimiter()
+        self._answer_limiter = CommandLimiter()
         self._approval_limiter = CommandLimiter(HOURLY_APPROVALS)  # so that questions never use up an approval
         self._conversation = Conversation()
         self._style = TextingStyle(self._config_dir / STYLE_FILE)
@@ -735,13 +738,14 @@ class IMessageService:
         Commands queue behind the worker so a command waiting on an approval cannot block the reader, which must
         keep reading so an 'approve' reply can arrive.
         """
-        jobs = asyncio.Queue()
+        jobs, answers = asyncio.Queue(), asyncio.Queue()
         self._announcing, self._deciding = asyncio.Lock(), asyncio.Lock()
         tasks = {
-            asyncio.create_task(self._read(bridge, chat_id, agent_id, identity, jobs)),
+            asyncio.create_task(self._read(bridge, chat_id, agent_id, identity, jobs, answers)),
             asyncio.create_task(self._work(bridge, agent_id, jobs)),
             asyncio.create_task(self._announce(bridge)),
             asyncio.create_task(self._summarize(bridge)),
+            asyncio.create_task(self._save_answers(bridge, answers)),
         }
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -752,11 +756,11 @@ class IMessageService:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             # Commands claimed but never started are skipped, not replayed, so a torn-down loop cannot answer late.
-            while not jobs.empty():
-                message_id, _request = jobs.get_nowait()
-                self._ledger.mark_result(message_id, 'skipped')
+            for queue in (jobs, answers):
+                while not queue.empty():
+                    self._ledger.mark_result(queue.get_nowait()[0], 'skipped')
 
-    async def _read(self, bridge, chat_id, agent_id, identity, jobs):
+    async def _read(self, bridge, chat_id, agent_id, identity, jobs, answers):
         async for event in bridge.messages():
             self._cursor = max(self._cursor, event['rowid'])
             command = parse_command(event, chat_id)
@@ -773,6 +777,45 @@ class IMessageService:
                     raise _Halt(ERR_REVOKED)
                 async with self._deciding:
                     await self._approval_reply(bridge, chat_id, identity, approval)
+                continue
+            answer = parse_answer(event, chat_id)
+            if answer is not None and self._summaries_on():
+                if not self._agent_active(agent_id):
+                    raise _Halt(ERR_REVOKED)
+                message_id, rowid, date, code, words = answer
+                if self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
+                    answers.put_nowait((message_id, code, words))  # the jobs file may be busy, and an approval must not wait for it
+
+    async def _save_answers(self, bridge, answers):
+        """Save the owner's answers to questions of jobs. An answer is only text for the agent and approves nothing."""
+        while True:
+            message_id, code, words = await answers.get()
+            verdict = self._answer_limiter.admit(self._clock())
+            if verdict != 'accept':
+                if verdict == 'notify':
+                    await self._notify(bridge, RATE_NOTICE)
+                self._ledger.mark_result(message_id, 'skipped')
+                continue
+            self._ledger.mark_attempted(message_id)
+            if not words:
+                reply = NO_ANSWER_REPLY
+            else:
+                try:
+                    title = await _to_the_end(self._jobs.answer_by_code, code, words)
+                    reply = f'Saved your answer for {quoted(title, 80)}.'
+                    self._audit_operator('job:answer', 'imessage-jobs', 'completed')
+                except JobError as error:
+                    reply = str(error)
+                except (sqlite3.Error, ValueError):
+                    reply = NOT_SAVED_REPLY
+            try:
+                await bridge.send_text(reply)
+            except MessagesBridgeError as error:
+                self._ledger.mark_result(message_id, 'failed')
+                if error.code in RESTART_CODES:
+                    await self._restart_when_quiet()
+                continue
+            self._ledger.mark_result(message_id, 'sent')
 
     async def _work(self, bridge, agent_id, jobs):
         while True:
@@ -888,11 +931,14 @@ class IMessageService:
             await bridge.send_text(text)
         except MessagesBridgeError as error:
             if error.code in RESTART_CODES:
-                # The restart must not cut off a request that is being texted or answered. The first lock stays held, so
-                # that no other one starts on this connection; the next connection has locks of its own.
-                await self._announcing.acquire()
-                async with self._deciding:
-                    raise _Restart()
+                await self._restart_when_quiet()
+
+    async def _restart_when_quiet(self):
+        """The restart must not cut off a request that is being texted or answered. The first lock stays held, so
+        that no other one starts on this connection; the next connection has locks of its own."""
+        await self._announcing.acquire()
+        async with self._deciding:
+            raise _Restart()
 
     async def _prepare_summary(self):
         """The text to send now, with its jobs marked as told."""

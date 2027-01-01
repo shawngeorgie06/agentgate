@@ -17,6 +17,8 @@ CONVERSATION_TTL = dt.timedelta(minutes=30)
 COMMAND_PREFIX = '/agent '
 # One text can repeat the prefix on each of its lines; only the first starts the request.
 _REPEATED_PREFIX = re.compile(r'\n[ \t]*/agent[ \t]+')
+# The answer to a job's question, with the code from the summary.
+JOB_ANSWER = re.compile(r'answer ([0-9a-f]{6})(?:[ \t\n:,]+(.*))?', re.IGNORECASE | re.DOTALL)
 
 
 class CommandLimiter:
@@ -65,7 +67,7 @@ def parse_command(event, chat_id):
     if not text.startswith(COMMAND_PREFIX):
         return None
     request = _REPEATED_PREFIX.sub('\n', text[len(COMMAND_PREFIX):]).strip()
-    if not request or APPROVAL_REPLY.fullmatch(request):
+    if not request or APPROVAL_REPLY.fullmatch(request) or JOB_ANSWER.fullmatch(request):
         return None
     return message_id, rowid, date, request
 
@@ -83,6 +85,18 @@ def parse_approval(event, chat_id):
     if match is None:
         return None
     return message_id, rowid, date, match.group(1).lower(), match.group(2).lower()
+
+
+def parse_answer(event, chat_id):
+    """(message_id, rowid, date, code, words) for a paired-chat 'answer <code> <words>' from me, else None."""
+    parsed = _self_chat_text(event, chat_id)
+    if parsed is None:
+        return None
+    message_id, rowid, date, text = parsed
+    match = JOB_ANSWER.fullmatch(text.removeprefix(COMMAND_PREFIX).strip())
+    if match is None:
+        return None
+    return message_id, rowid, date, match.group(1).lower(), (match.group(2) or '').strip()
 
 
 def visible_text(text: str) -> str:

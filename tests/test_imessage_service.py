@@ -1745,6 +1745,30 @@ async def test_questions_never_use_up_an_approval_and_too_many_approvals_are_not
     await service.stop()
 
 
+async def test_turning_approvals_off_stops_the_texts_still_to_come(tmp_path, registry, monkeypatch):
+    world, clock = FakeWorld(), Clock()
+    service, queue = await approvals_on(tmp_path, world, clock, registry)
+    sending, release, send = asyncio.Event(), asyncio.Event(), FakeBridge.send_text
+
+    async def slow_send(bridge, text):
+        sending.set()
+        await release.wait()
+        return await send(bridge, text)
+    monkeypatch.setattr(FakeBridge, 'send_text', slow_send)
+    first = await submit(queue)
+    await asyncio.wait_for(sending.wait(), 2)
+    second = await submit(queue)
+    await service.disable_approvals()
+    release.set()
+    await wait_until(lambda: approval_texts(world))
+    await asyncio.sleep(0.1)
+    assert len(approval_texts(world)) == 1
+    await service.stop()
+    for task in (first, second):
+        task.cancel()
+    await asyncio.gather(first, second, return_exceptions=True)
+
+
 async def test_a_new_request_is_texted_at_once(tmp_path, registry, monkeypatch):
     monkeypatch.setattr(svc, 'APPROVAL_POLL_SECONDS', 30)
     world, clock = FakeWorld(), Clock()

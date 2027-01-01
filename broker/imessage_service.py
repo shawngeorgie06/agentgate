@@ -748,9 +748,8 @@ class IMessageService:
                 await asyncio.sleep(APPROVAL_POLL_SECONDS)
                 continue
             self._approvals.arrived.clear()
-            if self._approvals_on():
-                while await self._announce_pending(bridge):
-                    pass
+            while self._approvals_on() and await self._announce_pending(bridge):
+                pass  # checked before each text, because it can be turned off while one is being sent
             try:
                 await asyncio.wait_for(self._approvals.arrived.wait(), APPROVAL_POLL_SECONDS)
             except asyncio.TimeoutError:

@@ -1,6 +1,6 @@
 # AgentGate
 
-A local broker that lets AI agents use your accounts without seeing the sign-ins, and asks you before they send mail, create a GitHub issue or comment, add, change or cancel a calendar event, or answer an invitation. Gmail drafts and API keys have [their own rules](docs/PRODUCT.md#principles).
+A local broker that lets AI agents use your accounts without seeing the sign-ins, and asks you before they send mail, create a GitHub issue or comment, add, change or cancel a calendar event, invite guests to one, or answer an invitation. Gmail drafts and API keys have [their own rules](docs/PRODUCT.md#principles).
 
 Read before changing:
 

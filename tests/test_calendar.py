@@ -345,6 +345,69 @@ async def test_invalid_event_requests_fail_before_approval(tmp_path, changes):
     assert broker.approvals.get_pending() is None
 
 
+# Inviting guests.
+
+GUESTS = ['sam@example.test', 'Kim.O+work@mail.example.test']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('approve', [True, False])
+async def test_guests_are_all_shown_and_exactly_those_are_emailed(tmp_path, approve):
+    broker, calendar, _, tools = broker_tools(tmp_path, [Response(data={'id': 'created', 'summary': 'Dentist'})])
+    guests = list(GUESTS)
+    task = asyncio.create_task(tools.create_event('agent-a', **REQUEST, guests=guests))
+    request = await pending(broker)
+    frozen = json.loads(request.details)
+    assert frozen['event']['attendees'] == [{'email': address} for address in GUESTS]
+    assert calendar._session.calls == []
+    guests.append('late@example.test')
+    broker.approvals.resolve(request, approve)
+    assert (await task)['ok'] is approve
+    assert len(calendar._session.calls) == int(approve)
+    if approve:
+        (_, options), = calendar._session.calls
+        assert options['params'] == {'sendUpdates': 'all'}
+        assert options['json'] == {**frozen['event'], 'id': event_id_for('agent-a', 'request-1234567890')}
+    assert 'sam@example.test' not in open(broker.config.logs_path).read()
+
+
+@pytest.mark.asyncio
+async def test_an_invitation_whose_reply_is_lost_is_not_sent_again(tmp_path):
+    broker, calendar, _, tools = broker_tools(tmp_path, [requests.Timeout('response lost')])
+    task = asyncio.create_task(tools.create_event('agent-a', **REQUEST, guests=GUESTS))
+    broker.approvals.resolve(await pending(broker), True)
+    assert 'uncertain' in (await task)['reason']
+    again = await tools.create_event('agent-a', **REQUEST, guests=['other@example.test'])
+    assert not again['ok'] and len(calendar._session.calls) == 1 and broker.approvals.get_pending() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('values,words', [
+    ({'guests': ['Sam <sam@example.test>']}, 'plain email'), ({'guests': ['sam@example.test, kim@example.test']}, 'plain email'),
+    ({'guests': ['sam@example.test\n']}, 'plain email'), ({'guests': ['s\u0430m@example.test']}, 'plain email'),
+    ({'guests': ['sam@localhost']}, 'plain email'), ({'guests': ['sam..b@example.test']}, 'plain email'), ({'guests': ['']}, 'plain email'),
+    ({'guests': [None]}, 'plain email'), ({'guests': ['a' * 65 + '@example.test']}, 'plain email'),
+    ({'guests': 'sam@example.test'}, 'at most 20'), ({'guests': [f'g{n}@example.test' for n in range(21)]}, 'at most 20'),
+    ({'guests': ['sam@example.test', 'SAM@example.test']}, 'twice'),
+    ({'guests': GUESTS, 'calendar_id': 'team@example.test'}, 'main calendar'),
+])
+async def test_guests_that_could_mislead_never_reach_google_or_the_owner(tmp_path, values, words):
+    broker, calendar, _, tools = broker_tools(tmp_path)
+    result = await tools.create_event('agent-a', **{**REQUEST, **values})
+    assert not result['ok'] and words in result['reason']
+    assert broker.approvals.get_pending() is None and calendar._session.calls == []
+
+
+@pytest.mark.asyncio
+async def test_no_guests_means_nobody_is_emailed(tmp_path):
+    broker, calendar, _, tools = broker_tools(tmp_path, [Response(data={'id': 'created'})])
+    task = asyncio.create_task(tools.create_event('agent-a', **REQUEST, guests=[], calendar_id='team@example.test'))
+    request = await pending(broker)
+    assert 'attendees' not in json.loads(request.details)['event']
+    broker.approvals.resolve(request, True)
+    assert (await task)['ok'] and calendar._session.calls[0][1]['params'] == {'sendUpdates': 'none'}
+
+
 # Changing and cancelling.
 
 STORED = {'id': 'event12345', 'etag': '"3181161784712000"', 'status': 'confirmed', 'summary': 'Dentist',

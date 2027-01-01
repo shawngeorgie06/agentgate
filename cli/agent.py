@@ -150,13 +150,15 @@ def build_parser() -> argparse.ArgumentParser:
     freebusy.add_argument('time_min')
     freebusy.add_argument('time_max')
     freebusy.add_argument('--calendar-id', action='append', dest='calendar_ids', help='repeat for several calendars (default: primary)')
-    create_event = calendar_commands.add_parser('create-event', help='request operator approval to create one event; no attendees are invited')
+    create_event = calendar_commands.add_parser('create-event', help='request operator approval to create one event, and to invite any guests to it')
     create_event.add_argument('summary')
     create_event.add_argument('start', help='RFC 3339 time with offset, or YYYY-MM-DD for an all-day event')
     create_event.add_argument('end', help='RFC 3339 time with offset, or YYYY-MM-DD (exclusive) for an all-day event')
     create_event.add_argument('--time-zone', default='')
     create_event.add_argument('--location', default='')
     create_event.add_argument('--description-file', help='UTF-8 file with the event description')
+    create_event.add_argument('--guest', action='append', dest='guests', metavar='EMAIL',
+                              help='email address to invite; repeat for several. Google emails each an invitation')
     create_event.add_argument('--calendar-id', default='primary')
     create_event.add_argument('--request-id', required=True, help='stable URL-safe ID reused for retries of this logical event')
     change_event = calendar_commands.add_parser('change-event', help='request operator approval to change one event without other people')
@@ -278,6 +280,8 @@ async def execute(args: argparse.Namespace) -> dict:
             values.update(summary=args.summary, start=args.start, end=args.end, time_zone=args.time_zone,
                           location=args.location, description=description, calendar_id=args.calendar_id,
                           request_id=args.request_id, **({'event_id': args.event_id} if changing else {}))
+            if not changing and args.guests:
+                values['guests'] = args.guests
     else:
         tool = 'gmail.send_draft'
         values.update(draft_id=args.draft_id)

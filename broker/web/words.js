@@ -3,7 +3,7 @@ export const SERVICES = {
   __proto__: null,
   gmail: {label: 'Gmail', actions: {'gmail:read': 'Read and search email', 'gmail:draft': 'Create and open drafts', 'gmail:send': 'Send email'}},
   github: {label: 'GitHub', actions: {'github:read': 'Read repositories, files, issues and pull requests', 'github:write': 'Create issues and comments'}},
-  calendar: {label: 'Google Calendar', actions: {'calendar:read': 'See calendars, events and free time', 'calendar:write': 'Add, change and cancel events, and answer invitations'}},
+  calendar: {label: 'Google Calendar', actions: {'calendar:read': 'See calendars, events and free time', 'calendar:write': 'Add, change and cancel events, invite guests, and answer invitations'}},
 };
 // "gmail.work:read" is "gmail:read" for the account the owner called "work". Agents name keys freely, so any other name stays whole.
 const NAMED = /^(gmail|github|calendar)\.([a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?):([a-z]+)$/;

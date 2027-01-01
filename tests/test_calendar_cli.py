@@ -50,6 +50,10 @@ async def test_calendar_commands_map_to_bounded_mcp_calls(tmp_path, monkeypatch)
     assert client.calls[6] == ("calendar.answer_invitation", {
         "agent": "agent-a", "event_id": "event12345", "answer": "declined", "request_id": "request-1234567892"})
 
+    await invoke(["create-event", "Lunch", "2026-11-20", "2026-11-21", "--guest", "sam@example.test", "--guest", "kim@example.test",
+                  "--request-id", "request-1234567893"])
+    assert client.calls[7][0] == "calendar.create_event" and client.calls[7][1]["guests"] == ["sam@example.test", "kim@example.test"]
+
 
 @pytest.mark.parametrize("command", [
     ["calendar", "cancel-event", "event12345"],

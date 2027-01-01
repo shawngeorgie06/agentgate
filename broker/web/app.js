@@ -303,6 +303,17 @@ function eventReview(card, preview) {
   if (also.length) detail(card, 'Also has', also.join(' and '));
   card.append(node('p', answers ? 'Your answer goes to the organizer. Other guests may see it too, and Google may email it to people who do not use Google Calendar.' : 'Anyone who can see this calendar will see the change, and Google may notify people who asked it to.' + (preview.change_event ? ' The event keeps its reminders.' : ''), 'hint'));
 }
+// Everything about the event that would be added, and everyone who would be invited to it.
+function newEvent(card, {account, calendar_id, event}) {
+  detail(card, 'Account', account); detail(card, 'Calendar', calendar_id); detail(card, 'Title', shown(event.summary));
+  detail(card, 'Starts', eventTime(event.start)); detail(card, 'Ends', eventTime(event.end, true));
+  if (event.location) detail(card, 'Location', shown(event.location));
+  if (event.description) detail(card, 'Description', shown(event.description));
+  detail(card, 'Reminders', 'None');
+  const guests = event.attendees || [];
+  if (guests.length) { detail(card, guests.length === 1 ? 'Guest' : `${guests.length} guests`, shown(guests.map(guest => guest.email).join('\n'))); card.lastElementChild.classList.add('changed'); }
+  card.append(node('p', guests.length ? 'Google will email an invitation from you to every guest. They see everything above and each other, and can invite more people. If an address is a group, everyone in it may be invited.' : 'Nobody is invited.', 'hint'));
+}
 function renderApproval(pending, waiting = []) {
   // A request can be answered or expire while it is on screen.
   if (selectedApproval && !waiting.some(item => item.id === selectedApproval)) selectedApproval = null;
@@ -316,15 +327,16 @@ function renderApproval(pending, waiting = []) {
   const isPolicyChange = typeof pending.credential === 'string' && isRule(pending.credential);
   const card = node('article', undefined, 'card');
   const isEvent = base === 'calendar:write' && typeof pending.preview?.event?.summary === 'string';
+  const guests = isEvent && pending.preview.event.attendees?.length;
   const cancels = base === 'calendar:write' && pending.preview?.cancel_event, answers = base === 'calendar:write' && pending.preview?.answer_event, alters = cancels || answers || (base === 'calendar:write' && pending.preview?.change_event);
   const comment = base === 'github:write' && typeof pending.preview?.comment?.body === 'string' ? pending.preview.comment : null;
   const isApi = !isPolicyChange && typeof pending.preview?.method === 'string' && typeof pending.preview?.url === 'string';
-  const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? 'New event: ' + pending.preview.event.summary : alters ? `${cancels ? 'Cancel event' : answers ? `Answer ${ANSWERS[answers.answer] || ''} to` : 'Change event'}: ${(cancels || alters.now).summary || '(No title)'}` : comment ? `Comment on ${comment.owner}/${comment.repo} #${comment.number}` : (isApi ? `${pending.preview.method} ${pending.preview.url}` : 'Access request')));
+  const title = isPolicyChange ? 'Policy change' : (isSend && pending.preview ? pending.preview.subject || '(No subject)' : (isEvent ? (guests ? `Invite ${guests} guest${guests === 1 ? '' : 's'} to: ` : 'New event: ') + pending.preview.event.summary : alters ? `${cancels ? 'Cancel event' : answers ? `Answer ${ANSWERS[answers.answer] || ''} to` : 'Change event'}: ${(cancels || alters.now).summary || '(No title)'}` : comment ? `Comment on ${comment.owner}/${comment.repo} #${comment.number}` : (isApi ? `${pending.preview.method} ${pending.preview.url}` : 'Access request')));
   const head = node('div', undefined, 'card-head'); head.append(node('h2', shown(title)));
   if (pending.expires_at) { const left = node('p', undefined, 'left'), time = node('b', timeLeft(pending.expires_at)); time.id = 'time-left'; left.append(time, ' left'); head.append(left); }
   const own = pending.agent === 'operator', asker = node('p', undefined, 'asker'); asker.append(node('b', own ? 'You' : pending.agent, 'agent-own'), own ? ' asked for this' : ' is asking you'); card.append(head, asker);
   detail(card, 'Access', inFull(pending.credential)); if (parse(pending.credential).service) detail(card, 'Name in your rules', pending.credential);
-  if (pending.account && !alters) detail(card, 'Account', shown(pending.account.address || 'Address not known'));  // a changed event names its own
+  if (pending.account && !alters && !isEvent) detail(card, 'Account', shown(pending.account.address || 'Address not known'));  // an event names its own
   if (pending.expires_at) detail(card, 'Expires if unanswered', formatDate(pending.expires_at));
   if (isSend && pending.preview) {
     if (pending.preview.from?.length) detail(card, 'From', shown(pending.preview.from));
@@ -334,12 +346,14 @@ function renderApproval(pending, waiting = []) {
     card.append(node('div', 'Comment', 'detail-label'), node('pre', shown(comment.body), 'request-details prose'));
   } else if (alters) {
     eventReview(card, pending.preview);
+  } else if (isEvent) {
+    newEvent(card, pending.preview);
   } else if (pending.preview !== undefined && pending.preview !== null) {
     card.append(node('div', isPolicyChange ? 'Policy proposal' : 'Request details', 'detail-label'), node('pre', shown(JSON.stringify(pending.preview, null, 2)), 'request-details'));
   }
   const actions = node('div', undefined, 'actions');
   for (const approved of [false, true]) {
-    const label = approved ? (isSend ? 'Approve send' : (isPolicyChange ? 'Approve policy change' : (isEvent ? 'Approve event' : alters ? (cancels ? 'Approve cancelling' : answers ? 'Approve answer' : 'Approve change') : comment ? 'Approve comment' : (isApi ? 'Approve request' : 'Approve access')))) : 'Reject';
+    const label = approved ? (isSend ? 'Approve send' : (isPolicyChange ? 'Approve policy change' : (isEvent ? (guests ? 'Approve and invite' : 'Approve event') : alters ? (cancels ? 'Approve cancelling' : answers ? 'Approve answer' : 'Approve change') : comment ? 'Approve comment' : (isApi ? 'Approve request' : 'Approve access')))) : 'Reject';
     const button = node('button', label, approved ? 'primary' : 'danger');
     const id = pending.id;
     button.addEventListener('click', async () => {

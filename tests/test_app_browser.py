@@ -152,6 +152,31 @@ async def test_a_calendar_change_shows_what_is_there_now_and_what_would_be(tmp_p
         assert await asked is True
 
 
+@pytest.mark.parametrize('width', [1280, 390])
+async def test_a_new_event_shows_everything_in_it_and_everyone_invited(tmp_path, width):
+    async with opened_app(tmp_path, width=width) as app:
+        card = app.page.locator('#approval-card')
+        event = {'summary': 'Lunch\u202e', 'start': {'dateTime': '2026-11-20T12:00:00-05:00', 'timeZone': 'America/New_York'},
+                 'end': {'dateTime': '2026-11-20T13:00:00-05:00', 'timeZone': 'America/New_York'}, 'location': 'Main St',
+                 'description': '<a href="https://example.test">Menu</a>', 'reminders': {'useDefault': False}}
+        guests = [{'email': f'{"long-name-" * 5}{n}@mail.example.test'} for n in range(20)]
+        ask = lambda event: asyncio.create_task(app.broker.approvals.submit('local-agent', 'calendar:write', 60, json.dumps(
+            {'account': 'me@example.test', 'calendar_id': 'primary', 'event': event}), True))
+        asked = ask({**event, 'attendees': guests})
+        await expect(card.locator('h2')).to_have_text('Invite 20 guests to: Lunch[U+202E]')
+        for words in ('me@example.test', 'primary', '12:00 PM EST · America/New_York', '1:00 PM EST', 'Main St', '<a href="https://example.test">Menu</a>',
+                      *(guest['email'] for guest in guests), 'Google will email an invitation'):
+            await expect(card).to_contain_text(words)
+        assert await app.page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        await card.get_by_role('button', name='Approve and invite').click()
+        assert await asked is True
+        asked = ask(event)
+        await expect(card.locator('h2')).to_have_text('New event: Lunch[U+202E]')
+        await expect(card).to_contain_text('Nobody is invited')
+        await card.get_by_role('button', name='Approve event').click()
+        assert await asked is True
+
+
 @pytest.mark.parametrize('answered_in', ['another place', 'this page', 'this page during a status check'])
 async def test_a_click_cannot_land_on_a_request_that_just_replaced_another(tmp_path, answered_in):
     async with opened_app(tmp_path) as app:

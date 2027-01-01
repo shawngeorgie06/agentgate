@@ -221,6 +221,7 @@ class IMessageService:
         self._jobs = jobs
         # Held while a summary is prepared and while its switch is changed, so that neither sees half of the other.
         self._summary_lock, self._turning_off = asyncio.Lock(), False
+        self._saving = set()  # answers that are being saved; the event loop keeps no reference of its own
         self._pairings = 0  # how many were made, so that a choice meant for one is not saved for the next
         self._forget_requests()
         self._cursor = 0
@@ -805,18 +806,22 @@ class IMessageService:
                 reply = NO_ANSWER_REPLY
             else:
                 try:
-                    async with self._summary_lock:  # so that none is saved once job texts are off
-                        if not self._may_answer(date) or not self._agent_active(agent_id):
-                            self._ledger.mark_result(message_id, 'skipped')
-                            continue
-                        title = await _to_the_end(self._jobs.answer_by_code, code, words)
+                    # It ends by itself: a busy file must not hold up the next connection, which approvals need.
+                    saving = asyncio.create_task(self._save_answer(agent_id, date, code, words))
+                    self._saving.add(saving)
+                    saving.add_done_callback(self._saved)
+                    title, problem = await asyncio.shield(saving)
                 except JobError as error:
                     reply = str(error)
                 except Exception:  # a damaged file too: it must not end the connection, which approvals use as well
                     reply = NOT_SAVED_REPLY
                 else:
+                    if problem is not None:
+                        raise problem
+                    if title is None:
+                        self._ledger.mark_result(message_id, 'skipped')
+                        continue
                     reply = f'Saved your answer for {quoted(title, 80)}.'
-                    self._audit_operator('job:answer', 'imessage-jobs', 'completed')
             try:
                 await bridge.send_text(reply)
             except MessagesBridgeError as error:
@@ -825,6 +830,23 @@ class IMessageService:
                     await self._restart_when_quiet()
                 continue
             self._ledger.mark_result(message_id, 'sent')
+
+    async def _save_answer(self, agent_id, date, code, words):
+        """The job's title, or None if answers do not count now; and what went wrong with logging it."""
+        async with self._summary_lock:  # so that none is saved once job texts are off
+            if not self._may_answer(date) or not self._agent_active(agent_id):
+                return None, None
+            title = await _to_the_end(self._jobs.answer_by_code, code, words)
+            try:
+                self._audit_operator('job:answer', 'imessage-jobs', 'completed')
+            except Exception as error:
+                return title, error
+            return title, None
+
+    def _saved(self, saving):
+        self._saving.discard(saving)
+        if not saving.cancelled():
+            saving.exception()  # seen, in case nobody waits for it any more
 
     async def _work(self, bridge, agent_id, jobs):
         while True:

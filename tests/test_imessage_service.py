@@ -2752,3 +2752,28 @@ async def test_an_answer_sent_while_job_texts_were_off_does_not_count_when_it_co
     await wait_until(lambda: jobs.open_questions == 0)
     assert jobs.all()[0]['questions'][0]['answer'] == 'Blue'
     await service.stop()
+
+
+async def test_a_busy_jobs_file_does_not_hold_up_the_next_connection(tmp_path, registry, monkeypatch):
+    import threading
+    service, world, clock, jobs, code = await asked_by_text(tmp_path, registry, monkeypatch)
+    entered, go_on, save = threading.Event(), threading.Event(), jobs.answer_by_code
+
+    def slow(given, words):
+        entered.set()
+        go_on.wait(5)
+        return save(given, words)
+    monkeypatch.setattr(jobs, 'answer_by_code', slow)
+    monkeypatch.setattr(svc, 'RETRY_BASE_SECONDS', 0.01)
+    world.queue.put_nowait(event(clock, 900, f'answer {code} Red', guid='slow'))
+    await asyncio.to_thread(entered.wait, 5)
+    connection = service._announcing
+    world.queue.put_nowait(None)  # ends the connection
+    await wait_until(lambda: service._announcing is not connection and service.status()['connected'])
+    off = asyncio.create_task(service.disable_summaries())
+    await asyncio.sleep(0.05)
+    assert not off.done() and jobs.open_questions == 1  # the switch does wait for it
+    go_on.set()
+    await off
+    assert jobs.open_questions == 0 and service._saving == set()
+    await service.stop()

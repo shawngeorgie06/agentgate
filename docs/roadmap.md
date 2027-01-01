@@ -7,7 +7,7 @@ Size is a rough guide: S is one small PR, M is one normal feature PR, L needs a 
 
 | Item | Why | Size |
 |---|---|---|
-| Finish checking Google Calendar against a live account | Sign-in, listing and event creation have worked on a real account. Free/busy, changing and cancelling events, answering invitations, and the "result uncertain" path have only run against fakes | S |
+| Finish checking Google Calendar against a live account | Sign-in, listing, creating, changing and cancelling events, and accepting an invitation have worked on real accounts. Free/busy, answering no or maybe, and the "result uncertain" path have only run against fakes | S |
 | Run the macOS checks on a real Mac | The Keychain, Apple Intelligence, Messages and LaunchAgent paths need hardware that CI may not provide | S |
 
 ## Later: more capability

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
+import hashlib
 import json
 import re
 import secrets
@@ -127,13 +128,14 @@ class Jobs:
             # They wait in memory only, so none is left from before. No answer never means yes.
             conn.execute("UPDATE job_requests SET status='stopped', ended_at=?, result=? WHERE status='waiting'",
                          (_stamp(self.clock()), json.dumps({'ok': False, 'reason': STOPPED})))
-            conn.execute('CREATE TABLE IF NOT EXISTS job_texts (only_row INTEGER PRIMARY KEY CHECK (only_row=1), chat_id INTEGER)')
-            row = conn.execute('SELECT chat_id FROM job_texts').fetchone()
+            conn.execute('CREATE TABLE IF NOT EXISTS job_texts (only_row INTEGER PRIMARY KEY CHECK (only_row=1), chat_id INTEGER, since TEXT)')
+            row = conn.execute('SELECT chat_id, since FROM job_texts').fetchone()
             # Kept in memory, because the app asks every second or two and may never wait for the file.
             self.open_questions = self._count(conn)
         self._asking = threading.Lock()
         # Which chat gets the summaries. Not in the iMessage settings, which an older AgentGate must be able to read.
         self.text_chat = row['chat_id'] if row else None
+        self.texts_since = _when(row['since']) if row else None  # when that was last turned on or off
 
     def _open(self, write: bool = True):
         return _Transaction(self._file, write)
@@ -275,6 +277,18 @@ class Jobs:
             if not changed.rowcount:
                 raise JobError('That question was already answered or removed.')
 
+    def answer_by_code(self, code: str, answer) -> str:
+        """Save the answer to the open question with this code. Returns its job's title."""
+        answer = _text(answer, 'The answer', TEXT_LIMIT)
+        with self._questions() as conn:
+            # Answered ones count too: a late reply to one of those must not reach another with the same code.
+            found = [row for row in conn.execute('SELECT job_questions.id, title, answer FROM job_questions JOIN jobs ON jobs.id=job_id')
+                     if answer_code(row['id']) == code]
+            if len(found) != 1 or found[0]['answer'] is not None:
+                raise JobError('No open question matches that code. See AgentGate → Jobs.')
+            conn.execute('UPDATE job_questions SET answer=?, answered_at=? WHERE id=?', (answer, _stamp(self.clock()), found[0]['id']))
+        return found[0]['title']
+
     @staticmethod
     def _delete(conn, job_id) -> int:
         conn.execute('DELETE FROM job_questions WHERE job_id=?', (job_id,))
@@ -303,11 +317,12 @@ class Jobs:
         """Turn the summaries on for one chat, or off. Jobs that finished before are not news."""
         if chat_id is not None and chat_id == self.text_chat:
             return  # on already, so a text that is still to come stays so
+        now = lambda: self.clock().astimezone(dt.timezone.utc)  # only once the file is ours: until then nothing has changed
         with self._open() as conn:
             if chat_id is not None:
                 conn.execute("UPDATE jobs SET told=1 WHERE status!='working'")
-            conn.execute('INSERT OR REPLACE INTO job_texts VALUES (1, ?)', (chat_id,))
-        self.text_chat = chat_id
+            conn.execute('INSERT OR REPLACE INTO job_texts VALUES (1, ?, ?)', (chat_id, now().isoformat()))
+        self.texts_since, self.text_chat = now(), chat_id
         self._not_told.clear()
 
     def daytime(self, zone=None) -> bool:
@@ -377,10 +392,25 @@ def _no_links(text: str) -> str:
     return _DOT.sub(' .', _SCHEME.sub(r'\1 ', text))
 
 
-def _quote(text: str, limit: int) -> str:
+def quoted(text: str, limit: int) -> str:
     """An agent's words as one short line in quotes, which can neither hold a link nor end the quote early."""
     line = one_line(_no_links(one_line(text, limit * 2)), limit)
     return '“' + line.replace('“', '"').replace('”', '"') + '”'
+
+
+def answer_code(question_id: str) -> str:
+    """Says which question a text answers. It is no secret: only the owner's own chat is read."""
+    return hashlib.sha256(question_id.encode()).hexdigest()[:6]
+
+
+def _ask(question: dict) -> list[str]:
+    """A code only for a question that is shown as the agent wrote it, so that nobody says yes to half of one."""
+    asked, suggested = quoted(question['text'], 160), quoted(question['suggestion'], 160)
+    lines = [f'Asks you: {asked}']
+    if question['suggestion']:
+        lines.append(f'It would: {suggested}')
+    whole = asked == f'“{question["text"]}”' and suggested == f'“{question["suggestion"]}”'
+    return [*lines, f'Reply "answer {answer_code(question["id"])}" and your answer.' if whole else 'Shown in part. Answer it in AgentGate → Jobs.']
 
 
 def summary(jobs: list[dict], working: int = 0) -> str:
@@ -388,18 +418,19 @@ def summary(jobs: list[dict], working: int = 0) -> str:
     lines = [f'AgentGate: {count} finished{f", {working} still going" if working else ""}.']
     for job in jobs[:SUMMARY_JOBS]:
         lines.append('')
-        lines.append(f'{_quote(job["title"], 80)}: {_no_links(one_line(job["agent"], 40))} says it is {job["status"]}.')
+        lines.append(f'{quoted(job["title"], 80)}: {_no_links(one_line(job["agent"], 40))} says it is {job["status"]}.')
         checks = [check for check in job['checks'] or [] if check]
         lines += [f'Checked: {_no_links(check["text"])}' for check in checks]  # an agent chose the repository's name
         if not checks:
             lines.append('Not checked yet.' if any(item['pull_request'] for item in job['results']) else 'Nothing AgentGate can check.')
-        lines += [f'Asks you: {_quote(question["text"], 160)}' for question in job['questions'] if question['answer'] is None][:3]
+        for question in [question for question in job['questions'] if question['answer'] is None][:3]:
+            lines += _ask(question)
         waiting = sum(item['status'] == 'waiting' for item in job.get('requests', ()))
         if waiting:
             lines.append(f'Waits for your approval: {waiting} request{"" if waiting == 1 else "s"}.')
     if len(jobs) > SUMMARY_JOBS:
         lines += ['', f'And {len(jobs) - SUMMARY_JOBS} more.']
-    lines += ['', 'Answer and see the rest in AgentGate → Jobs.']
+    lines += ['', 'See the rest in AgentGate → Jobs.']
     text = '\n'.join(lines)
     return text if len(text) <= 3500 else text[:3400].rsplit('\n', 1)[0] + '\n…\nSee the rest in AgentGate → Jobs.'
 

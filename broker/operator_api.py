@@ -26,7 +26,7 @@ from broker.integrations.api_proxy import ApiError
 from broker.integrations.calendar import Calendar, TOKEN_NAME as CALENDAR_TOKEN
 from broker.integrations.github import GitHub, GitHubError, TOKEN_NAME as GITHUB_TOKEN
 from broker.integrations.gmail import INTERNAL_PREFIX, TOKEN_NAME
-from broker.jobs import JobError
+from broker.jobs import JobError, to_the_end
 from broker.notifier import NotifierError
 from broker.permissions import Permissions
 from broker.services import MAIN, SERVICES, base_and_account, for_account
@@ -261,20 +261,23 @@ class OperatorApi:
         return {'jobs': await asyncio.to_thread(self._jobs().all)}
 
     async def answer_job_question(self, payload):
-        try:
-            await asyncio.to_thread(self._jobs().answer, payload.get('question_id'), payload.get('answer'))
-        except JobError as exc:
-            raise Refused(409, str(exc))
-        self.audit_applied('job:answer', 'operator-jobs', 'completed')
+        await self._change_jobs(409, 'answer', payload.get('question_id'), payload.get('answer'))
         return {'answered': True}
 
     async def remove_job(self, payload):
-        try:
-            await asyncio.to_thread(self._jobs().remove, payload.get('job_id'))
-        except JobError as exc:
-            raise Refused(404, str(exc))
-        self.audit_applied('job:remove', 'operator-jobs', 'completed')
+        await self._change_jobs(404, 'remove', payload.get('job_id'))
         return {'removed': True}
+
+    async def _change_jobs(self, refusal, method, *arguments):
+        change = getattr(self._jobs(), method)
+
+        async def do():
+            await asyncio.to_thread(change, *arguments)
+            self.audit_applied('job:' + method, 'operator-jobs', 'completed')
+        try:
+            await to_the_end(do())  # what is saved is also logged
+        except JobError as exc:
+            raise Refused(refusal, str(exc))
 
     async def access(self, query):
         stored = self.broker.store.list_names()

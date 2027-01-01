@@ -197,6 +197,58 @@ async def test_a_stopped_lookup_asks_github_nothing_more(jobs):
     assert github.calls == []  # not even the one that was waiting for its turn
 
 
+def test_a_change_that_was_not_saved_does_not_count(jobs, monkeypatch):
+    jobs.ask('helper', jobs.start('helper', 'T', '')['job_id'], 'Q', '')
+    connect = jobs._file._connect
+
+    def impatient():
+        conn = connect()
+        conn.execute('PRAGMA busy_timeout=50')
+        return conn
+    monkeypatch.setattr(jobs._file, '_connect', impatient)
+    reader = connect()
+    reader.execute('BEGIN')
+    reader.execute('SELECT * FROM jobs').fetchone()
+    with pytest.raises(sqlite3.OperationalError):
+        jobs.answer(jobs.all()[0]['questions'][0]['id'], 'Yes')
+    assert jobs.open_questions == 1
+    reader.close()
+    jobs.answer(jobs.all()[0]['questions'][0]['id'], 'Yes')
+    assert jobs.open_questions == 0
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_change_is_still_logged_and_a_revoked_agent_reads_nothing(tmp_path):
+    from broker.jobs import register_job_tools
+    jobs, logged, active = Jobs(AgentRegistry(tmp_path / 'agents.sqlite3')), [], [True]
+    started, go_on = threading.Event(), threading.Event()
+    for name in ('start', 'for_agent'):
+        def slow(*arguments, real=getattr(jobs, name)):
+            started.set()
+            go_on.wait(3)
+            return real(*arguments)
+        setattr(jobs, name, slow)
+    tools = {}
+    mcp = SimpleNamespace(tool=lambda name: lambda function: tools.setdefault(name, function))
+    audit = SimpleNamespace(log_applied=lambda **entry: logged.append(entry['credential_requested']))
+    register_job_tools(mcp, SimpleNamespace(jobs=jobs, audit=audit), identity_resolver=lambda _: ('helper', lambda: active[0]))
+    starting = asyncio.create_task(tools['jobs.start']('Fix it'))
+    await asyncio.to_thread(started.wait, 3)
+    starting.cancel()
+    await asyncio.sleep(0)
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await starting
+    assert len(jobs.all()) == 1 and logged == ['job:start']
+    started.clear()
+    go_on.clear()
+    listing = asyncio.create_task(tools['jobs.list']())
+    await asyncio.to_thread(started.wait, 3)
+    active[0] = False
+    go_on.set()
+    assert (await listing)['ok'] is False
+
+
 def test_an_agent_cannot_leave_questions_without_end(jobs, monkeypatch):
     monkeypatch.setattr('broker.jobs.MAX_OPEN_QUESTIONS', 2)
     for _ in range(2):
@@ -248,6 +300,8 @@ RUNNING = dict(status='in_progress', conclusion=None)
     (FakeGitHub(runs=[run(conclusion='failure'), run(name='Lint', **RUNNING)]), 'problem', '1 of 2', True, False),
     (FakeGitHub(), 'unknown', 'ran no checks', False, False),
     (FakeGitHub({'mergeable': False}, [run()]), 'problem', 'conflicts', False, False),
+    (FakeGitHub({'mergeable': False}, [run(**RUNNING)]), 'problem', 'conflicts', False, False),
+    (FakeGitHub({'mergeable': False}, runs_error=DOWN), 'problem', 'conflicts', False, False),
     (FakeGitHub({'mergeable': None}, [run()]), 'unknown', 'has not said whether', True, False),
     (FakeGitHub({'state': 'closed'}), 'problem', 'closed without being merged', False, False),
     (FakeGitHub({'draft': True}, [run()]), 'ok', 'is a draft', False, False),

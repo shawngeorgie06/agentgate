@@ -340,6 +340,10 @@ def _runs(github, **where) -> tuple[list[dict], bool]:
     return runs, False
 
 
+def _passed(run: dict) -> bool:
+    return run.get('status') == 'completed' and run.get('conclusion') in PASSED
+
+
 def check_pull(github, link: str, *, early: bool = False) -> dict:
     """What GitHub says about a pull request an agent named. Only AgentGate's words and GitHub's facts.
 
@@ -363,15 +367,26 @@ def check_pull(github, link: str, *, early: bool = False) -> dict:
         runs, complete = _runs(github, owner=owner, repo=repo, commit=(pull.get('head') or {}).get('sha'))
     except Exception:
         return found('unknown', f'{state}, but its checks could not be read.', pending=True)
-    newest = {}  # two workflows may have the same name, so the name alone does not tell them apart
+    newest, unclear = {}, False  # two workflows may have the same name, so the name alone does not tell them apart
     for run in sorted(runs, key=lambda run: (str(run.get('created_at')), run.get('id') or 0)):
-        newest[run.get('workflow_id'), run.get('name'), run.get('event')] = run
-    failed = [run for run in newest.values() if run.get('status') == 'completed' and run.get('conclusion') not in PASSED]
-    running = any(run.get('status') != 'completed' for run in newest.values())
+        # Two pull requests can have the same commit, and a check of one says nothing about the other.
+        of_a_pull = str(run.get('event')).startswith('pull_request')
+        pulls = set(run.get('pull_requests') or ()) if of_a_pull else {int(number)}
+        if pulls and int(number) not in pulls:
+            continue
+        key, surely = (run.get('workflow_id'), run.get('name'), run.get('event'), run.get('head_branch')), pulls == {int(number)}
+        older, older_surely = newest.get(key, (None, True))
+        unclear = unclear or older is not None and not _passed(older) and not (surely and older_surely)
+        newest[key] = run, surely
+    newest = [run for run, _ in newest.values()]
+    failed = [run for run in newest if run.get('status') == 'completed' and not _passed(run)]
+    running = any(run.get('status') != 'completed' for run in newest)
     if failed:
         return found('problem', f'{state}, and {len(failed)} of {len(newest)} GitHub checks did not pass.', pending=running)
     if running:
         return found('unknown', f'{state}, and its GitHub checks are still running.', pending=True)
+    if unclear:
+        return found('unknown', f'{state}. An earlier GitHub check did not pass, and the later one may be for another pull request.')
     if not complete:
         return found('unknown', f'{state}, and has more GitHub checks than AgentGate reads.')
     if not merged and pull.get('mergeable') is False:

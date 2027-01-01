@@ -1167,3 +1167,18 @@ async def test_jobs_gives_agents_their_colour_back_after_a_lost_connection(tmp_p
         await expect(who).to_have_class('agent-own', timeout=15000)
         await app.page.unroute('**/api/access')
         await expect(who).to_have_class(re.compile(r'agent-\d'), timeout=15000)
+
+
+async def test_saving_one_answer_keeps_what_was_typed_for_another(tmp_path):
+    async with opened_app(tmp_path) as app:
+        jobs = app.broker.jobs = Jobs(app.broker.agent_registry)
+        job_id = jobs.start('local-agent', 'Fix it', '')['job_id']
+        jobs.ask('local-agent', job_id, 'First?', '')
+        jobs.ask('local-agent', job_id, 'Second?', '')
+        await app.page.click('.nav-item[data-view=jobs]')
+        answers = app.page.get_by_label('Your answer')
+        await answers.nth(0).fill('One')
+        await answers.nth(1).fill('Two, not saved yet')
+        await app.page.locator('text=Save answer').nth(0).click()
+        await expect(answers).to_have_count(1)
+        await expect(answers).to_have_value('Two, not saved yet')

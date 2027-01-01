@@ -50,8 +50,8 @@ class FakeGitHub:
         return self.runs[start:start + arguments['limit']]
 
 
-def run(status='completed', conclusion='success', name='Tests', at='2027-01-01T10:00:00Z', event='pull_request', workflow=1, number=1):
-    return {'id': number, 'workflow_id': workflow, 'name': name, 'event': event, 'status': status, 'conclusion': conclusion, 'created_at': at}
+def run(status='completed', conclusion='success', name='Tests', at='2027-01-01T10:00:00Z', event='pull_request', workflow=1, number=1, pulls=(7,), branch='fix'):
+    return {'pull_requests': list(pulls), 'head_branch': branch, 'id': number, 'workflow_id': workflow, 'name': name, 'event': event, 'status': status, 'conclusion': conclusion, 'created_at': at}
 
 
 @pytest.fixture
@@ -228,6 +228,15 @@ RUNNING = dict(status='in_progress', conclusion=None)
     # Another workflow with the same name does not hide a failure, and neither does a long list.
     (FakeGitHub(runs=[run(at='2027-01-01T11:00:00Z'), run(conclusion='failure', workflow=2)]), 'problem', '1 of 2', False, False),
     (FakeGitHub(runs=[run()] * 150 + [run(conclusion='failure', workflow=2)]), 'problem', '1 of 2', False, False),
+    # A run for another pull request with the same commit says nothing about this one, and cannot hide its failure.
+    (FakeGitHub(runs=[run(conclusion='failure'), run(at='2027-01-01T11:00:00Z', pulls=[8])]), 'problem', '1 of 1', False, False),
+    (FakeGitHub(runs=[run(conclusion='failure', pulls=[8]), run()]), 'ok', 'passed', False, False),
+    (FakeGitHub(runs=[run(pulls=[8])]), 'unknown', 'ran no checks', False, False),
+    (FakeGitHub(runs=[run(conclusion='failure', pulls=[]), run(at='2027-01-01T11:00:00Z', pulls=[])]), 'unknown', 'may be for another', False, False),
+    (FakeGitHub(runs=[run(conclusion='failure', pulls=[7, 8]), run(at='2027-01-01T11:00:00Z', pulls=[7, 8])]), 'unknown', 'may be for another', False, False),
+    (FakeGitHub(runs=[run(**RUNNING, pulls=[]), run(at='2027-01-01T11:00:00Z', pulls=[])]), 'unknown', 'may be for another', False, False),
+    (FakeGitHub(runs=[run(conclusion='failure', event='push', pulls=[], branch='a'), run(at='2027-01-01T11:00:00Z', event='push', pulls=[], branch='b')]),
+     'problem', '1 of 2', False, False),
     (FakeGitHub(runs=[run()] * 300), 'unknown', 'more GitHub checks than', False, False),
     (FakeGitHub(runs=[run(**RUNNING)]), 'unknown', 'still running', True, False),
     (FakeGitHub(runs=[run(conclusion='failure'), run(name='Lint', **RUNNING)]), 'problem', '1 of 2', True, False),

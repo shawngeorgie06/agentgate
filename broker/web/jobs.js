@@ -20,6 +20,8 @@ export async function renderJobs(container, api, {notice, colorOf}) {
   refresh.type = 'button'; refresh.addEventListener('click', () => load().catch(e => notice(e.message, true)));
   heading.append(node('h2', 'Jobs'), refresh);
   const {jobs} = await api('jobs');
+  // What the owner has typed but not saved outlives a reload of the list.
+  const typed = new Map([...container.querySelectorAll('textarea')].map(field => [field.dataset.question, field.value]));
   container.replaceChildren(heading, node('p', 'Work you handed to an agent. It reports here, leaves its questions for you, and AgentGate looks up the pull requests it names.', 'hint'));
   if (!jobs.length) {
     container.append(node('div', 'No jobs yet. Tell an agent: “Report this job to AgentGate with jobs.start, jobs.ask and jobs.finish.”', 'empty'));
@@ -41,6 +43,7 @@ export async function renderJobs(container, api, {notice, colorOf}) {
     const who = node('p', undefined, 'asker');
     who.append(node('b', job.agent, 'agent-' + colorOf(job.agent)), ' asks about ', node('b', quoted(job.title)));
     field.required = true; field.maxLength = 1000; field.rows = 2; label.append(field);
+    field.dataset.question = question.id; field.value = typed.get(question.id) || '';
     const actions = node('div', undefined, 'actions'), send = node('button', 'Save answer', 'primary');
     const asked = said('It asks', question.text); asked.lastChild.className = 'question'; card.append(who, asked);
     if (question.suggestion) {

@@ -954,8 +954,10 @@ class IMessageService:
                 return None
             job_ids, text = due
             await _to_the_end(self._jobs.mark_told, job_ids)
-        except (sqlite3.Error, ValueError):
-            return None  # a busy file: the next round finds the same jobs, and without the mark a text could be sent twice
+        except Exception:
+            # A damaged file must not end the connection, which approvals use as well. With a busy one the next round finds
+            # the same jobs, and without the mark a text could be sent twice.
+            return None
         except asyncio.CancelledError:
             if job_ids is not None:  # stopped before it was sent, so these jobs are still to be told
                 await _to_the_end(self._jobs.not_told, job_ids)

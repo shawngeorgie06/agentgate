@@ -2728,5 +2728,8 @@ async def test_a_damaged_jobs_file_does_not_end_the_connection(tmp_path, registr
         conn.execute("UPDATE job_questions SET id=x'00ff' WHERE job_id=?", (job_id,))
     world.queue.put_nowait(event(clock, 900, f'answer {code} Red', guid='damaged'))
     await wait_until(lambda: world.sent[-1][1] == svc.NOT_SAVED_REPLY)
-    assert service.status()['connected'] is True and service.status()['error'] is None
+    connection = service._announcing  # each connection makes its own
+    jobs.finish('helper', job_id, 'done', [], '')  # a summary that cannot be written
+    await asyncio.sleep(0.2)
+    assert service.status()['connected'] is True and service.status()['error'] is None and service._announcing is connection
     await service.stop()

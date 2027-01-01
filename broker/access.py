@@ -7,7 +7,7 @@ import threading
 from typing import Any, Callable, Coroutine
 
 from broker import state
-from broker.approval import ApprovalQueueFull
+from broker.approval import ApprovalQueueFull, holding
 from broker.services import SERVICES, for_account, is_resource, is_write
 
 
@@ -24,12 +24,13 @@ class Dispatch:
     def __init__(self):
         self._lock = threading.Lock()
         self._stopped = False
+        self._hold = holding.get()
         self.started = False
 
     def start(self) -> bool:
         """Called in the worker thread right before the request. False means that it must not be sent."""
         with self._lock:
-            self.started = not self._stopped
+            self.started = not self._stopped and (self._hold is None or self._hold.send())
             return self.started
 
     def stop(self) -> bool:
@@ -115,7 +116,9 @@ class AccessController:
 
     def access_guard(self, agent: str, resource: str, identity_guard=None, *, trusted_operator=False) -> Callable[[], bool]:
         resource = self.named(resource)
-        revision = self.broker.policy_revision
+        hold = holding.get()
+        # A held request counts from when the agent asked, not from when its tool got to run.
+        revision = self.broker.policy_revision if hold is None else hold.revision
         captured_mode = state.read_mode(self.broker.config.state_path)
         initial = self._grant(agent, resource)
         signature = ((initial["id"], initial["permission"], initial["expires_at"]) if initial else None)
@@ -132,7 +135,7 @@ class AccessController:
                 return False
             if not trusted_operator and state.read_mode(self.broker.config.state_path) != captured_mode:
                 return False
-            if self.broker.policy_revision != revision:
+            if self.broker.policy_revision != revision or (hold is not None and hold.dropped):
                 return False
             current = self._grant(agent, resource)
             current_signature = ((current["id"], current["permission"], current["expires_at"]) if current else None)

@@ -11,6 +11,7 @@ Set the limits in your own words when you start the agent, and add this:
 ```text
 Report this job to AgentGate. Call jobs.start with a short title and the goal.
 If you need a decision from me, leave it with jobs.ask, say what you would do, and go on with the rest.
+If you want to send mail, post on GitHub or change my calendar, ask with jobs.request and go on with the rest.
 At the end call jobs.finish with what you did, the pull request for each result, and what you did not check.
 ```
 
@@ -18,7 +19,8 @@ At the end call jobs.finish with what you did, the pull request for each result,
 | --- | --- |
 | `jobs.start` | Starts a job with a title and a goal, and returns its `job_id` |
 | `jobs.ask` | Leaves a question for you. It returns at once, so the agent can go on |
-| `jobs.list` | Shows the agent its own jobs, or one of them, with your answers |
+| `jobs.request` | Asks for a change that needs your approval. It [waits for you](#requests-that-wait), and the agent goes on |
+| `jobs.list` | Shows the agent its own jobs, or one of them, with your answers and what became of its requests |
 | `jobs.finish` | Reports the job as `done` or `stuck`, with results and what was not checked |
 
 The same is available from the [command line](../README.md#json-command-line-client):
@@ -26,6 +28,7 @@ The same is available from the [command line](../README.md#json-command-line-cli
 ```bash
 .venv/bin/python -m cli.agent jobs start "Fix the build" --goal "One pull request, no merging"
 .venv/bin/python -m cli.agent jobs ask JOB_ID "Keep the old name?" --suggestion "Yes"
+.venv/bin/python -m cli.agent jobs request JOB_ID gmail.send_draft '{"draft_id": "DRAFT_ID"}'
 .venv/bin/python -m cli.agent jobs finish JOB_ID done --result "The build works" --pull-request https://github.com/OWNER/REPO/pull/7
 ```
 
@@ -43,6 +46,20 @@ It looks again every minute while an answer is missing (for a pull request witho
 
 Questions wait on the **Jobs** page for as long as you like. Your answer is saved for the agent, but it does not wake the agent: one that has already stopped needs to be started again. An answer is only text. It never approves a request or changes a permission.
 
+## Requests that wait
+
+An ordinary request runs out after a few minutes, so one made at night is refused before you wake up. An agent can hand a change to its job instead, with `jobs.request`. AgentGate keeps it for you and makes the change only after you approve it in **Approvals**, where the card names the job. The agent can stop in the meantime, and the **Jobs** page shows what came of it.
+
+- It works for sending a Gmail draft, creating a GitHub issue or comment, creating, changing or cancelling a calendar event, and answering an invitation. The agent needs the same permissions as without a job, and they are checked again just before the change is made.
+- A request waits for up to 24 hours. After that it is refused.
+- What waits is lost when AgentGate stops or the computer restarts, and the job then says so. Sleep does not end it, but the 24 hours go on.
+- Switching between AUTO and MANUAL, revoking the agent, giving it a new credential or removing the job refuses what waits.
+- If a reply was lost after the change went out, the page says **Uncertain** and what to check. It is not tried again.
+- A draft that waits can still be sent by you, or by an agent that asks the usual way. It goes out once, so the other request then fails.
+- An agent can have 10 requests waiting this way, and 30 in one job. Requests of agents that are waiting now come first.
+- Between 10 at night and 8 in the morning there is no text and no Mac notification about them. They come at 8.
+- If you turned on [approving by text](imessage.md), a text with a code works for these too.
+
 ## One text
 
 With [iMessage](imessage.md) set up, turn on **Text me when jobs finish** in the iMessage view. It is off until you do.
@@ -50,10 +67,10 @@ With [iMessage](imessage.md) set up, turn on **Text me when jobs finish** in the
 - Jobs that finish around the same time come in one text. It waits for jobs that are still going, but for no more than an hour.
 - Texts go out between 8 in the morning and 10 at night on this Mac's clock, so a night's work arrives at 8.
 - Each text is attempted once. If sending fails, see the Jobs page.
-- It holds the job titles, what AgentGate found and up to 3 open questions for each job. An agent's words are in quotes, shortened, and without links: a web address in them is taken out or broken up, so `example.com` comes as `example .com`.
+- It holds the job titles, what AgentGate found, how many requests wait for your approval and up to 3 open questions for each job. An agent's words are in quotes, shortened, and without links: a web address in them is taken out or broken up, so `example.com` comes as `example .com`.
 
-Requests that need your approval still come one by one, and still run out as before.
+Requests that need your approval still come one by one. Those made without `jobs.request` still run out as before.
 
 ## What is kept
 
-Jobs, questions and answers are in `jobs.sqlite3`, a private file next to your agent identities. The last 200 finished jobs are kept, and older ones that still have an open question. Removing one from the list deletes it, and does not stop the agent. The audit log records that a job started, asked or finished, never the text.
+Jobs, questions, answers and the results of requests are in `jobs.sqlite3`, a private file next to your agent identities. The last 200 finished jobs are kept, and older ones that still have an open question or a request that waits. Removing one from the list deletes it, and does not stop the agent. The audit log records that a job started, asked, left a request or finished, never the text. The change itself is recorded as usual.

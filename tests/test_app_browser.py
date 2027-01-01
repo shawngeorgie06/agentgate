@@ -1210,3 +1210,30 @@ async def test_a_late_answer_does_not_bring_back_an_older_jobs_list(tmp_path):
             go_on.set()
         await app.page.wait_for_timeout(200)
         await expect(app.page.locator('.job')).to_have_count(2)
+
+
+@pytest.mark.parametrize('width', [1280, 390])
+async def test_a_request_left_by_a_job_is_approved_later(tmp_path, width):
+    async with opened_app(tmp_path, width=width) as app:
+        jobs, page = Jobs(app.broker.agent_registry), app.page
+        app.broker.jobs = jobs
+        job_id = jobs.start('local-agent', 'Night <b>work</b>\u202e', '')['job_id']
+        app.broker.agent_registry = None  # called without a token, so as the trusted agent
+        for draft in ('draft-1', 'draft-2'):
+            left = await app.broker.held.request('local-agent', job_id, 'gmail.send_draft', {'draft_id': draft})
+            assert left['status'] == 'waiting', left
+        jobs.finish('local-agent', job_id, 'done', [], '')
+        await expect(page.locator('#approvals-view')).to_contain_text('“Night <b>work</b>[U+202E]”. The agent went on without waiting.')
+        await page.click('text=Approve send')
+        await page.click('.nav-item[data-view=jobs]')
+        refresh = page.locator('#jobs-view >> text=Refresh')
+        async with asyncio.timeout(10):
+            while jobs.all()[0]['requests'][0]['status'] == 'waiting':
+                await asyncio.sleep(0.02)
+        await refresh.click()
+        await expect(page.locator('.asked-for').nth(0)).to_have_text('Send an email: Done')
+        await expect(page.locator('.asked-for').nth(1)).to_have_text('Send an email: Waiting Answer it in Approvals.')
+        assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        await page.click('text=Remove from this list')
+        await expect(page.locator('#jobs-view .empty')).to_be_visible()
+        assert app.broker.approvals.pending_count() == 0

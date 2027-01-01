@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 from broker import state
 from broker.access import ACCESS_CHANGED, AccessController, AccessError, Dispatch, to_the_end
+from broker.approval import note_uncertain
 from broker.attempts import AttemptLedger
 from broker.integrations.gmail import INTERNAL_PREFIX
 from broker.integrations.sign_in import saved_as
@@ -146,6 +147,8 @@ class ConnectorTools:
 
         def failure(reason: str, known: bool = False) -> dict:
             uncertain = dispatch.started and not known
+            if uncertain:
+                note_uncertain()
             self._audit(agent, resource, operation, 'uncertain' if uncertain else 'failed')
             check = f' The result may be uncertain; check {self.label} before retrying.' if uncertain else ''
             return {'ok': False, 'reason': reason + check}

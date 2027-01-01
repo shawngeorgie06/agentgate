@@ -135,6 +135,10 @@ def build_parser() -> argparse.ArgumentParser:
     job_ask.add_argument('job_id')
     job_ask.add_argument('question')
     job_ask.add_argument('--suggestion', default='', help='what you would do')
+    job_request = jobs_commands.add_parser('request', help='ask for a change that the owner must approve, without waiting')
+    job_request.add_argument('job_id')
+    job_request.add_argument('tool', help='for example gmail.send_draft')
+    job_request.add_argument('arguments', help="the tool's own arguments as one JSON object")
     job_finish = jobs_commands.add_parser('finish', help='report a job as done or stuck')
     job_finish.add_argument('job_id')
     job_finish.add_argument('outcome', choices=('done', 'stuck'))
@@ -258,6 +262,14 @@ async def execute(args: argparse.Namespace) -> dict:
             values.update(job_id=args.job_id)
         elif args.jobs_command == 'ask':
             values.update(job_id=args.job_id, question=args.question, suggestion=args.suggestion)
+        elif args.jobs_command == 'request':
+            try:
+                arguments = json.loads(args.arguments)
+            except ValueError:
+                arguments = None
+            if not isinstance(arguments, dict):
+                raise AgentClientError('The arguments must be one JSON object, such as {"draft_id": "..."}.')
+            values.update(job_id=args.job_id, tool=args.tool, arguments=arguments)
         elif args.jobs_command == 'finish':
             if len(args.pull_request) > len(args.result):
                 raise AgentClientError('Give a --result for every --pull-request.')

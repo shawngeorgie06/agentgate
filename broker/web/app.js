@@ -340,6 +340,7 @@ function renderApproval(pending, waiting = []) {
   const own = pending.agent === 'operator', asker = node('p', undefined, 'asker'); asker.append(node('b', own ? 'You' : pending.agent, 'agent-own'), own ? ' asked for this' : ' is asking you'); card.append(head, asker);
   detail(card, 'Access', inFull(pending.credential)); if (parse(pending.credential).service) detail(card, 'Name in your rules', pending.credential);
   if (pending.account && !alters && !isEvent) detail(card, 'Account', shown(pending.account.address || 'Address not known'));  // an event names its own
+  if (pending.job) detail(card, 'From its job', `“${shown(pending.job)}”. The agent went on without waiting.`);
   if (pending.expires_at) detail(card, 'Expires if unanswered', formatDate(pending.expires_at));
   if (isSend && pending.preview) {
     if (pending.preview.from?.length) detail(card, 'From', shown(pending.preview.from));

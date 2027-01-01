@@ -522,3 +522,8 @@ async def test_the_command_line_sends_each_result_with_its_pull_request(monkeypa
     assert sent['values']['results'] == [{'text': 'A', 'pull_request': LINK}, {'text': 'B'}]
     with pytest.raises(cli.AgentClientError):
         await cli.execute(parse('finish', 'id', 'done', '--pull-request', LINK))
+    await cli.execute(parse('request', 'id', 'gmail.send_draft', '{"draft_id": "d"}'))
+    assert sent == {'tool': 'jobs.request', 'values': {'job_id': 'id', 'tool': 'gmail.send_draft', 'arguments': {'draft_id': 'd'}}}
+    for wrong in ('[]', 'draft_id=d'):
+        with pytest.raises(cli.AgentClientError):
+            await cli.execute(parse('request', 'id', 'gmail.send_draft', wrong))

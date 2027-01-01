@@ -250,5 +250,5 @@ dialog::backdrop { background: #0b133099; }
 #jobs-view .job-questions { margin-top: 22px; }
 .said, .job-result { margin: 12px 0; } .said p, .job-result > p:first-child { padding: 10px 14px; border-radius: 8px; background: var(--well); }
 .job-result a { display: inline-block; margin-top: 4px; overflow-wrap: anywhere; }
-.found-ok { color: var(--ok); } .found-problem { color: var(--no); } .found-unknown { color: var(--ask); }
+.found-ok, .asked-done { color: var(--ok); } .found-problem, .asked-failed { color: var(--no); } .found-unknown, .asked-waiting, .asked-uncertain { color: var(--ask); }
 #jobs-view .card > .quiet { margin-top: 8px; }

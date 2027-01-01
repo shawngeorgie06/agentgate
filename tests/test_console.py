@@ -118,3 +118,149 @@ async def test_stale_email_approval_cannot_approve_next_email(tmp_path):
         await asyncio.gather(console, first, *([second] if second else []), return_exceptions=True)
         terminal.close()
         os.close(master)
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_can_wait_does_not_hide_one_that_cannot(tmp_path):
+    import datetime as dt
+    from broker.approval import Hold, holding
+    broker = build_broker(_cfg(tmp_path), 'pw')
+    master, slave = pty.openpty()
+    terminal = Terminal(slave)
+    hold = Hold('demo', 'job', dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=9))
+
+    async def held():
+        holding.set(hold)
+        return await broker.approvals.submit('demo', 'gmail:draft')
+
+    async def reads(text):
+        seen = b''
+        async with asyncio.timeout(5):
+            while text not in seen:
+                if select.select([master], [], [], 0)[0]:
+                    seen += os.read(master, 4096)
+                await asyncio.sleep(0.01)
+    first = asyncio.create_task(held())
+    console = asyncio.create_task(console_loop(broker, terminal))
+    try:
+        await reads(b'"gmail:draft" [y/n]')
+        second = asyncio.create_task(broker.approvals.submit('demo', 'github:read', timeout=5))
+        await reads(b'another agent request is waiting and')
+        os.write(master, b'y\n')  # still answers the request on screen, and no other
+        assert await first is True and not second.done()
+        await reads(b'"github:read" [y/n]')
+        third = asyncio.create_task(held())
+        await asyncio.sleep(0.1)
+        os.write(master, b'n\n')
+        assert await second is False
+        await reads(b'"gmail:draft" [y/n]')
+        fourth = asyncio.create_task(broker.approvals.submit('demo', 'github:read', timeout=5))
+        await reads(b'another agent request is waiting and')
+        os.write(master, b'k\n')
+        await reads(b'"github:read" [y/n]')
+        os.write(master, b'y\n')
+        assert await fourth is True and not third.done()
+        await reads(b'"gmail:draft" [y/n]')
+        os.write(master, b'n\n')
+        assert await third is False
+    finally:
+        console.cancel()
+        await asyncio.gather(console, return_exceptions=True)
+        terminal.close()
+        os.close(master)
+
+
+@pytest.mark.asyncio
+async def test_k_shows_what_was_announced_and_an_old_code_is_called_too_late(tmp_path):
+    import datetime as dt
+    from broker.approval import Hold, holding
+    broker = build_broker(_cfg(tmp_path), 'pw')
+    master, slave = pty.openpty()
+    terminal = Terminal(slave)
+    until = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=9)
+
+    async def held(hold, name):
+        holding.set(hold)
+        return await broker.approvals.submit('demo', name, details='what it is')
+
+    async def reads(text):
+        seen = b''
+        async with asyncio.timeout(5):
+            while text not in seen:
+                if select.select([master], [], [], 0)[0]:
+                    seen += os.read(master, 4096)
+                await asyncio.sleep(0.01)
+    holds = [Hold('demo', 'job', until) for _ in range(2)]
+    tasks = [asyncio.create_task(broker.approvals.submit('demo', 'github:read', timeout=20))]
+    await asyncio.sleep(0)
+    tasks += [asyncio.create_task(held(hold, name)) for hold, name in zip(holds, ('gmail:send', 'github:write'))]
+    console = asyncio.create_task(console_loop(broker, terminal))
+    try:
+        await reads(b'"github:read"')
+        os.write(master, b'k\n')
+        await reads(b'"gmail:send"')
+        tasks.append(asyncio.create_task(broker.approvals.submit('demo', 'calendar:read', timeout=20)))
+        await reads(b'another agent request is waiting and')
+        os.write(master, b'k\n')
+        await reads(b'"calendar:read"')
+        for name in (b'"gmail:send"', b'"github:write"', b'"github:read"', b'"calendar:read"', b'"gmail:send"'):
+            os.write(master, b'k\n')  # once all were shown, in turn
+            await reads(name)
+        code = next(request.approval_code for request in broker.approvals.waiting() if request.hold is holds[0])
+        holds[0].until = dt.datetime.now(dt.timezone.utc)
+        await reads(b'"github:read"')
+        os.write(master, f'y {code}\n'.encode())
+        await reads(b'too late')
+        assert not any(task.done() and not task.cancelled() and task.exception() is None for task in tasks)
+    finally:
+        for task in (console, *tasks):
+            task.cancel()
+        await asyncio.gather(console, *tasks, return_exceptions=True)
+        terminal.close()
+        os.close(master)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('between', [False, True])
+async def test_a_yes_typed_for_a_request_that_ended_approves_no_other(tmp_path, between):
+    broker = build_broker(_cfg(tmp_path), 'pw')
+    master, slave = pty.openpty()
+    terminal = Terminal(slave)
+
+    async def reads(text):
+        seen = b''
+        async with asyncio.timeout(5):
+            while text not in seen:
+                if select.select([master], [], [], 0)[0]:
+                    seen += os.read(master, 4096)
+                await asyncio.sleep(0.01)
+        return seen
+    first = asyncio.create_task(broker.approvals.submit('demo', 'first-key', timeout=0.5))
+    console = asyncio.create_task(console_loop(broker, terminal))
+    tasks = [console]
+    try:
+        await reads(b'"first-key" [y/n]')
+        os.write(master, b'y')  # no Enter yet
+        if between:  # the next one comes when none was waiting
+            with pytest.raises(asyncio.TimeoutError):
+                await first
+            await asyncio.sleep(0.15)
+        second = asyncio.create_task(broker.approvals.submit('demo', 'second-key', timeout=20))
+        tasks += [first, second]
+        await reads(b'"second-key" [approve: y ')
+        os.write(master, b'\n')
+        await reads(b'too late')
+        assert not second.done()
+        os.write(master, f'y {broker.approvals.get_pending().approval_code}\n'.encode())
+        assert await second is True
+        third = asyncio.create_task(broker.approvals.submit('demo', 'third-key', timeout=20))
+        tasks.append(third)
+        await reads(b'"third-key" [y/n]')  # the one before was answered here
+        os.write(master, b'y\n')
+        assert await third is True
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        terminal.close()
+        os.close(master)

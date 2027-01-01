@@ -90,7 +90,7 @@ On first launch, the `--token-file` credential is enrolled as the `agentgate-loc
 
 **HTTP without the app.** Run `python -m broker.main --http --token-file …`. This serves the same MCP endpoint, and approvals happen in the terminal.
 
-**STDIO.** Run `python -m broker.main`. An MCP client launches this command and owns stdin and stdout. Requests run as the `--stdio-agent` identity (default `agentgate-local`). Approvals use `/dev/tty`: answer `y` or `n`, enter `k` to see the next waiting request, `s` to switch between AUTO and MANUAL, or `q` to stop. Clients that detach their subprocesses, and desktop clients without a terminal, run headless. In that case the broker needs `AGENTGATE_MASTER_PASSWORD` and a positive `ESCALATION_TIMEOUT_SECONDS`, and requests that need an operator time out and are denied.
+**STDIO.** Run `python -m broker.main`. An MCP client launches this command and owns stdin and stdout. Requests run as the `--stdio-agent` identity (default `agentgate-local`). Approvals use `/dev/tty`: answer `y` or `n` (`y` with the code shown, if the request has details or the one before it ended unanswered), enter `k` to see the next waiting request, `s` to switch between AUTO and MANUAL, or `q` to stop. Clients that detach their subprocesses, and desktop clients without a terminal, run headless. In that case the broker needs `AGENTGATE_MASTER_PASSWORD` and a positive `ESCALATION_TIMEOUT_SECONDS`, and requests that need an operator time out and are denied.
 
 **Background on macOS.** See [docs/background.md](docs/background.md) to build `AgentGate.app` and install the login service. It runs the broker in app mode.
 
@@ -109,7 +109,7 @@ Disconnecting only removes the local credential. To revoke access at Google or G
 
 | Tool | Purpose |
 | --- | --- |
-| `jobs.start`, `jobs.ask`, `jobs.list`, `jobs.finish` | [Report on a job](docs/jobs.md) you handed off; gives no access |
+| `jobs.start`, `jobs.ask`, `jobs.request`, `jobs.list`, `jobs.finish` | [Report on a job](docs/jobs.md) you handed off; gives no access |
 | `api.list`, `api.request` | See and use [linked API keys](docs/api-keys.md); AgentGate makes the call and keeps the key |
 | `credential.request` | Receive an API key by name. Refused for linked keys |
 | `policy.list`, `policy.validate` | Inspect or check policies |
@@ -194,7 +194,7 @@ Gmail, GitHub and Google Calendar access for each agent is set in the app's **Pe
 
 Sends, new issues and comments, calendar changes, and policy changes always ask, whatever the mode. A policy an agent proposes can never override a rule that denies. Switch modes in the app, or by entering `s` in terminal mode. The mode is saved to `state/mode.json` and read fresh on every request. If that file is damaged, AgentGate behaves as MANUAL. Changing the mode cancels waiting agent requests.
 
-`ESCALATION_TIMEOUT_SECONDS` limits how long a request waits for you. When it runs out, the request is denied and audited as `expired`. The default of `0` waits forever, which suits interactive use. Headless setups should set a positive value so pending requests don't pile up in memory. An agent can have at most 20 requests waiting at once; more are denied.
+`ESCALATION_TIMEOUT_SECONDS` limits how long a request waits for you. When it runs out, the request is denied and audited as `expired`. The default of `0` waits forever, which suits interactive use. Headless setups should set a positive value so pending requests don't pile up in memory. Requests left with a [job](docs/jobs.md#requests-that-wait) wait for up to 24 hours whatever this is set to. An agent can have at most 20 requests waiting at once; more are denied.
 
 ## Audit log
 
@@ -269,6 +269,7 @@ The container runs the STDIO broker with `policies`, `state`, `logs` and `data` 
 | `broker/policy_engine.py`, `permissions.py`, `grants.py`, `access.py`, `approval.py` | Access decisions and the approval queue |
 | `broker/dashboard.py`, `operator_api.py`, `grants_dashboard.py`, `connections.py`, `web/` | Operator app |
 | `broker/jobs.py` | Jobs, the GitHub lookups and the summary text |
+| `broker/held.py` | Changes a job asked for, kept until the owner answers |
 | `broker/imessage_*.py`, `apple_model.py` | iMessage bridge, assistant and on-device model |
 | `broker/mac_install.py`, `mac_service.py`, `mac_keychain.py`, `native/` | macOS app, LaunchAgent, Keychain helper |
 | `cli/commands.py`, `cli/agent.py` | Operator and agent command-line tools |

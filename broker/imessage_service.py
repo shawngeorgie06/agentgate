@@ -28,7 +28,7 @@ from broker.imessage_settings import (
 )
 from broker.imessage_state import MessageLedger, MessageLedgerError
 from broker.imessage_style import MIN_MESSAGES, TextingStyle
-from broker.jobs import to_the_end
+from broker.jobs import daytime, to_the_end
 
 PAIRING_POLL_SECONDS = 2.0
 SUMMARY_SECONDS = 15.0
@@ -842,7 +842,10 @@ class IMessageService:
     def _unannounced(self):
         """The oldest agent request without a text, if any."""
         # Only the oldest few are announced, so a busy agent cannot flood the phone.
-        candidates = [request for request in self._approvals.waiting() if request.agent != 'operator']
+        # One that can wait is not worth waking anybody for.
+        night = not daytime(self._clock())
+        candidates = [request for request in self._approvals.waiting()
+                      if request.agent != 'operator' and not (night and request.hold is not None)]
         return next((request for request in candidates[:APPROVAL_ANNOUNCE_LIMIT]
                      if request.request_id not in self._attempted_requests), None)
 
@@ -928,11 +931,10 @@ class IMessageService:
         pending = next((request for request in self._approvals.waiting()
                         if request.request_id in self._delivered_requests
                         and hmac.compare_digest(request.approval_code.lower(), code)), None)
-        if pending is None:
+        approved = verb == 'approve'
+        if pending is None or not self._approvals.resolve(pending, approved):
             reply = NO_MATCH_REPLY
         else:
-            approved = verb == 'approve'
-            self._approvals.resolve(pending, approved)
             self._audit_operator(pending.credential, 'imessage-approval', 'approved' if approved else 'denied')
             reply = APPROVED_REPLY if approved else DENIED_REPLY
         try:

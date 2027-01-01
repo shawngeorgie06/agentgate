@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import re
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
@@ -245,6 +246,7 @@ class OperatorApi:
                              'expires_at': item.expires_at} for item in waiting],
                 'pending': {'id': pending.request_id, 'agent': pending.agent,
                             'credential': pending.credential, 'expires_at': pending.expires_at,
+                            'job': pending.hold.job if pending.hold else None,
                             'account': self.account_of(pending), 'preview': details} if pending else None}
 
     def _job_questions(self):
@@ -272,7 +274,8 @@ class OperatorApi:
         change = getattr(self._jobs(), method)
 
         async def do():
-            await asyncio.to_thread(change, *arguments)
+            with self.broker.held.removing(*arguments) if method == 'remove' else nullcontext():
+                await asyncio.to_thread(change, *arguments)
             self.audit_applied('job:' + method, 'operator-jobs', 'completed')
         try:
             await to_the_end(do())  # what is saved is also logged
@@ -514,11 +517,10 @@ class OperatorApi:
 
     async def answer_approval(self, payload):
         pending = self.broker.approvals.find(payload.get('id'))
-        if pending is None:
-            raise Refused(409, 'This approval expired or changed. Refresh and review the current request.')
-        if type(payload.get('approved')) is not bool:
+        if pending is not None and type(payload.get('approved')) is not bool:
             raise ValueError()
-        self.broker.approvals.resolve(pending, payload['approved'])
+        if pending is None or not self.broker.approvals.resolve(pending, payload['approved']):
+            raise Refused(409, 'This approval expired or changed. Refresh and review the current request.')
         return {'approved': payload['approved']}
 
     async def withhold_api_keys(self, payload):

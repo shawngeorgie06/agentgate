@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import datetime
+import itertools
 import secrets
 from collections import deque
 from dataclasses import dataclass, field
@@ -32,6 +33,7 @@ class Hold:
     answer: str | None = None  # approved, refused or expired, once the owner was asked
     dropped: bool = False  # the owner removed the job
     revision: int = 0  # the broker's policy_revision when the agent asked
+    sent: bool = False  # the change is on its way out, or was
     uncertain: bool = False  # the change went out, and nobody knows whether it was made
 
 
@@ -60,6 +62,7 @@ class PendingRequest:
     expires_at: str | None = None  # UTC; None waits indefinitely
     connected: bool = False  # an action on a connected account, not a stored key that an agent names freely
     hold: Hold | None = None
+    number: int = field(default_factory=itertools.count().__next__)  # in order of arrival
     future: "asyncio.Future[bool] | None" = field(default=None)  # set in submit
 
 

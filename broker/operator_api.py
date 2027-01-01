@@ -273,8 +273,10 @@ class OperatorApi:
         change = getattr(self._jobs(), method)
 
         async def do():
+            if method == 'remove':  # first, so that nothing goes out once the job is gone
+                self.broker.held.forget(*arguments)
             await asyncio.to_thread(change, *arguments)
-            if method == 'remove':
+            if method == 'remove':  # and what was asked for in between
                 self.broker.held.forget(*arguments)
             self.audit_applied('job:' + method, 'operator-jobs', 'completed')
         try:

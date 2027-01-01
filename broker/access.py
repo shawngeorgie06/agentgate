@@ -24,12 +24,15 @@ class Dispatch:
     def __init__(self):
         self._lock = threading.Lock()
         self._stopped = False
+        self._hold = holding.get()
         self.started = False
 
     def start(self) -> bool:
         """Called in the worker thread right before the request. False means that it must not be sent."""
         with self._lock:
             self.started = not self._stopped
+            if self.started and self._hold is not None:
+                self._hold.sent = True
             return self.started
 
     def stop(self) -> bool:

@@ -78,7 +78,7 @@ def describe(waiting) -> str:
     """
     if not waiting:
         return ''
-    newest = waiting[-1]
+    newest = max(waiting, key=lambda request: request.number)  # held ones are listed last
     resource, account = base_and_account(newest.credential)
     wants = _WANTS.get(resource) if newest.connected else None
     if wants and account:  # the owner chose this name

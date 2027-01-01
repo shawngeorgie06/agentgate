@@ -2,6 +2,7 @@
 import asyncio
 import datetime as dt
 import threading
+import time
 from contextlib import asynccontextmanager
 
 import pytest
@@ -252,3 +253,81 @@ async def test_a_waiting_draft_can_still_be_sent_by_the_owner_and_goes_out_once(
                 await asyncio.sleep(0.01)
         job, = (await world.call('jobs.list', job_id=job_id))['data']
         assert job['requests'][0]['status'] == 'failed' and len(sends(world)) == 1
+
+
+@pytest.mark.asyncio
+async def test_nothing_goes_out_once_the_removal_is_saved(tmp_path, monkeypatch):
+    async with opened(tmp_path) as world:
+        job_id = await world.start()
+        entered, go_on, call, remove = threading.Event(), threading.Event(), world.tools.gmail.call, world.jobs.remove
+
+        def slow(operation, **arguments):
+            if operation == 'send':
+                entered.set()
+                go_on.wait(5)
+            return call(operation, **arguments)
+
+        def removed(job):
+            remove(job)
+            go_on.set()  # the send goes on before the app hears that the job is gone
+            deadline = time.monotonic() + 5
+            while world.broker.audit_decisions('gmail:send') < 1 and sends(world) == [] and time.monotonic() < deadline:
+                time.sleep(0.01)
+        decided = []
+        log = world.broker.audit.log
+        monkeypatch.setattr(world.broker.audit, 'log', lambda **row: (decided.append(row), log(**row))[1])
+        world.broker.audit_decisions = lambda name: sum(
+            row['credential_requested'] == name and row['policy_matched'] == 'send' for row in decided)
+        monkeypatch.setattr(world.tools.gmail, 'call', slow)
+        monkeypatch.setattr(world.jobs, 'remove', removed)
+        await world.call('jobs.request', job_id=job_id, **SEND)
+        await world.answer(True)
+        await asyncio.to_thread(entered.wait, 5)
+        assert (await world.client.post('/api/job-remove', json={'job_id': job_id})).status_code == 200
+        assert sends(world) == [] and [row['decision'] for row in decided if row['policy_matched'] == 'send'] == ['denied']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('broken, status', [('snapshot', 'failed'), ('audit', 'uncertain')])
+async def test_an_unexpected_error_is_uncertain_only_after_the_change_went_out(tmp_path, monkeypatch, broken, status):
+    async with opened(tmp_path) as world:
+        world.broker.set_mode('manual')
+        job_id = await world.start()
+        call, log = world.tools.gmail.call, world.broker.audit.log
+
+        def provider(operation, **arguments):
+            if operation == broken:
+                raise RuntimeError('private')
+            return call(operation, **arguments)
+
+        def audit(**row):
+            if broken == 'audit' and row['policy_matched'] == 'send':
+                raise OSError('private')
+            return log(**row)
+        monkeypatch.setattr(world.tools.gmail, 'call', provider)
+        monkeypatch.setattr(world.broker.audit, 'log', audit)
+        await world.call('jobs.request', job_id=job_id, **SEND)
+        await world.answer(True)  # to read the draft
+        if broken == 'audit':
+            await pending(world.broker)
+            await world.answer(True)
+        request = await world.ended(job_id)
+        assert request['status'] == status and 'private' not in str(request)
+        assert len(sends(world)) == (broken == 'audit')
+
+
+@pytest.mark.asyncio
+async def test_the_newest_request_is_the_one_that_came_last():
+    queue = ApprovalQueue()
+
+    async def held():
+        holding.set(Hold('helper', 'job', dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)))
+        return await queue.submit('helper', 'gmail:send', connected=True)
+    first = asyncio.create_task(held())
+    await asyncio.sleep(0)
+    second = asyncio.create_task(queue.submit('helper', 'github:write', connected=True))
+    await asyncio.sleep(0)
+    both, alone = describe(queue.waiting()), describe(queue.waiting()[:1])
+    assert queue.waiting()[0].credential == 'github:write' and both.endswith('Newest: ' + alone)
+    first.cancel()
+    second.cancel()

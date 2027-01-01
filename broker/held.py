@@ -77,7 +77,7 @@ class HeldRequests:
         except ValidationError:
             result = {'ok': False, 'reason': f'The arguments do not fit {tool}.'}
         except Exception:  # its text may hold anything
-            hold.uncertain = hold.answer == 'approved'
+            hold.uncertain = hold.sent
             result = {'ok': False, 'reason': 'The request failed.' + (
                 ' The result may be uncertain; check before asking again.' if hold.uncertain else '')}
         status = ('done' if result.get('ok') is True else 'uncertain' if hold.uncertain

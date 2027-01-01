@@ -50,7 +50,7 @@ The assistant plans one action for each request:
 | GitHub file | One file from a repository, optionally at a ref |
 | Calendar | Up to 20 events from your main Google calendar for a day or a week |
 
-For GitHub issues and files, name the repository as `owner/name`, for example “list open issues in octocat/hello-world” or “read the README in octocat/hello-world”. A text that is exactly a plain request like these, or “list my GitHub repos”, is recognised from your words and does not depend on the model choosing the right action; the repository, the file path (a README, or a name with a dot or a slash), and an optional “on <branch>” are taken as you typed them. Anything longer, such as a text that also asks to change, send, or do something else, is left to the model and refused as before. Recognised requests go through the same permission checks as any other read. Repository and issue lists are sent as GitHub returned them (names, descriptions, issue numbers and titles) without the model rewording them; a file is still summarised by the model.
+For GitHub issues and files, name the repository as `owner/name`, for example “list open issues in octocat/hello-world” or “read the README in octocat/hello-world”. A text that is exactly a plain request like these, or “list my GitHub repos” or “any unread email?”, is recognised from your words. It does not wait for the model, which takes about a second to choose an action, or depend on its choice; the repository, the file path (a README, or a name with a dot or a slash), and an optional “on <branch>” are taken as you typed them. Anything longer, such as a text that also asks to change, send, or do something else, is left to the model and refused as before. Recognised requests go through the same permission checks as any other read. Repository and issue lists are sent as GitHub returned them (names, descriptions, issue numbers and titles) without the model rewording them; a file is still summarised by the model.
 
 For your calendar, ask a plain question about one period: today, tomorrow, a weekday, this week or next week. Examples are “what's on my calendar today”, “do I have any meetings on Friday” and “show my schedule next week”. “What's on my calendar” lists everything; asking about meetings or appointments gives their number and leaves out focus time, working location, out of office, birthday entries and bookings Google added from Gmail, and says how many it left out. A weekday means the next one, today included. “This week” runs from today through Sunday. These questions are recognised only from your words, and the whole text must match, so anything longer gets the usual explanation of what the assistant can do. The answer lists times in the Mac's time zone and event titles. It marks those special entries, invitations you declined, have not answered or answered “maybe”, tentative events, and events without an end time. Links and invisible formatting are removed from titles, because anyone can send you an invitation. The model is not used: it never sees your events, in this answer or in later ones. It covers only your main calendar, names the days it checked, and says how many more events there are than it shows. If the lookup fails or any event cannot be read, a fixed message says so instead of showing a partial list or a free day. The paired agent needs Google Calendar read permission.
 
@@ -64,7 +64,9 @@ Specific questions use the email to answer the requested detail instead of produ
 
 Learned texting style applies to casual conversation. Email reviews use normal capitalization and keep names and useful details instead of copying shorthand.
 
-AgentGate accepts at most one message every 5 seconds and 30 per hour. Questions and approval replies share this limit, so an approval sent within 5 seconds of a question is dropped. When you go over, AgentGate sends one notice and drops the rest of that burst.
+Questions are answered one after another, so you can send the next one without waiting. If an answer takes more than about 4 seconds, AgentGate first texts what it is doing, such as “Checking your email…”.
+
+AgentGate answers at most 30 questions and 120 approval replies per hour, counted separately. When you go over, it sends one notice and drops the rest until there is room again.
 
 ## Drafting email replies
 
@@ -98,9 +100,7 @@ Open the dashboard to initiate sending. The existing exact-message preview and e
 
 ## Approving requests by text
 
-When an agent needs your approval, and **Approve from iMessage** is on, AgentGate texts the request to your self-chat within a few seconds. Turn this on in the iMessage view. Approvals are off after pairing and after unpairing, and they are announced only while iMessage is enabled.
-
-Requests are texted one at a time, oldest first. The next one arrives after you answer the current one, by text or in the dashboard, or after it times out.
+When an agent needs your approval, and **Approve from iMessage** is on, AgentGate texts the request to your self-chat as soon as it arrives. Turn this on in the iMessage view. Approvals are off after pairing and after unpairing, and they are announced only while iMessage is enabled.
 
 Reply with the code:
 
@@ -157,7 +157,7 @@ Approvals wait for your answer. With the background service, they wait 300 secon
 - **Approval replies are ignored.** Check that **Approve from iMessage** is on and iMessage is enabled. Put the code in plain text: `approve 3fa9c1`, with no quotes. Quoted text is not read as an approval, and a message without `/agent` that is not a valid reply gets no response.
 - **"No pending approval matches that code."** The request timed out, was already approved or denied (in the dashboard or by an earlier reply), or you unpaired or re-paired after the text arrived. Check the dashboard's Approvals view.
 - **Text says "open the AgentGate dashboard to review it".** This text has no code by design. Approve or deny it in the dashboard.
-- **"AgentGate is handling recent requests."** Your command or approval was not processed. Wait a few seconds and send it again while the request is still pending.
+- **"AgentGate has answered as many texts as it may in an hour."** Your command or approval was not processed. Answer a waiting request in the dashboard.
 - **"The on-device model is unavailable."** Turn on Apple Intelligence in System Settings, then refresh.
 - **"The Messages database looked different."** Pair again. Changes to the Messages database disable iMessage until you pair.
 - **"The paired agent was revoked."** Pair an active agent to continue.

@@ -38,6 +38,7 @@ class PendingRequest:
 class ApprovalQueue:
     def __init__(self) -> None:
         self._queue: deque[PendingRequest] = deque()
+        self.arrived = asyncio.Event()  # set by each new request; whoever announces them clears it
 
     async def submit(
         self, agent: str, credential: str, timeout: float | None = None,
@@ -57,6 +58,7 @@ class ApprovalQueue:
         while any(req.approval_code == other.approval_code for other in self._queue):
             req.approval_code = secrets.token_hex(3)
         self._queue.append(req)
+        self.arrived.set()
         try:
             if timeout is None:
                 return await req.future

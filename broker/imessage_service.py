@@ -19,7 +19,7 @@ from broker.apple_model import AppleModel
 from broker.imessage_agent import MessageAgent
 from broker.imessage_approval_text import announcement
 from broker.imessage_bridge import MessagesBridge, MessagesBridgeError, is_self_chat, verify_helper
-from broker.imessage_commands import CommandLimiter, Conversation, RecentIds, parse_approval, parse_command, visible_text
+from broker.imessage_commands import HOURLY_APPROVALS, CommandLimiter, Conversation, RecentIds, parse_approval, parse_command, visible_text
 from broker.imessage_settings import (
     CONNECT_CODES, ERR_ACCESS, ERR_EXPIRED, ERR_LOOP, ERR_MODEL, ERR_NOT_PAIRED, ERR_REVOKED, ERR_SAVE,
     ERR_STALE, ERR_STYLE_RESET, ERR_UNAVAILABLE, ERR_UNREADABLE, RESTART_CODES, SETTINGS_FILE, read_settings,
@@ -29,7 +29,8 @@ from broker.imessage_state import MessageLedger, MessageLedgerError
 from broker.imessage_style import MIN_MESSAGES, TextingStyle
 
 PAIRING_POLL_SECONDS = 2.0
-APPROVAL_POLL_SECONDS = 2.0
+APPROVAL_POLL_SECONDS = 2.0  # a new request is announced at once; this finds what could not be then
+WORKING_AFTER_SECONDS = 4.0
 APPROVAL_TRACK_LIMIT = 256
 APPROVAL_ANNOUNCE_LIMIT = 5  # undecided requests announced at once
 PAIRING_TTL = dt.timedelta(minutes=10)
@@ -42,11 +43,12 @@ STABLE_AFTER = dt.timedelta(seconds=60)
 RECENT_LIMIT = 20
 STYLE_FILE = 'imessage-style.json'
 PAIRED_CONFIRMATION = 'AgentGate paired.'
-RATE_NOTICE = 'AgentGate is handling recent requests. Please wait a moment before sending another.'
+RATE_NOTICE = 'AgentGate has answered as many texts as it may in an hour. Please try again later.'
 CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 NO_MATCH_REPLY = 'No pending approval matches that code.'
 APPROVED_REPLY = 'Approved.'
 DENIED_REPLY = 'Denied.'
+WORKING = {'gmail': 'Checking your email…', 'github': 'Checking GitHub…', 'calendar': 'Checking your calendar…'}
 
 PROBLEM_AFTER = 3  # failed connections in a row before the whole app shows it
 
@@ -205,6 +207,7 @@ class IMessageService:
         self._cursor = 0
         self._clock = clock or _utcnow
         self._limiter = CommandLimiter()
+        self._approval_limiter = CommandLimiter(HOURLY_APPROVALS)  # so that questions never use up an approval
         self._conversation = Conversation()
         self._style = TextingStyle(self._config_dir / STYLE_FILE)
         self._settings, self._error = read_settings(self._settings_path)
@@ -706,7 +709,15 @@ class IMessageService:
         command_task = asyncio.current_task()
         def command_active():
             return command_task is not None and not command_task.cancelling() and self._agent_active(agent_id)
-        reply = await self._agent.reply(agent_id, command_active, request, history, self._style.notes())
+        ready = asyncio.Event()
+        working = asyncio.create_task(self._say_working(bridge, ready))
+        try:
+            reply = await self._agent.reply(agent_id, command_active, request, history, self._style.notes())
+        except BaseException:
+            working.cancel()
+            raise
+        ready.set()
+        await working  # one that is being sent goes out before the answer
         try:
             await bridge.send_text(reply)
         except MessagesBridgeError as error:
@@ -719,20 +730,39 @@ class IMessageService:
         self._ledger.mark_result(message_id, 'sent')
         self._conversation.add(request, self._agent.history_note or reply, self._clock())
 
+    async def _say_working(self, bridge, ready):
+        """Say once that the answer takes a moment, unless it is ready before that."""
+        try:
+            await asyncio.wait_for(ready.wait(), WORKING_AFTER_SECONDS)
+            return
+        except asyncio.TimeoutError:
+            pass
+        doing = self._agent.doing or ''
+        text = 'Working on your draft…' if doing == 'gmail_reply_draft' else WORKING.get(doing.split('_')[0], 'Working on it…')
+        await self._notify(bridge, text)
+
     async def _announce(self, bridge):
         while True:
+            if self._approvals is None:
+                await asyncio.sleep(APPROVAL_POLL_SECONDS)
+                continue
+            self._approvals.arrived.clear()
             if self._approvals_on():
-                await self._announce_pending(bridge)
-            await asyncio.sleep(APPROVAL_POLL_SECONDS)
+                while await self._announce_pending(bridge):
+                    pass
+            try:
+                await asyncio.wait_for(self._approvals.arrived.wait(), APPROVAL_POLL_SECONDS)
+            except asyncio.TimeoutError:
+                pass
 
     async def _announce_pending(self, bridge):
-        """Text the oldest unannounced agent request. Each request is attempted once and never retried."""
+        """Text the oldest unannounced agent request, if any. Each request is attempted once and never retried."""
         # Only the oldest few are announced, so a busy agent cannot flood the phone.
         candidates = [request for request in self._approvals.waiting() if request.agent != 'operator']
         pending = next((request for request in candidates[:APPROVAL_ANNOUNCE_LIMIT]
                         if request.request_id not in self._attempted_requests), None)
         if pending is None:
-            return
+            return False
         self._attempted_requests.add(pending.request_id)
         text, approvable = announcement(pending, visible_text(pending.agent))
         try:
@@ -741,15 +771,16 @@ class IMessageService:
             # Like the reply paths: a blocked or uncertain send restarts the helper. Never resend the announcement.
             if error.code in RESTART_CODES:
                 raise _Restart()
-            return
+            return True
         if approvable:
             self._delivered_requests.add(pending.request_id)
+        return True
 
     async def _approval_reply(self, bridge, chat_id, identity, approval):
         message_id, rowid, date, verb, code = approval
         if not self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
             return
-        verdict = self._limiter.admit(self._clock())
+        verdict = self._approval_limiter.admit(self._clock())
         if verdict != 'accept':
             if verdict == 'notify':
                 await self._notify(bridge, RATE_NOTICE)

@@ -126,7 +126,8 @@ def build_parser() -> argparse.ArgumentParser:
     create_issue.add_argument('--request-id', required=True, help='stable URL-safe ID reused for retries of this logical issue')
     jobs = commands.add_parser('jobs', help='report on a job the owner handed you')
     jobs_commands = jobs.add_subparsers(dest='jobs_command', required=True)
-    jobs_commands.add_parser('list', help="list your jobs with the owner's answers")
+    job_list = jobs_commands.add_parser('list', help="list your jobs with the owner's answers")
+    job_list.add_argument('job_id', nargs='?', default='', help='only this job')
     job_start = jobs_commands.add_parser('start', help='say that you are starting a job; prints its job_id')
     job_start.add_argument('title')
     job_start.add_argument('--goal', default='')
@@ -253,6 +254,8 @@ async def execute(args: argparse.Namespace) -> dict:
         tool = f'jobs.{args.jobs_command}'
         if args.jobs_command == 'start':
             values.update(title=args.title, goal=args.goal)
+        elif args.jobs_command == 'list':
+            values.update(job_id=args.job_id)
         elif args.jobs_command == 'ask':
             values.update(job_id=args.job_id, question=args.question, suggestion=args.suggestion)
         elif args.jobs_command == 'finish':

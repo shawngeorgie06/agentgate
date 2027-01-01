@@ -6,6 +6,7 @@ import getpass
 import os
 import sys
 import secrets
+import sqlite3
 import shlex
 import stat
 import webbrowser
@@ -163,7 +164,11 @@ async def _run_locked(
             from broker.grants import TemporaryGrants
             broker.temporary_grants = TemporaryGrants(registry)
             from broker.jobs import Jobs
-            broker.jobs = Jobs(registry)
+            try:
+                broker.jobs = Jobs(registry)
+            except (sqlite3.Error, ValueError):  # approvals must work without them
+                broker.jobs = None
+                print('[AgentGate] jobs are unavailable: jobs.sqlite3 could not be opened.', file=sys.stderr)
         gmail_tools = None
         if operator_token:
             from broker.gmail_tools import GmailTools
@@ -188,9 +193,10 @@ async def _run_locked(
             )
             if operator_token:
                 from broker.dashboard import create_dashboard
-                from broker.jobs import JobChecker
-                broker.job_checker = JobChecker(broker.jobs, github_tools.github)
-                tasks.append(asyncio.create_task(broker.job_checker.run()))
+                if broker.jobs is not None:
+                    from broker.jobs import JobChecker
+                    broker.job_checker = JobChecker(broker.jobs, github_tools.github)
+                    tasks.append(asyncio.create_task(broker.job_checker.run()))
                 imessage_service = build_imessage_service(config, registry, broker, gmail_tools, github_tools,
                                                           calendar_tools=calendar_tools)
                 broker.imessage_service = imessage_service

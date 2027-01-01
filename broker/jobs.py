@@ -13,6 +13,7 @@ import secrets
 import sqlite3
 import sys
 
+from broker.agent_registry import AgentRegistry
 from broker.imessage_wording import _LINK, one_line
 
 MAX_WORKING = 20
@@ -72,12 +73,20 @@ def _results(value) -> list[dict]:
     return results
 
 
+class _JobsFile(AgentRegistry):
+    """As private as the identities, but a file of its own: a busy one must never hold up a sign-in or an approval."""
+
+    def _initialize(self) -> None:
+        pass  # Jobs makes its own tables
+
+
 class Jobs:
-    """Kept in the same permission-restricted SQLite file as identities."""
+    """Kept in a private SQLite file next to the identities."""
 
     def __init__(self, registry, clock=None):
-        self.registry = registry
+        self._file = _JobsFile(registry.path.with_name('jobs.sqlite3'))
         self.clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
+        self._not_told = set()  # jobs whose text was stopped after it was marked
         with self._open() as conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS jobs (
                 id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, title TEXT NOT NULL, goal TEXT NOT NULL,
@@ -95,7 +104,7 @@ class Jobs:
         self.text_chat = row['chat_id'] if row else None
 
     def _open(self, write: bool = True):
-        return _Transaction(self.registry, write)
+        return _Transaction(self._file, write)
 
     def _count(self, conn) -> None:
         """Kept in memory, because the app asks every second or two and may never wait for the file."""
@@ -165,11 +174,13 @@ class Jobs:
                          (outcome, json.dumps(results), not_checked, now, now, int(look), int(not look), row['id']))
         return {'finished': True}
 
-    def for_agent(self, agent: str) -> list[dict]:
-        """An agent's own jobs, the unfinished ones first, with the owner's answers and without what AgentGate found."""
+    def for_agent(self, agent: str, job_id='') -> list[dict]:
+        """One of an agent's own jobs, or all: the unfinished ones first, then by start or latest answer, with the owner's answers and without what AgentGate found."""
         with self._open(write=False) as conn:
-            rows = conn.execute("""SELECT * FROM jobs WHERE agent_id=? ORDER BY status!='working', started_at DESC, rowid DESC LIMIT ?""",
-                                (agent, MAX_WORKING + 20)).fetchall()
+            rows = [self._mine(conn, agent, job_id, working=False)] if job_id else conn.execute(
+                """SELECT * FROM jobs WHERE agent_id=? ORDER BY status!='working', MAX(started_at, COALESCE(
+                       (SELECT MAX(answered_at) FROM job_questions WHERE job_id=jobs.id), '')) DESC, rowid DESC LIMIT ?""",
+                (agent, MAX_WORKING + 20)).fetchall()
             jobs = [self._job(conn, row) for row in rows]
         return [{'job_id': job['id'], **{key: job[key] for key in ('title', 'goal', 'status', 'started_at', 'finished_at')},
                  'questions': [{key: item[key] for key in ('text', 'suggestion', 'answer')} for item in job['questions']]}
@@ -226,6 +237,7 @@ class Jobs:
                 conn.execute("UPDATE jobs SET told=1 WHERE status!='working'")
             conn.execute('INSERT OR REPLACE INTO job_texts VALUES (1, ?)', (chat_id,))
         self.text_chat = chat_id
+        self._not_told.clear()
 
     def next_summary(self, zone=None) -> tuple[list[str], str] | None:
         """The text that is due now, with the jobs in it. Call ``mark_told`` just before sending it."""
@@ -233,7 +245,8 @@ class Jobs:
         if not FIRST_HOUR <= now.astimezone(zone).hour < LAST_HOUR:
             return None
         with self._open(write=False) as conn:
-            rows = conn.execute("SELECT * FROM jobs WHERE status!='working' AND told=0 ORDER BY finished_at, rowid").fetchall()
+            rows = [row for row in conn.execute("SELECT * FROM jobs WHERE status!='working' ORDER BY finished_at, rowid")
+                    if not row['told'] or row['id'] in self._not_told]
             if not rows:
                 return None
             working = conn.execute("SELECT COUNT(*) FROM jobs WHERE status='working'").fetchone()[0]
@@ -245,14 +258,23 @@ class Jobs:
     def mark_told(self, job_ids: list[str], told: bool = True) -> None:
         with self._open() as conn:
             conn.executemany('UPDATE jobs SET told=? WHERE id=?', [(int(told), job_id) for job_id in job_ids])
+        self._not_told.difference_update(job_ids)
+
+    def not_told(self, job_ids: list[str]) -> None:
+        """Their text was not sent after all. It still comes if this cannot be saved, unless AgentGate ends first."""
+        self._not_told.update(job_ids)
+        try:
+            self.mark_told(job_ids, False)
+        except (sqlite3.Error, ValueError):
+            pass
 
 
 class _Transaction:
-    def __init__(self, registry, write: bool):
-        self._registry, self._write = registry, write
+    def __init__(self, file: _JobsFile, write: bool):
+        self._file, self._write = file, write
 
     def __enter__(self):
-        self._conn = self._registry._connect()
+        self._conn = self._file._connect()
         try:
             self._conn.execute('BEGIN IMMEDIATE' if self._write else 'BEGIN')
         except BaseException:
@@ -271,11 +293,13 @@ class _Transaction:
 
 _SCHEME = re.compile(r'\b([a-z][a-z0-9+.-]*:)(?=\S)', re.IGNORECASE)
 _DOT = re.compile(r'(?<=\S)[.\u3002\uff0e\uff61](?=\w*[^\W\d])')
+_ADDRESS = re.compile(r'\d{1,3}(?:\.\d{1,3}){3}')
 
 
 def _no_links(text: str) -> str:
     """A phone also makes links of bare names such as example.com and of mailto:. A space keeps them readable and dead."""
-    return _DOT.sub(' .', _SCHEME.sub(r'\1 ', _LINK.sub('(link)', text)))
+    text = _ADDRESS.sub(lambda found: found[0].replace('.', ' .'), _LINK.sub('(link)', text))
+    return _DOT.sub(' .', _SCHEME.sub(r'\1 ', text))
 
 
 def _quote(text: str, limit: int) -> str:
@@ -289,7 +313,7 @@ def summary(jobs: list[dict], working: int = 0) -> str:
     lines = [f'AgentGate: {count} finished{f", {working} still going" if working else ""}.']
     for job in jobs[:SUMMARY_JOBS]:
         lines.append('')
-        lines.append(f'{_quote(job["title"], 80)}: {one_line(job["agent"], 40)} says it is {job["status"]}.')
+        lines.append(f'{_quote(job["title"], 80)}: {_no_links(one_line(job["agent"], 40))} says it is {job["status"]}.')
         checks = [check for check in job['checks'] or [] if check]
         lines += [f'Checked: {_no_links(check["text"])}' for check in checks]  # an agent chose the repository's name
         if not checks:
@@ -358,6 +382,18 @@ def check_pull(github, link: str, *, early: bool = False) -> dict:
     return found('ok', f'{state}, and its GitHub checks passed.', final=merged)
 
 
+class _Stoppable:
+    """GitHub for one lookup. A thread cannot be ended, so after a stop it makes no further request."""
+
+    def __init__(self, github):
+        self._github, self.stopped = github, False
+
+    def call(self, operation, **arguments):
+        if self.stopped:
+            raise JobError('The lookup was stopped.')
+        return self._github.call(operation, **arguments)
+
+
 class JobChecker:
     """Looks up what finished jobs claim, while GitHub's answer can still change."""
 
@@ -381,11 +417,14 @@ class JobChecker:
                 if not result['pull_request']:
                     checks.append(None)
                     continue
+                github = _Stoppable(self._github)
                 try:
                     async with asyncio.timeout(CHECK_TIMEOUT):
-                        checks.append(await asyncio.to_thread(check_pull, self._github, result['pull_request'], early=age < CHECKS_APPEAR))
+                        checks.append(await asyncio.to_thread(check_pull, github, result['pull_request'], early=age < CHECKS_APPEAR))
                 except asyncio.TimeoutError:
                     checks.append({'verdict': 'unknown', 'text': 'GitHub did not answer in time.', 'pending': True, 'final': False})
+                finally:
+                    github.stopped = True
             made = [check for check in checks if check]
             late = age >= STOP_CHECKING
             pending = not late and any(check['pending'] for check in made)
@@ -437,9 +476,9 @@ def register_job_tools(mcp, broker, *, identity_resolver) -> None:
         return await act(agent, 'start', title, goal)
 
     @mcp.tool(name='jobs.list')
-    async def list_jobs(agent: str | None = None) -> dict:
-        """List your own jobs with the owner's answers to your questions."""
-        return await act(agent, 'for_agent')
+    async def list_jobs(job_id: str = '', agent: str | None = None) -> dict:
+        """List your own jobs with the owner's answers to your questions, or only the one with this job_id."""
+        return await act(agent, 'for_agent', job_id)
 
     @mcp.tool(name='jobs.ask')
     async def ask(job_id: str, question: str, suggestion: str = '', agent: str | None = None) -> dict:

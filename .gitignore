@@ -10,5 +10,6 @@ client_secret*.json
 oauth-client*.json
 
 data/agents.sqlite3*
+data/jobs.sqlite3*
 data/agent-credentials/
 *.broker.lock

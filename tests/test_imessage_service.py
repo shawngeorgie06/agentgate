@@ -5,6 +5,7 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import stat
 import sys
 import threading
@@ -2263,8 +2264,7 @@ def finish_job(jobs, title):
 
 
 def texts_any_time(monkeypatch):
-    monkeypatch.setattr(svc, 'SUMMARY_EVERY', dt.timedelta(0))
-    monkeypatch.setattr(svc, 'APPROVAL_POLL_SECONDS', 0.01)
+    monkeypatch.setattr(svc, 'SUMMARY_SECONDS', 0.01)
     monkeypatch.setattr('broker.jobs.FIRST_HOUR', 0)
     monkeypatch.setattr('broker.jobs.LAST_HOUR', 24)
 
@@ -2324,42 +2324,45 @@ async def test_a_new_pairing_starts_without_job_summaries(tmp_path, registry):
     await service.stop()
 
 
-async def test_a_summary_goes_after_a_waiting_request_and_its_failure_does_not_cut_that_off(tmp_path, registry, monkeypatch):
+async def test_a_summary_and_a_request_never_hold_each_other_up_or_cut_each_other_off(tmp_path, registry, monkeypatch):
     from broker.jobs import Jobs
     texts_any_time(monkeypatch)
     world, clock = FakeWorld(), Clock()
     service, queue = await approvals_on(tmp_path, world, clock, registry)
     service._jobs = jobs = Jobs(registry, clock)
     await service.enable_summaries()
-    order, slow, bridge_send = [], asyncio.Event(), FakeBridge.send_text
+    sending, slow_summary, slow_request, bridge_send = asyncio.Event(), asyncio.Event(), asyncio.Event(), FakeBridge.send_text
+    requests = []
 
     async def send_text(self, text):
         if text.startswith('AgentGate: '):
-            order.append('summary')
+            sending.set()
+            await slow_summary.wait()
             raise MessagesBridgeError('send_uncertain')
-        order.append('request')
-        await slow.wait()
+        requests.append(text)
+        await slow_request.wait()
         return await bridge_send(self, text)
     monkeypatch.setattr(FakeBridge, 'send_text', send_text)
+    finish_job(jobs, 'Night work')
+    await asyncio.wait_for(sending.wait(), 3)
     task = await submit(queue, details=email_details())
-    await wait_until(lambda: order)
-    finish_job(jobs, 'While the request is being sent')
+    await wait_until(lambda: requests)  # while the summary is still being sent
+    slow_summary.set()
     await asyncio.sleep(0.05)
-    assert order == ['request']
-    slow.set()
-    await wait_until(lambda: 'summary' in order)
-    assert len(approval_texts(world)) == 1 and order == ['request', 'summary']
+    assert service.status()['connected'] is True  # the failed summary waits for the request before it restarts the helper
+    slow_request.set()
+    await wait_until(lambda: approval_texts(world))
+    assert len(requests) == 1
     queue.resolve(queue.get_pending(), False)
     await task
     await service.stop()
 
 
-async def test_a_summary_stopped_before_it_was_sent_is_still_to_come(tmp_path, registry, monkeypatch):
+async def summary_being_marked(tmp_path, registry, monkeypatch):
+    """A service whose summary is stopped just while its jobs are being marked, and what lets it go on."""
     from broker.jobs import Jobs
-    jobs = Jobs(registry, Clock())
-    monkeypatch.setattr('broker.jobs.FIRST_HOUR', 0)
-    monkeypatch.setattr('broker.jobs.LAST_HOUR', 24)
-    world = FakeWorld()
+    texts_any_time(monkeypatch)
+    jobs, world = Jobs(registry, Clock()), FakeWorld()
     service = make_service(tmp_path, world, Clock(), registry=registry, jobs=jobs)
     await pair(service, world)
     await service.enable_summaries()
@@ -2367,16 +2370,59 @@ async def test_a_summary_stopped_before_it_was_sent_is_still_to_come(tmp_path, r
     started, go_on, mark = threading.Event(), threading.Event(), jobs.mark_told
 
     def slow_mark(job_ids, told=True):
+        if not told:
+            raise sqlite3.OperationalError('database is locked')
         started.set()
         go_on.wait(3)
         mark(job_ids, told)
     jobs.mark_told = slow_mark
-    sending = asyncio.create_task(service._send_summary(None))
+    sent = []
+
+    class Bridge:
+        async def send_text(self, text):
+            sent.append(text)
+    sending = asyncio.create_task(service._send_summary(Bridge()))
     await wait_until(started.is_set)
+    return service, jobs, sending, go_on, sent
+
+
+async def test_a_summary_stopped_before_it_was_sent_is_still_to_come(tmp_path, registry, monkeypatch):
+    service, jobs, sending, go_on, sent = await summary_being_marked(tmp_path, registry, monkeypatch)
     sending.cancel()
     await asyncio.sleep(0)
     go_on.set()
     with pytest.raises(asyncio.CancelledError):
         await sending
-    assert jobs.next_summary() is not None
+    assert sent == [] and jobs.next_summary() is not None  # although taking the mark back failed
+    await service.stop()
+
+
+async def test_a_summary_turned_off_at_the_last_moment_is_not_sent(tmp_path, registry, monkeypatch):
+    service, jobs, sending, go_on, sent = await summary_being_marked(tmp_path, registry, monkeypatch)
+    await service.disable_summaries()
+    go_on.set()
+    await sending
+    assert sent == []
+    await service.stop()
+
+
+async def test_no_pairing_is_made_while_the_old_choice_cannot_be_cleared(tmp_path, registry, monkeypatch):
+    from broker.jobs import Jobs
+    world, jobs = FakeWorld(), Jobs(registry)
+    service = make_service(tmp_path, world, Clock(), registry=registry, jobs=jobs)
+    await pair(service, world)
+    await service.enable_summaries()
+    save = jobs.send_texts_to
+
+    def locked(_chat_id):
+        raise sqlite3.OperationalError('database is locked')
+    jobs.send_texts_to = locked
+    assert (await service.unpair())['paired'] is False
+    with pytest.raises(AssertionError):
+        await pair(service, world)
+    assert service.status()['paired'] is False
+    jobs.send_texts_to = save
+    await service.cancel_pairing()
+    await pair(service, world)
+    assert service.status()['summaries'] is False and Jobs(registry).text_chat is None
     await service.stop()

@@ -18,7 +18,7 @@ At the end call jobs.finish with what you did, the pull request for each result,
 | --- | --- |
 | `jobs.start` | Starts a job with a title and a goal, and returns its `job_id` |
 | `jobs.ask` | Leaves a question for you. It returns at once, so the agent can go on |
-| `jobs.list` | Shows the agent its own jobs, with your answers |
+| `jobs.list` | Shows the agent its own jobs, or one of them, with your answers |
 | `jobs.finish` | Reports the job as `done` or `stuck`, with results and what was not checked |
 
 The same is available from the [command line](../README.md#json-command-line-client):
@@ -37,7 +37,7 @@ An agent's report is its own word, and the **Jobs** page shows it as that. When 
 - **Look at this:** it does not exist for your sign-in, was closed without being merged, conflicts, or a check did not pass.
 - **Not confirmed:** the checks are still running, there are none or more than it reads (300 runs), GitHub has not said whether it can be merged, or GitHub could not be reached.
 
-It looks again every minute while an answer is missing, and every 10 minutes after that, until the pull request is merged with its checks passed or 6 hours after the job finished. This says nothing about whether the change is good, or whether the pull request is about this job. Checks from services other than GitHub Actions are not read. The agent never sees what AgentGate found.
+It looks again every minute while an answer is missing (for a pull request without any checks, only in the first 5 minutes), and every 10 minutes after that, until the pull request is merged with its checks passed or 6 hours after the job finished. This says nothing about whether the change is good, or whether the pull request is about this job. Checks from services other than GitHub Actions are not read. The agent never sees what AgentGate found.
 
 ## Questions
 
@@ -56,4 +56,4 @@ Requests that need your approval still come one by one, and still run out as bef
 
 ## What is kept
 
-Jobs, questions and answers are in the private file that holds your agent identities. The last 200 finished jobs are kept, and older ones that still have an open question. Removing one from the list deletes it, and does not stop the agent. The audit log records that a job started, asked or finished, never the text.
+Jobs, questions and answers are in `jobs.sqlite3`, a private file next to your agent identities. The last 200 finished jobs are kept, and older ones that still have an open question. Removing one from the list deletes it, and does not stop the agent. The audit log records that a job started, asked or finished, never the text.

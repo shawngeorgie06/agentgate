@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import re
 import sqlite3
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -151,10 +152,44 @@ def test_old_finished_jobs_go_away_but_not_with_an_open_question(jobs, monkeypat
 
 def test_an_agent_still_sees_an_old_job_it_has_not_finished(jobs):
     first = jobs.start('helper', 'Long one', '')['job_id']
+    answered_late = jobs.start('helper', 'Stuck', '')['job_id']
+    jobs.ask('helper', answered_late, 'Q', '')
+    jobs.finish('helper', answered_late, 'stuck', [], '')
     for _ in range(50):
         jobs.clock.advance(minutes=1)
         finished(jobs)
     assert jobs.for_agent('helper')[0]['job_id'] == first
+    jobs.clock.advance(minutes=1)
+    jobs.answer(next(job for job in jobs.all() if job['id'] == answered_late)['questions'][0]['id'], 'Go on')
+    assert jobs.for_agent('helper')[1]['job_id'] == answered_late
+    for _ in range(50):
+        jobs.clock.advance(minutes=1)
+        finished(jobs)
+    asked, = jobs.for_agent('helper', answered_late)
+    assert asked['questions'][0]['answer'] == 'Go on'
+    with pytest.raises(JobError, match='no job'):
+        jobs.for_agent('other', answered_late)
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_lookup_asks_github_nothing_more(jobs):
+    asked, go_on = threading.Event(), threading.Event()
+
+    class SlowGitHub(FakeGitHub):
+        def call(self, operation, **arguments):
+            asked.set()
+            go_on.wait(3)
+            return super().call(operation, **arguments)
+    github = SlowGitHub()
+    finished(jobs)
+    task = asyncio.create_task(JobChecker(jobs, github).check())
+    await asyncio.to_thread(asked.wait, 3)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    go_on.set()
+    await asyncio.sleep(0.1)
+    assert [operation for operation, _ in github.calls] == ['pull']
 
 
 def test_an_agent_cannot_leave_questions_without_end(jobs, monkeypatch):
@@ -314,7 +349,7 @@ def test_an_agents_words_cannot_pass_for_agentgates(jobs):
 
 
 @pytest.mark.parametrize('words', ['example.com', 'mailto:me@example.com', 'sms:123', 'see bit.ly/x', 'EXAMPLE.COM', 'example\u3002com',
-                                   'http://example.com', 'münchen.de', 'a.example.xn--p1ai'])
+                                   'http://example.com', '192.0.2.1', 'münchen.de', 'a.example.xn--p1ai'])
 def test_no_text_holds_anything_a_phone_makes_a_link_of(jobs, words):
     job_id = jobs.start('helper', words, '')['job_id']
     jobs.ask('helper', job_id, words, '')
@@ -371,16 +406,20 @@ async def test_agent_tools_and_the_owners_answer(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_busy_file_never_holds_up_the_app(tmp_path):
+    from broker.http_auth import RegistryTokenVerifier
     async with dashboard(tmp_path) as (client, broker, *_):
-        broker.jobs = jobs = Jobs(AgentRegistry(tmp_path / 'agents.sqlite3'))
+        registry = AgentRegistry(tmp_path / 'agents.sqlite3')
+        token = registry.register('helper')['token']
+        broker.jobs = jobs = Jobs(registry)
         jobs.ask('helper', jobs.start('helper', 'T', '')['job_id'], 'Q', '')
-        locked = sqlite3.connect(tmp_path / 'agents.sqlite3', isolation_level=None)
+        locked = sqlite3.connect(tmp_path / 'jobs.sqlite3', isolation_level=None)
         locked.execute('BEGIN EXCLUSIVE')
         try:
             waiting = asyncio.create_task(client.get('/api/jobs'))
             await asyncio.sleep(0.05)
             async with asyncio.timeout(2):
                 assert (await client.get('/api/status')).json()['data']['job_questions'] == 1
+                assert await RegistryTokenVerifier(registry).verify_token(token)  # an agent's sign-in
             assert not waiting.done()
         finally:
             locked.execute('ROLLBACK')

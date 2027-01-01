@@ -33,7 +33,7 @@ class Clock:
 
 class FakeGitHub:
     def __init__(self, pull=None, runs=(), error=None, runs_error=None):
-        self.pull = {'state': 'open', 'merged': False, 'draft': False, 'mergeable': True, 'head': {'sha': 'a' * 40}, **(pull or {})}
+        self.pull = {'state': 'open', 'merged': False, 'draft': False, 'mergeable': True, 'head': {'sha': 'a' * 40, 'ref': 'fix'}, **(pull or {})}
         self.runs, self.error, self.runs_error, self.calls = list(runs), error, runs_error, []
 
     def call(self, operation, before_dispatch=None, **arguments):
@@ -235,8 +235,14 @@ RUNNING = dict(status='in_progress', conclusion=None)
     (FakeGitHub(runs=[run(conclusion='failure', pulls=[]), run(at='2027-01-01T11:00:00Z', pulls=[])]), 'unknown', 'may be for another', False, False),
     (FakeGitHub(runs=[run(conclusion='failure', pulls=[7, 8]), run(at='2027-01-01T11:00:00Z', pulls=[7, 8])]), 'unknown', 'may be for another', False, False),
     (FakeGitHub(runs=[run(**RUNNING, pulls=[]), run(at='2027-01-01T11:00:00Z', pulls=[])]), 'unknown', 'may be for another', False, False),
-    (FakeGitHub(runs=[run(conclusion='failure', event='push', pulls=[], branch='a'), run(at='2027-01-01T11:00:00Z', event='push', pulls=[], branch='b')]),
-     'problem', '1 of 2', False, False),
+    (FakeGitHub(runs=[run(pulls=[], branch='other')]), 'unknown', 'ran no checks', False, False),
+    (FakeGitHub(runs=[run(event='push', pulls=[8], branch='other')]), 'unknown', 'ran no checks', False, False),
+    (FakeGitHub(runs=[run(event='push', pulls=[], branch='other')]), 'unknown', 'ran no checks', False, False),
+    (FakeGitHub(runs=[run(event='push', pulls=[])]), 'ok', 'passed', False, False),
+    (FakeGitHub(runs=[run(event='push', pulls=[7, 8])]), 'ok', 'passed', False, False),
+    (FakeGitHub(runs=[run(), run(conclusion='failure', event='push', pulls=[], branch='other')]), 'problem', '1 of 2', False, False),
+    (FakeGitHub(runs=[run(), run(conclusion='failure', event='push', pulls=[], branch='other'),
+                      run(at='2027-01-01T11:00:00Z', event='push', pulls=[], branch='other')]), 'ok', 'passed', False, False),
     (FakeGitHub(runs=[run()] * 300), 'unknown', 'more GitHub checks than', False, False),
     (FakeGitHub(runs=[run(**RUNNING)]), 'unknown', 'still running', True, False),
     (FakeGitHub(runs=[run(conclusion='failure'), run(name='Lint', **RUNNING)]), 'problem', '1 of 2', True, False),

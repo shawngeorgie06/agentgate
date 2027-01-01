@@ -367,18 +367,25 @@ def check_pull(github, link: str, *, early: bool = False) -> dict:
         runs, complete = _runs(github, owner=owner, repo=repo, commit=(pull.get('head') or {}).get('sha'))
     except Exception:
         return found('unknown', f'{state}, but its checks could not be read.', pending=True)
+    branch = (pull.get('head') or {}).get('ref')
     newest, unclear = {}, False  # two workflows may have the same name, so the name alone does not tell them apart
     for run in sorted(runs, key=lambda run: (str(run.get('created_at')), run.get('id') or 0)):
         # Two pull requests can have the same commit, and a check of one says nothing about the other.
-        of_a_pull = str(run.get('event')).startswith('pull_request')
-        pulls = set(run.get('pull_requests') or ()) if of_a_pull else {int(number)}
-        if pulls and int(number) not in pulls:
-            continue
-        key, surely = (run.get('workflow_id'), run.get('name'), run.get('event'), run.get('head_branch')), pulls == {int(number)}
-        older, older_surely = newest.get(key, (None, True))
-        unclear = unclear or older is not None and not _passed(older) and not (surely and older_surely)
-        newest[key] = run, surely
-    newest = [run for run, _ in newest.values()]
+        same_branch = branch is not None and run.get('head_branch') == branch
+        if str(run.get('event')).startswith('pull_request'):
+            pulls = set(run.get('pull_requests') or ())
+            if int(number) not in pulls if pulls else not same_branch:
+                continue
+            related, surely = True, pulls == {int(number)}
+        else:  # a run for a branch, such as after a push
+            related = surely = same_branch
+        key = run.get('workflow_id'), run.get('name'), run.get('event'), run.get('head_branch')
+        older, older_surely, _ = newest.get(key, (None, True, True))
+        # Runs for another branch follow each other there, so only those for this pull request can be mixed up.
+        unclear = unclear or related and older is not None and not _passed(older) and not (surely and older_surely)
+        newest[key] = run, surely, related
+    # The commit failing on another branch is worth a look. Passing there does not confirm this pull request.
+    newest = [run for run, _, related in newest.values() if related or not _passed(run)]
     failed = [run for run in newest if run.get('status') == 'completed' and not _passed(run)]
     running = any(run.get('status') != 'completed' for run in newest)
     if failed:

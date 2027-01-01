@@ -2,13 +2,14 @@
 export function node(tag, text, cls) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
 export function detail(target, label, value) { target.append(node('div', label, 'detail-label'), node('div', Array.isArray(value) ? value.join(', ') : (value || '—'), 'detail-value')); }
 // Characters that draw nothing or reorder the text around them would hide what is being approved, so name them.
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/gu;
-const afterEmoji = (text, at) => /[\p{Extended_Pictographic}0-9#*]$/u.test(text.slice(Math.max(0, at - 2), at));
+// A typed "[U+200B]" has its own bracket named, so it cannot pass for a hidden character.
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|\[(?=U\+[0-9A-F]{4,6}\])/gu;
+const inEmoji = (text, at) => /\p{Extended_Pictographic}$/u.test(text.slice(Math.max(0, at - 2), at)) || /^[0-9#*]\uFE0F\u20E3/.test(text.slice(at - 1, at + 2));
 export function shown(value) {
   if (Array.isArray(value)) return value.map(shown);
   if (typeof value !== 'string') return value;
   return value.replaceAll('\r\n', '\n').replace(HIDDEN, (ch, at, text) =>
-    ch === '\n' || ch === '\t' || (ch === '\uFE0F' && afterEmoji(text, at)) ? ch : `[U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}]`);
+    ch === '\n' || ch === '\t' || (ch === '\uFE0F' && inEmoji(text, at)) ? ch : `[U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}]`);
 }
 function bodyText(message) {
   const parts = message.parts || [];

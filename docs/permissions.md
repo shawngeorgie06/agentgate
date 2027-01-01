@@ -29,6 +29,6 @@ Only the independent operator credential can inspect or modify permissions. Agen
 
 ## GitHub, Google Calendar and temporary grants
 
-GitHub Read permits repository metadata, files, issues, pull requests, comments and Actions runs; Write permits creating issues and comments only after approval or denies both. Google Calendar Read permits listing calendars, events and free/busy times; Write permits adding, changing and cancelling events and answering invitations only after approval or denies it. Saving one service's rules preserves the other services' rules.
+GitHub Read permits repository metadata, files, issues, pull requests, comments and Actions runs; Write permits creating issues and comments only after approval or denies both. Google Calendar Read permits listing calendars, events and free/busy times; Write permits adding, changing and cancelling events, inviting guests to new ones and answering invitations only after approval or denies it. Saving one service's rules preserves the other services' rules.
 
 An explicit operator grant in Temporary access overrides one baseline permission, including **Never**, until its expiry or revocation. Sends, GitHub writes and calendar writes offer **Ask me each time** only. The private identity database stores grant history and UTC expiry; grants never rewrite policy YAML. Dispatch checks identity, policy revision, access mode, current time-window eligibility, and captured grant expiry again. Requests whose access changed must be submitted anew.

@@ -9,11 +9,11 @@ It runs on your own machine. On macOS it can run in the background as a login se
 - **Encrypted credential store:** Argon2id key derivation and AES-256-GCM encryption, with a per-credential salt and nonce. Gmail, GitHub and Google Calendar tokens never leave the broker.
 - **Agent identities:** each agent gets its own bearer credential, which can expire, be replaced or be revoked without a restart. A caller can't claim a different identity by passing another agent name.
 - **Policies and permissions:** YAML policies with time windows and auto-approval rules for API keys. Per-agent allow, ask or deny rules for Gmail, GitHub and Google Calendar, plus temporary grants of 1–1440 minutes.
-- **Approvals:** sending email, creating GitHub issues and comments, adding, changing or cancelling calendar events, answering invitations and adding policies always need your approval. Everything else follows the current mode (AUTO or MANUAL) and the matching policy.
+- **Approvals:** sending email, creating GitHub issues and comments, adding, changing or cancelling calendar events, inviting guests, answering invitations and adding policies always need your approval. Everything else follows the current mode (AUTO or MANUAL) and the matching policy.
 - **API keys without exposure:** link a key to one API address and AgentGate makes the calls. Agents never see the key.
 - **Gmail:** search, read and create drafts. Sending a draft needs approval.
 - **GitHub:** list repositories and issues, read files, and read pull requests with their diffs, reviews, comments and Actions runs. Creating an issue or a comment needs approval.
-- **Google Calendar:** list calendars and events and check free/busy times. Adding, changing or cancelling an event, or answering an invitation, needs approval. Nobody else is ever invited.
+- **Google Calendar:** list calendars and events and check free/busy times. Adding, changing or cancelling an event, inviting guests to a new one, or answering an invitation, needs approval.
 - **Operator app:** a local browser UI at `http://127.0.0.1:8765/app` for agents, connections, permissions, temporary access, inbox and drafts, approvals and recent activity.
 - **iMessage assistant:** ask about your email, GitHub and calendar, draft email replies, and approve requests by texting yourself. It uses Apple's on-device model.
 - **macOS background service:** a per-user LaunchAgent with the vault unlock saved in your Keychain, plus a small native `AgentGate.app` opener and optional [notifications](docs/background.md#notifications) when a request is waiting.
@@ -125,7 +125,7 @@ Disconnecting only removes the local credential. To revoke access at Google or G
 | `github.create_issue` | Create one issue; always needs approval of the exact repository, title and body |
 | `github.create_comment` | Comment on one issue or pull request; always needs approval of the exact place and text |
 | `calendar.calendars`, `calendar.events`, `calendar.freebusy` | Calendars, events in a time range, busy intervals |
-| `calendar.create_event` | Create one event with no attendees; always needs approval of the exact event |
+| `calendar.create_event` | Create one event, with up to 20 guests; always needs approval of the exact event and guest list |
 | `calendar.change_event`, `calendar.cancel_event` | Change or cancel one event that involves nobody else; always needs approval |
 | `calendar.answer_invitation` | Accept, decline or tentatively accept one invitation; always needs approval |
 

@@ -38,13 +38,17 @@ class CalendarTools(ConnectorTools):
 
     async def create_event(self, agent: str, *, summary: str, start: str, end: str,
                            time_zone: str = '', location: str = '', description: str = '',
-                           calendar_id: str = 'primary', request_id: str, identity_guard=None) -> dict:
+                           guests: list[str] | None = None, calendar_id: str = 'primary', request_id: str,
+                           identity_guard=None) -> dict:
         if not valid_request_id(request_id):
             return {'ok': False, 'reason': REQUEST_ID_RULE}
         try:
             calendar_id = validate_calendar_id(calendar_id)
             body = event_body(summary=summary, start=start, end=end, time_zone=time_zone,
-                              location=location, description=description)
+                              location=location, description=description, guests=guests)
+            if body.get('attendees') and calendar_id != 'primary':
+                # On a shared calendar, the invitation would go out in the name of that calendar or its owner.
+                raise CalendarError('Guests can only be invited from the main calendar. Leave out calendar_id.')
         except CalendarError as exc:
             return {'ok': False, 'reason': str(exc)}
         # Capture the connection before reading the account: a reconnect that lands
@@ -173,16 +177,18 @@ def register_calendar_tools(mcp: FastMCP, broker: Broker, calendar: Calendar | N
 
     @mcp.tool(name='calendar.create_event')
     async def create_event(summary: str, start: str, end: str, request_id: str = '', time_zone: str = '',
-                           location: str = '', description: str = '', calendar_id: str = 'primary',
-                           account: str = '', agent: str | None = None) -> dict:
+                           location: str = '', description: str = '', guests: list[str] | None = None,
+                           calendar_id: str = 'primary', account: str = '', agent: str | None = None) -> dict:
         """Create one event after explicit operator approval. Use RFC 3339 times with offsets, or YYYY-MM-DD dates
-        for an all-day event (end date exclusive). No attendees are invited. Reuse request_id for retries."""
+        for an all-day event (end date exclusive). guests takes up to 20 plain email addresses; Google emails each an
+        invitation, which shows them the whole event. Only from the main calendar, and an event with guests cannot be
+        changed or cancelled here afterwards. Reuse request_id for retries."""
         tools, resolved, guard, refusal = caller(agent, account)
         if refusal:
             return refusal
         return await tools.create_event(resolved, summary=summary, start=start, end=end, time_zone=time_zone,
-                                        location=location, description=description, calendar_id=calendar_id,
-                                        request_id=request_id, identity_guard=guard)
+                                        location=location, description=description, guests=guests,
+                                        calendar_id=calendar_id, request_id=request_id, identity_guard=guard)
 
     @mcp.tool(name='calendar.change_event')
     async def change_event(event_id: str, request_id: str = '', summary: str | None = None, start: str | None = None,

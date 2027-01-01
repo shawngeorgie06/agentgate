@@ -42,6 +42,10 @@ _MAX_FREEBUSY_RANGE = dt.timedelta(days=62)
 _MAX_EVENT_LENGTH = dt.timedelta(days=31)
 _DATE = re.compile(r'\d{4}-\d{2}-\d{2}')
 _CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f]')
+MAX_GUESTS = 20  # few enough to read one by one before approving
+# A bare address in plain letters: no name that could mislead, and no letter that only looks like another.
+_ADDRESS = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
+                      r'@([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?')
 
 
 class CalendarError(Exception):
@@ -116,7 +120,7 @@ def _text(value: object, label: str, *, maximum: int, required: bool = False, si
 
 
 def validate_calendar_id(value: object) -> str:
-    if not isinstance(value, str) or not value or len(value) > 256 or any(c.isspace() or ord(c) < 32 for c in value):
+    if not isinstance(value, str) or not value or len(value) > 256 or not all('!' <= c <= '~' for c in value):
         raise CalendarError('calendar_id must be a calendar ID such as "primary".')
     return value
 
@@ -129,7 +133,7 @@ def _instant(value: object, label: str) -> dt.datetime:
         parsed = dt.datetime.fromisoformat(value.replace('Z', '+00:00').replace('z', '+00:00'))
     except ValueError:
         parsed = None
-    if parsed is None or parsed.tzinfo is None or 'T' not in value.upper():
+    if parsed is None or parsed.tzinfo is None or 'T' not in value.upper() or parsed.utcoffset().total_seconds() % 60:
         raise CalendarError(f'{label} must be an RFC 3339 time with an offset, such as 2026-11-18T09:00:00-05:00.')
     return parsed
 
@@ -213,8 +217,20 @@ def _times(start: object, end: object, time_zone: object) -> tuple[dict, dict]:
     return start_value, end_value
 
 
+def _guests(value: object) -> list[dict]:
+    """Each address to invite, once."""
+    if not isinstance(value, list) or len(value) > MAX_GUESTS:
+        raise CalendarError(f'guests must list at most {MAX_GUESTS} email addresses.')
+    for address in value:
+        if not isinstance(address, str) or len(address) > 254 or not _ADDRESS.fullmatch(address) or address.index('@') > 64:
+            raise CalendarError('Each guest must be a plain email address, such as sam@example.com, without a name.')
+    if len({address.lower() for address in value}) != len(value):
+        raise CalendarError('guests lists the same address twice.')
+    return [{'email': address} for address in value]
+
+
 def event_body(*, summary: object, start: object, end: object, time_zone: object = '',
-               location: object = '', description: object = '') -> dict:
+               location: object = '', description: object = '', guests: object = None) -> dict:
     """Validate an event request into the exact Google Calendar body that will be approved and inserted."""
     summary = _text(summary, 'summary', maximum=1024, required=True)
     location = _text(location, 'location', maximum=1024)
@@ -227,6 +243,9 @@ def event_body(*, summary: object, start: object, end: object, time_zone: object
         body['location'] = location
     if description:
         body['description'] = description
+    attendees = _guests([] if guests is None else guests)
+    if attendees:
+        body['attendees'] = attendees
     return body
 
 
@@ -549,7 +568,9 @@ class Calendar(SignInState):
         if not isinstance(event_id, str) or not re.fullmatch(r'[0-9a-v]{5,1024}', event_id):
             raise CalendarError('The event ID is invalid.')
         self._renew()
-        response = self._write('post', calendar_id, '', before_dispatch, json={**body, 'id': event_id})
+        # Guests were approved as people who get an email. Without one, the event could appear in their calendar unannounced, or never.
+        response = self._write('post', calendar_id, '', before_dispatch, json={**body, 'id': event_id},
+                               notify='all' if body.get('attendees') else 'none')
         if response.status_code == 409:
             raise CalendarError('An event for this request already exists in Google Calendar.')
         if response.status_code == 404:

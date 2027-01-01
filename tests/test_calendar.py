@@ -135,6 +135,7 @@ def test_event_body_builds_exact_timed_and_all_day_bodies():
 @pytest.mark.parametrize('changes', [
     {'summary': ''}, {'summary': 'Two\nlines'}, {'summary': 'x' * 1025},
     {'start': '2026-11-20T09:00:00'},  # no offset
+    {'start': '2026-11-20T09:00:00-05:00:15'},  # RFC 3339 has no seconds in an offset
     {'end': '2026-11-20T08:00:00-05:00'},  # before start
     {'end': '2026-12-25T10:00:00-05:00'},  # longer than 31 days
     {'start': '2026-11-20', 'end': '2026-11-20'},  # exclusive end date
@@ -193,6 +194,8 @@ def test_reads_send_bounded_requests_and_return_safe_fields():
     ('events', {'time_min': '2026-01-01', 'time_max': '2026-01-02'}),
     ('events', {'time_min': '2026-01-01T00:00:00Z', 'time_max': '2026-01-02T00:00:00Z', 'limit': 101}),
     ('events', {'time_min': '2026-01-01T00:00:00Z', 'time_max': '2026-01-02T00:00:00Z', 'calendar_id': 'a b'}),
+    *(('events', {'time_min': '2026-01-01T00:00:00Z', 'time_max': '2026-01-02T00:00:00Z', 'calendar_id': name})
+      for name in ('team1\ufe0f@example.test', 'te\u0430m@example.test', 'team\x7f@example.test')),
     ('freebusy', {'time_min': '2026-01-01T00:00:00Z', 'time_max': '2026-03-15T00:00:00Z'}),
     ('freebusy', {'time_min': '2026-01-01T00:00:00Z', 'time_max': '2026-01-02T00:00:00Z', 'calendar_ids': []}),
     ('calendars', {'limit': 0}),
@@ -343,6 +346,69 @@ async def test_invalid_event_requests_fail_before_approval(tmp_path, changes):
     result = await tools.create_event('agent-a', **{**REQUEST, **changes})
     assert result['ok'] is False
     assert broker.approvals.get_pending() is None
+
+
+# Inviting guests.
+
+GUESTS = ['sam@example.test', 'Kim.O+work@mail.example.test']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('approve', [True, False])
+async def test_guests_are_all_shown_and_exactly_those_are_emailed(tmp_path, approve):
+    broker, calendar, _, tools = broker_tools(tmp_path, [Response(data={'id': 'created', 'summary': 'Dentist'})])
+    guests = list(GUESTS)
+    task = asyncio.create_task(tools.create_event('agent-a', **REQUEST, guests=guests))
+    request = await pending(broker)
+    frozen = json.loads(request.details)
+    assert frozen['event']['attendees'] == [{'email': address} for address in GUESTS]
+    assert calendar._session.calls == []
+    guests.append('late@example.test')
+    broker.approvals.resolve(request, approve)
+    assert (await task)['ok'] is approve
+    assert len(calendar._session.calls) == int(approve)
+    if approve:
+        (_, options), = calendar._session.calls
+        assert options['params'] == {'sendUpdates': 'all'}
+        assert options['json'] == {**frozen['event'], 'id': event_id_for('agent-a', 'request-1234567890')}
+    assert 'sam@example.test' not in open(broker.config.logs_path).read()
+
+
+@pytest.mark.asyncio
+async def test_an_invitation_whose_reply_is_lost_is_not_sent_again(tmp_path):
+    broker, calendar, _, tools = broker_tools(tmp_path, [requests.Timeout('response lost')])
+    task = asyncio.create_task(tools.create_event('agent-a', **REQUEST, guests=GUESTS))
+    broker.approvals.resolve(await pending(broker), True)
+    assert 'uncertain' in (await task)['reason']
+    again = await tools.create_event('agent-a', **REQUEST, guests=['other@example.test'])
+    assert not again['ok'] and len(calendar._session.calls) == 1 and broker.approvals.get_pending() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('values,words', [
+    ({'guests': ['Sam <sam@example.test>']}, 'plain email'), ({'guests': ['sam@example.test, kim@example.test']}, 'plain email'),
+    ({'guests': ['sam@example.test\n']}, 'plain email'), ({'guests': ['s\u0430m@example.test']}, 'plain email'),
+    ({'guests': ['sam@localhost']}, 'plain email'), ({'guests': ['sam..b@example.test']}, 'plain email'), ({'guests': ['']}, 'plain email'),
+    ({'guests': [None]}, 'plain email'), ({'guests': ['a' * 65 + '@example.test']}, 'plain email'),
+    ({'guests': 'sam@example.test'}, 'at most 20'), ({'guests': [f'g{n}@example.test' for n in range(21)]}, 'at most 20'),
+    ({'guests': ['sam@example.test', 'SAM@example.test']}, 'twice'),
+    ({'guests': GUESTS, 'calendar_id': 'team@example.test'}, 'main calendar'),
+])
+async def test_guests_that_could_mislead_never_reach_google_or_the_owner(tmp_path, values, words):
+    broker, calendar, _, tools = broker_tools(tmp_path)
+    result = await tools.create_event('agent-a', **{**REQUEST, **values})
+    assert not result['ok'] and words in result['reason']
+    assert broker.approvals.get_pending() is None and calendar._session.calls == []
+
+
+@pytest.mark.asyncio
+async def test_no_guests_means_nobody_is_emailed(tmp_path):
+    broker, calendar, _, tools = broker_tools(tmp_path, [Response(data={'id': 'created'})])
+    task = asyncio.create_task(tools.create_event('agent-a', **REQUEST, guests=[], calendar_id='team@example.test'))
+    request = await pending(broker)
+    assert 'attendees' not in json.loads(request.details)['event']
+    broker.approvals.resolve(request, True)
+    assert (await task)['ok'] and calendar._session.calls[0][1]['params'] == {'sendUpdates': 'none'}
 
 
 # Changing and cancelling.

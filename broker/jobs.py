@@ -166,9 +166,10 @@ class Jobs:
         return {'finished': True}
 
     def for_agent(self, agent: str) -> list[dict]:
-        """An agent's own jobs, newest first, with the owner's answers and without what AgentGate found."""
+        """An agent's own jobs, the unfinished ones first, with the owner's answers and without what AgentGate found."""
         with self._open(write=False) as conn:
-            rows = conn.execute('SELECT * FROM jobs WHERE agent_id=? ORDER BY started_at DESC, rowid DESC LIMIT 20', (agent,)).fetchall()
+            rows = conn.execute("""SELECT * FROM jobs WHERE agent_id=? ORDER BY status!='working', started_at DESC, rowid DESC LIMIT ?""",
+                                (agent, MAX_WORKING + 20)).fetchall()
             jobs = [self._job(conn, row) for row in rows]
         return [{'job_id': job['id'], **{key: job[key] for key in ('title', 'goal', 'status', 'started_at', 'finished_at')},
                  'questions': [{key: item[key] for key in ('text', 'suggestion', 'answer')} for item in job['questions']]}

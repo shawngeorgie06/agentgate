@@ -4,6 +4,8 @@ const SAYS = {working: 'is working on it', done: 'says it is done', stuck: 'says
 const FOUND = {ok: 'Confirmed', problem: 'Look at this', unknown: 'Not confirmed'};
 const when = value => new Date(value).toLocaleString(undefined, {weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
 
+// A title an agent wrote, so that it cannot pass for the app's own words.
+const quoted = title => `“${shown(title)}”`;
 // An agent's own words, always marked as its words.
 function said(label, text) {
   const box = node('div', undefined, 'said');
@@ -37,10 +39,10 @@ export async function renderJobs(container, api, {notice, colorOf}) {
   function questionCard(job, question) {
     const card = node('article', undefined, 'card'), form = node('form'), label = node('label', 'Your answer'), field = node('textarea');
     const who = node('p', undefined, 'asker');
-    who.append(node('b', job.agent, 'agent-' + colorOf(job.agent)), ' asks about ', node('b', shown(job.title)));
+    who.append(node('b', job.agent, 'agent-' + colorOf(job.agent)), ' asks about ', node('b', quoted(job.title)));
     field.required = true; field.maxLength = 1000; field.rows = 2; label.append(field);
     const actions = node('div', undefined, 'actions'), send = node('button', 'Save answer', 'primary');
-    card.append(who, node('p', shown(question.text), 'question'));
+    const asked = said('It asks', question.text); asked.lastChild.className = 'question'; card.append(who, asked);
     if (question.suggestion) {
       card.append(said('It suggests', question.suggestion));
       const agree = node('button', 'Agree with its suggestion'); agree.type = 'button';
@@ -58,7 +60,7 @@ export async function renderJobs(container, api, {notice, colorOf}) {
 
   function jobCard(job) {
     const card = node('article', undefined, 'card job'), head = node('div', undefined, 'card-head');
-    head.append(node('h3', shown(job.title)), node('time', when(job.finished_at || job.started_at)));
+    head.append(node('h3', quoted(job.title)), node('time', when(job.finished_at || job.started_at)));
     const who = node('p', undefined, 'asker');
     who.append(node('b', job.agent, 'agent-' + colorOf(job.agent)), ' ' + SAYS[job.status]);
     card.append(head, who);

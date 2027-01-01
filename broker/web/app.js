@@ -173,7 +173,7 @@ function updateMap() {
   catch (e) { console.error(e); }
   const left = $('time-left'), item = waitingNow.find(row => row.id === pendingId);
   if (left && item) left.textContent = timeLeft(item.expires_at);
-  const asker = document.querySelector('.asker b'); if (asker) asker.className = 'agent-' + colorOf(access.agents, asker.textContent);
+  for (const asker of document.querySelectorAll('.asker b:first-child')) asker.className = 'agent-' + colorOf(access.agents, asker.textContent);
 }
 narrow.addEventListener('change', updateMap);
 // Show no access rather than access that may be gone. Waiting requests stay on the map.
@@ -181,7 +181,7 @@ function forgetAccess() { accessGeneration++; accessLoading = 0; stopWaiting(); 
 function stopWaiting() { clearTimeout(accessTimer); accessTimer = 0; }
 async function loadAccess() {
   // Without a good status check, nothing on the map may look current.
-  if (!token || !reachable || document.hidden || !$('map').clientWidth) return;
+  if (!token || !reachable || document.hidden || !($('map').clientWidth || activeView === 'jobs')) return;
   const generation = accessLoading = ++accessGeneration;
   // Counted from the first question without an answer: each page that opens asks again, with a timeout of its own.
   accessTimer ||= setTimeout(forgetAccess, 10000);

@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import socket
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -1136,7 +1137,8 @@ async def test_a_jobs_question_is_answered_and_its_claims_stand_apart_from_what_
         await expect(page.locator('#jobs-badge')).to_have_text('1')
         await page.click('.nav-item[data-view=jobs]')
         job = page.locator('.job')
-        await expect(job.locator('h3')).to_have_text('Fix <b>it</b>[U+202E]')
+        await expect(page.locator('.job-questions .said .question')).to_have_text('Blue or red?')
+        await expect(job.locator('h3')).to_have_text('“Fix <b>it</b>[U+202E]”')
         await expect(job).to_contain_text('local-agent says it is done')
         await expect(job.locator('.found').nth(0)).to_have_text('Look at this repo #7 was not found.')
         await expect(job.locator('.found').nth(1)).to_contain_text('Its word only')
@@ -1151,3 +1153,17 @@ async def test_a_jobs_question_is_answered_and_its_claims_stand_apart_from_what_
         await page.click('text=Remove from this list')
         await expect(page.locator('#jobs-view .empty')).to_be_visible()
         assert jobs.all() == []
+
+
+async def test_jobs_gives_agents_their_colour_back_after_a_lost_connection(tmp_path):
+    async with opened_app(tmp_path) as app:
+        jobs = app.broker.jobs = Jobs(app.broker.agent_registry)
+        jobs.start('local-agent', 'Fix it', '')
+        await app.page.click('.nav-item[data-view=jobs]')
+        who = app.page.locator('.job .asker b')
+        await expect(who).to_have_class(re.compile(r'agent-\d'))
+        await app.page.route('**/api/access', lambda route: route.abort())
+        await app.page.click('#jobs-view >> text=Refresh')
+        await expect(who).to_have_class('agent-own', timeout=15000)
+        await app.page.unroute('**/api/access')
+        await expect(who).to_have_class(re.compile(r'agent-\d'), timeout=15000)

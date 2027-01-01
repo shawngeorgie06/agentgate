@@ -149,6 +149,14 @@ def test_old_finished_jobs_go_away_but_not_with_an_open_question(jobs, monkeypat
     assert 'Oldest' not in [job['title'] for job in jobs.all()] and len(jobs.all()) == 4
 
 
+def test_an_agent_still_sees_an_old_job_it_has_not_finished(jobs):
+    first = jobs.start('helper', 'Long one', '')['job_id']
+    for _ in range(50):
+        jobs.clock.advance(minutes=1)
+        finished(jobs)
+    assert jobs.for_agent('helper')[0]['job_id'] == first
+
+
 def test_an_agent_cannot_leave_questions_without_end(jobs, monkeypatch):
     monkeypatch.setattr('broker.jobs.MAX_OPEN_QUESTIONS', 2)
     for _ in range(2):

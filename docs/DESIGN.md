@@ -14,7 +14,7 @@ The operator app is where someone decides whether an agent may act. It should be
 ## Jobs
 
 - Questions for the owner come first, each with the agent's suggestion and an answer box.
-- An agent's words stand in a shaded box. What AgentGate found stands outside it, and starts with Confirmed, Look at this or Not confirmed.
+- An agent's words stand in a shaded box, and the title it gave a job in quotes. What AgentGate found stands outside it, and starts with Confirmed, Look at this or Not confirmed.
 - A result without anything to look up says so.
 
 ## Look

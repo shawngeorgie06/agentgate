@@ -160,8 +160,8 @@ async def test_a_new_event_shows_everything_in_it_and_everyone_invited(tmp_path,
                  'end': {'dateTime': '2026-11-20T13:00:00-05:00', 'timeZone': 'America/New_York'}, 'location': 'Main St',
                  'description': '<a href="https://example.test">Menu</a>', 'reminders': {'useDefault': False}}
         guests = [{'email': f'{"long-name-" * 5}{n}@mail.example.test'} for n in range(20)]
-        ask = lambda event: asyncio.create_task(app.broker.approvals.submit('local-agent', 'calendar:write', 60, json.dumps(
-            {'account': 'me@example.test', 'calendar_id': 'primary', 'event': event}), True))
+        ask = lambda event, calendar='primary': asyncio.create_task(app.broker.approvals.submit('local-agent', 'calendar:write', 60, json.dumps(
+            {'account': 'me@example.test', 'calendar_id': calendar, 'event': event}), True))
         asked = ask({**event, 'attendees': guests})
         await expect(card.locator('h2')).to_have_text('Invite 20 guests to “Lunch[U+202E]”')
         for words in ('me@example.test', 'primary', '12:00 PM EST · America/New_York', '1:00 PM EST', 'Main St', '<a href="https://example.test">Menu</a>',
@@ -172,6 +172,11 @@ async def test_a_new_event_shows_everything_in_it_and_everyone_invited(tmp_path,
         assert await asked is True
         asked = ask({**event, 'start': {'date': '2026-11-20', 'timeZone': 'America/New_York'}, 'end': {'dateTime': '2026-11-20T13:00:00+05:30:15'}})
         for words in ('2026-11-20 (all day) · America/New_York', '2026-11-20T13:00:00+05:30:15'):
+            await expect(card).to_contain_text(words)
+        await card.get_by_role('button', name='Reject').click()
+        assert await asked is False
+        asked = ask({**event, 'start': {'dateTime': '1900-01-01T12:00:00+00:00', 'timeZone': 'Europe/Paris'}}, 'team\u200b@example.test')
+        for words in ('1900-01-01T12:00:00+00:00 · Europe/Paris', 'team[U+200B]@example.test'):
             await expect(card).to_contain_text(words)
         await card.get_by_role('button', name='Reject').click()
         assert await asked is False

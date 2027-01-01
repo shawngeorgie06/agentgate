@@ -263,11 +263,12 @@ async function toggleNotifications() {
   else notice('Your browser is blocking notifications for AgentGate. Allow them in its site settings.', true);
   notifications.label();
 }
+const OLD = Date.UTC(1973, 0);  // until then, some zones were not whole minutes from UTC
 // A time as Google Calendar keeps it: a whole day, or a moment, shown in the event's own time zone if it has one.
 function eventTime(value, ending) {
   const at = new Date(value.dateTime), zone = value.timeZone ? ` · ${value.timeZone}` : '';
   if (value.date) return (ending ? 'Before ' : '') + value.date + ' (all day)' + zone;
-  if (isNaN(at) || /\.\d*[1-9]/.test(value.dateTime)) return value.dateTime + zone;  // unreadable here, or parts of a second would be lost below
+  if (isNaN(at) || at < OLD || /\.\d*[1-9]/.test(value.dateTime)) return value.dateTime + zone;  // as given: unreadable here, or not exact in the words below
   const parts = {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
     ...(at.getSeconds() ? {second: '2-digit'} : {}), ...(zone ? {timeZone: value.timeZone} : {})};
   try { return at.toLocaleString(undefined, parts) + zone; } catch (_) { return String(value.dateTime) + zone; }  // a zone this browser does not know
@@ -276,7 +277,7 @@ function eventTime(value, ending) {
 const ANSWERS = {accepted: 'Yes', declined: 'No', tentative: 'Maybe'};
 function eventReview(card, preview) {
   const answers = preview.answer_event, now = preview.cancel_event || (answers || preview.change_event).now, change = preview.change_event?.change || {};
-  detail(card, 'Account', preview.account); detail(card, 'Calendar', preview.calendar_id); detail(card, 'Event ID', preview.event_id);
+  detail(card, 'Account', preview.account); detail(card, 'Calendar', shown(preview.calendar_id)); detail(card, 'Event ID', preview.event_id);
   if (now.one_of_a_series) detail(card, 'Applies to', 'This date only. The rest of the series stays.');
   const read = (key, value) => key === 'start' || key === 'end' ? eventTime(value, key === 'end') : shown(value);
   for (const [key, label] of [['summary', 'Title'], ['start', 'Starts'], ['end', 'Ends'], ['location', 'Location'], ['description', 'Description']]) {
@@ -305,7 +306,7 @@ function eventReview(card, preview) {
 }
 // Everything about the event that would be added, and everyone who would be invited to it.
 function newEvent(card, {account, calendar_id, event}) {
-  detail(card, 'Account', account); detail(card, 'Calendar', calendar_id); detail(card, 'Title', shown(event.summary));
+  detail(card, 'Account', account); detail(card, 'Calendar', shown(calendar_id)); detail(card, 'Title', shown(event.summary));
   detail(card, 'Starts', eventTime(event.start)); detail(card, 'Ends', eventTime(event.end, true));
   if (event.location) detail(card, 'Location', shown(event.location));
   if (event.description) detail(card, 'Description', shown(event.description));

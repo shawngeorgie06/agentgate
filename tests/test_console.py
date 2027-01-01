@@ -330,3 +330,40 @@ async def test_every_old_code_is_called_too_late(tmp_path):
         await asyncio.gather(*tasks, return_exceptions=True)
         terminal.close()
         os.close(master)
+
+
+@pytest.mark.asyncio
+async def test_the_code_of_a_request_that_ended_off_screen_is_too_late(tmp_path):
+    broker = build_broker(_cfg(tmp_path), 'pw')
+    master, slave = pty.openpty()
+    terminal = Terminal(slave)
+
+    async def reads(text):
+        seen = b''
+        async with asyncio.timeout(5):
+            while text not in seen:
+                if select.select([master], [], [], 0)[0]:
+                    seen += os.read(master, 4096)
+                await asyncio.sleep(0.01)
+    tasks = [asyncio.create_task(broker.approvals.submit('demo', name, timeout=20, details='what it is'))
+             for name in ('first-key', 'second-key')]
+    await asyncio.sleep(0)
+    first = broker.approvals.waiting()[0]
+    tasks.append(asyncio.create_task(console_loop(broker, terminal)))
+    try:
+        await reads(b'"first-key" [approve: y ')
+        os.write(master, b'k\n')
+        await reads(b'"second-key" [approve: y ')
+        os.write(master, f'y {first.approval_code}\n'.encode())
+        await reads(b'use the displayed approval command')  # it still waits, so it is not too late
+        broker.approvals.resolve(first, False)
+        await asyncio.sleep(0.1)
+        os.write(master, f'y {first.approval_code}\n'.encode())
+        await reads(b'too late')
+        assert not tasks[1].done()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        terminal.close()
+        os.close(master)

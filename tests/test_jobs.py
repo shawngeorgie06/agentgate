@@ -557,3 +557,14 @@ def test_an_answer_by_code_goes_to_its_own_open_question_only(jobs, monkeypatch)
     monkeypatch.setattr('broker.jobs.answer_code', lambda question_id: 'abcdef' if question_id in (first, second) else 'fedcba')
     with pytest.raises(JobError):  # second is answered, and the code could have been meant for it
         jobs.answer_by_code('abcdef', 'No')
+
+
+def test_job_texts_count_from_when_the_file_could_be_written(jobs, clock, monkeypatch):
+    opened = jobs._open
+
+    def busy(*arguments, **options):
+        clock.now += dt.timedelta(seconds=4)  # another program had it
+        return opened(*arguments, **options)
+    monkeypatch.setattr(jobs, '_open', busy)
+    jobs.send_texts_to(7)
+    assert jobs.texts_since == clock.now

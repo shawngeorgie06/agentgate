@@ -317,12 +317,12 @@ class Jobs:
         """Turn the summaries on for one chat, or off. Jobs that finished before are not news."""
         if chat_id is not None and chat_id == self.text_chat:
             return  # on already, so a text that is still to come stays so
-        since = self.clock().astimezone(dt.timezone.utc)
+        now = lambda: self.clock().astimezone(dt.timezone.utc)  # only once the file is ours: until then nothing has changed
         with self._open() as conn:
             if chat_id is not None:
                 conn.execute("UPDATE jobs SET told=1 WHERE status!='working'")
-            conn.execute('INSERT OR REPLACE INTO job_texts VALUES (1, ?, ?)', (chat_id, since.isoformat()))
-        self.text_chat, self.texts_since = chat_id, since
+            conn.execute('INSERT OR REPLACE INTO job_texts VALUES (1, ?, ?)', (chat_id, now().isoformat()))
+        self.texts_since, self.text_chat = now(), chat_id
         self._not_told.clear()
 
     def daytime(self, zone=None) -> bool:

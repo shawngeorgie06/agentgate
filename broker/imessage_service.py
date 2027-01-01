@@ -28,6 +28,7 @@ from broker.imessage_settings import (
 )
 from broker.imessage_state import MessageLedger, MessageLedgerError
 from broker.imessage_style import MIN_MESSAGES, TextingStyle
+from broker.jobs import to_the_end
 
 PAIRING_POLL_SECONDS = 2.0
 SUMMARY_SECONDS = 15.0
@@ -72,20 +73,8 @@ def _serialized(method):
     return wrapper
 
 
-async def _to_the_end(function, *arguments):
-    """Run it in a thread, and when cancelled wait for it first: a thread goes on, and could undo what comes next."""
-    work = asyncio.ensure_future(asyncio.to_thread(function, *arguments))
-    try:
-        return await asyncio.shield(work)
-    except asyncio.CancelledError:
-        while not work.done():
-            try:
-                await asyncio.wait({work})
-            except asyncio.CancelledError:
-                pass
-        if not work.cancelled():
-            work.exception()  # seen, so that asyncio does not report it
-        raise
+def _to_the_end(function, *arguments):
+    return to_the_end(asyncio.to_thread(function, *arguments))
 
 
 def _next_failures(failures, connected_at, now):
@@ -917,9 +906,9 @@ class IMessageService:
             if job_ids is not None:  # stopped before it was sent, so these jobs are still to be told
                 await _to_the_end(self._jobs.not_told, job_ids)
             raise
-        if self._may_summarize():
+        if self._may_summarize() and self._jobs.daytime():
             return text
-        await _to_the_end(self._jobs.not_told, job_ids)  # turned off, or a request came, while the mark was being saved
+        await _to_the_end(self._jobs.not_told, job_ids)  # turned off, a request came or night fell while it was saved
         return None
 
     def _may_summarize(self):

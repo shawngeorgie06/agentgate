@@ -2572,3 +2572,14 @@ async def test_a_choice_for_the_old_pairing_is_not_saved_for_the_new_one(tmp_pat
     assert service.status()['summaries'] is False and Jobs(registry).text_chat is None
     assert (await service.enable_summaries())['summaries'] is True
     await service.stop()
+
+
+async def test_a_summary_that_night_overtakes_waits_for_the_morning(tmp_path, registry, monkeypatch):
+    service, jobs, sending, go_on, sent = await summary_being_marked(tmp_path, registry, monkeypatch)
+    jobs.daytime = lambda zone=None: False
+    go_on.set()
+    await sending
+    assert sent == [] and jobs.next_summary() is None
+    jobs.daytime = lambda zone=None: True
+    assert jobs.next_summary() is not None
+    await service.stop()

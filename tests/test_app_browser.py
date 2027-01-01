@@ -1182,3 +1182,31 @@ async def test_saving_one_answer_keeps_what_was_typed_for_another(tmp_path):
         await app.page.locator('text=Save answer').nth(0).click()
         await expect(answers).to_have_count(1)
         await expect(answers).to_have_value('Two, not saved yet')
+
+
+async def test_a_late_answer_does_not_bring_back_an_older_jobs_list(tmp_path):
+    async with opened_app(tmp_path) as app:
+        jobs = app.broker.jobs = Jobs(app.broker.agent_registry)
+        jobs.start('local-agent', 'First', '')
+        await app.page.click('.nav-item[data-view=jobs]')
+        await expect(app.page.locator('.job')).to_have_count(1)
+        held, go_on, seen = asyncio.Event(), asyncio.Event(), []
+
+        async def hold_the_first(route):
+            response = await route.fetch()
+            seen.append(route)
+            if len(seen) == 1:
+                held.set()
+                await go_on.wait()
+            await route.fulfill(response=response)
+        await app.page.route('**/api/jobs', hold_the_first)
+        refresh = app.page.locator('#jobs-view >> text=Refresh')
+        await refresh.click()
+        await held.wait()
+        jobs.start('local-agent', 'Second', '')
+        await refresh.click()
+        await expect(app.page.locator('.job')).to_have_count(2)
+        async with app.page.expect_response('**/api/jobs'):
+            go_on.set()
+        await app.page.wait_for_timeout(200)
+        await expect(app.page.locator('.job')).to_have_count(2)

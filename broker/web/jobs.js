@@ -4,6 +4,8 @@ const SAYS = {working: 'is working on it', done: 'says it is done', stuck: 'says
 const FOUND = {ok: 'Confirmed', problem: 'Look at this', unknown: 'Not confirmed'};
 const when = value => new Date(value).toLocaleString(undefined, {weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
 
+const loads = new WeakMap();
+
 // A title an agent wrote, so that it cannot pass for the app's own words.
 const quoted = title => `“${shown(title)}”`;
 // An agent's own words, always marked as its words.
@@ -19,7 +21,9 @@ export async function renderJobs(container, api, {notice, colorOf}) {
   const heading = node('div', undefined, 'section-heading'), refresh = node('button', 'Refresh');
   refresh.type = 'button'; refresh.addEventListener('click', () => load().catch(e => notice(e.message, true)));
   heading.append(node('h2', 'Jobs'), refresh);
+  const turn = (loads.get(container) || 0) + 1; loads.set(container, turn);
   const {jobs} = await api('jobs');
+  if (loads.get(container) !== turn) return;  // a later load has the newer list
   // What the owner has typed but not saved outlives a reload of the list.
   const typed = new Map([...container.querySelectorAll('textarea')].map(field => [field.dataset.question, field.value]));
   container.replaceChildren(heading, node('p', 'Work you handed to an agent. It reports here, leaves its questions for you, and AgentGate looks up the pull requests it names.', 'hint'));

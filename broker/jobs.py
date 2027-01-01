@@ -6,12 +6,14 @@ pull requests it names with the owner's own GitHub sign-in. Only the owner sees 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime as dt
 import json
 import re
 import secrets
 import sqlite3
 import sys
+import threading
 
 from broker.agent_registry import AgentRegistry
 from broker.imessage_wording import _LINK, one_line
@@ -38,6 +40,22 @@ STOP_CHECKING = dt.timedelta(hours=6)
 WAIT_FOR_OTHERS = dt.timedelta(hours=1)
 FIRST_HOUR, LAST_HOUR = 8, 22  # texts go out from 8 in the morning until 10 at night, on this computer's clock
 SUMMARY_JOBS = 8
+
+
+async def to_the_end(work):
+    """Await it, and when cancelled wait for it first: a thread goes on, and could undo what comes next."""
+    work = asyncio.ensure_future(work)
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        while not work.done():
+            try:
+                await asyncio.wait({work})
+            except asyncio.CancelledError:
+                pass
+        if not work.cancelled():
+            work.exception()  # seen, so that asyncio does not report it
+        raise
 
 
 class JobError(ValueError):
@@ -98,16 +116,27 @@ class Jobs:
                 asked_at TEXT NOT NULL, answer TEXT, answered_at TEXT)""")
             conn.execute('CREATE TABLE IF NOT EXISTS job_texts (only_row INTEGER PRIMARY KEY CHECK (only_row=1), chat_id INTEGER)')
             row = conn.execute('SELECT chat_id FROM job_texts').fetchone()
-            self._count(conn)
+            # Kept in memory, because the app asks every second or two and may never wait for the file.
+            self.open_questions = self._count(conn)
+        self._asking = threading.Lock()
         # Which chat gets the summaries. Not in the iMessage settings, which an older AgentGate must be able to read.
         self.text_chat = row['chat_id'] if row else None
 
     def _open(self, write: bool = True):
         return _Transaction(self._file, write)
 
-    def _count(self, conn) -> None:
-        """Kept in memory, because the app asks every second or two and may never wait for the file."""
-        self.open_questions = conn.execute('SELECT COUNT(*) FROM job_questions WHERE answer IS NULL').fetchone()[0]
+    @contextlib.contextmanager
+    def _questions(self):
+        """A change that may open or close questions. They are counted again once it is saved, and in the same order."""
+        with self._asking:
+            with self._open() as conn:
+                yield conn
+                count = self._count(conn)
+            self.open_questions = count
+
+    @staticmethod
+    def _count(conn) -> int:
+        return conn.execute('SELECT COUNT(*) FROM job_questions WHERE answer IS NULL').fetchone()[0]
 
     @staticmethod
     def _job(conn, row) -> dict:
@@ -150,7 +179,7 @@ class Jobs:
         question = _text(question, 'question', TEXT_LIMIT)
         suggestion = _text(suggestion, 'suggestion', TEXT_LIMIT, empty=True)
         now, question_id = _stamp(self.clock()), secrets.token_urlsafe(9)
-        with self._open() as conn:
+        with self._questions() as conn:
             row = self._mine(conn, agent, job_id)
             if conn.execute('SELECT COUNT(*) FROM job_questions WHERE job_id=?', (row['id'],)).fetchone()[0] >= MAX_QUESTIONS:
                 raise JobError('This job already has the most questions it can have.')
@@ -159,7 +188,6 @@ class Jobs:
                 raise JobError('Too many of your questions are still unanswered. Go on without this one.')
             conn.execute('INSERT INTO job_questions VALUES (?, ?, ?, ?, ?, NULL, NULL)', (question_id, row['id'], question, suggestion, now))
             conn.execute('UPDATE jobs SET active_at=? WHERE id=?', (now, row['id']))
-            self._count(conn)
         return {'question_id': question_id}
 
     def finish(self, agent: str, job_id, outcome, results, not_checked) -> dict:
@@ -197,12 +225,11 @@ class Jobs:
 
     def answer(self, question_id, answer) -> None:
         answer = _text(answer, 'The answer', TEXT_LIMIT)
-        with self._open() as conn:
+        with self._questions() as conn:
             changed = conn.execute('UPDATE job_questions SET answer=?, answered_at=? WHERE id=? AND answer IS NULL',
                                    (answer, _stamp(self.clock()), question_id if isinstance(question_id, str) else ''))
             if not changed.rowcount:
                 raise JobError('That question was already answered or removed.')
-            self._count(conn)
 
     @staticmethod
     def _delete(conn, job_id) -> int:
@@ -210,10 +237,9 @@ class Jobs:
         return conn.execute('DELETE FROM jobs WHERE id=?', (job_id,)).rowcount
 
     def remove(self, job_id) -> None:
-        with self._open() as conn:
+        with self._questions() as conn:
             if not self._delete(conn, job_id if isinstance(job_id, str) else ''):
                 raise JobError('That job was already removed.')
-            self._count(conn)
 
     # --- checking and telling ------------------------------------------------------
 
@@ -239,10 +265,13 @@ class Jobs:
         self.text_chat = chat_id
         self._not_told.clear()
 
+    def daytime(self, zone=None) -> bool:
+        return FIRST_HOUR <= self.clock().astimezone(zone).hour < LAST_HOUR
+
     def next_summary(self, zone=None) -> tuple[list[str], str] | None:
         """The text that is due now, with the jobs in it. Call ``mark_told`` just before sending it."""
         now = self.clock()
-        if not FIRST_HOUR <= now.astimezone(zone).hour < LAST_HOUR:
+        if not self.daytime(zone):
             return None
         with self._open(write=False) as conn:
             rows = [row for row in conn.execute("SELECT * FROM jobs WHERE status!='working' ORDER BY finished_at, rowid")
@@ -363,6 +392,8 @@ def check_pull(github, link: str, *, early: bool = False) -> dict:
     if pull.get('state') != 'open' and not merged:
         return found('problem', 'was closed without being merged.')
     state = 'is merged' if merged else 'is a draft' if pull.get('draft') else 'is open'
+    if not merged and pull.get('mergeable') is False:
+        return found('problem', f'{state}, and conflicts with the branch it goes into.')
     try:
         runs, complete = _runs(github, owner=owner, repo=repo, commit=(pull.get('head') or {}).get('sha'))
     except Exception:
@@ -396,8 +427,6 @@ def check_pull(github, link: str, *, early: bool = False) -> dict:
         return found('unknown', f'{state}. An earlier GitHub check did not pass, and the later one may be for another pull request.')
     if not complete:
         return found('unknown', f'{state}, and has more GitHub checks than AgentGate reads.')
-    if not merged and pull.get('mergeable') is False:
-        return found('problem', f'{state}, and conflicts with the branch it goes into.')
     if not newest:
         return found('unknown', f'{state}. GitHub ran no checks on it.', pending=early)
     if not merged and pull.get('mergeable') is not True:
@@ -475,22 +504,29 @@ class JobChecker:
 
 
 def register_job_tools(mcp, broker, *, identity_resolver) -> None:
+    unknown = {'ok': False, 'reason': 'Authenticated agent identity is missing, inactive, or does not match the request.'}
+
     async def act(agent, method: str, *arguments) -> dict:
         resolved, guard = identity_resolver(agent)
         if resolved is None or not guard():
-            return {'ok': False, 'reason': 'Authenticated agent identity is missing, inactive, or does not match the request.'}
+            return unknown
         jobs = getattr(broker, 'jobs', None)
         if jobs is None:
             return {'ok': False, 'reason': 'Jobs are not available on this broker.'}
-        try:
+        async def do():
             data = await asyncio.to_thread(getattr(jobs, method), resolved, *arguments)
+            if method != 'for_agent':
+                broker.audit.log_applied(agent=resolved, credential_requested=f'job:{method}', policy_matched='jobs',
+                                         decision='completed', mode='jobs', token_expiry=None)
+            return data
+        try:
+            data = await to_the_end(do())  # what is saved is also logged
         except JobError as error:
             return {'ok': False, 'reason': str(error)}
         except (sqlite3.Error, ValueError):
             return {'ok': False, 'reason': 'The job could not be saved.'}
-        if method != 'for_agent':
-            broker.audit.log_applied(agent=resolved, credential_requested=f'job:{method}', policy_matched='jobs',
-                                     decision='completed', mode='jobs', token_expiry=None)
+        if method == 'for_agent' and not guard():  # revoked while it was being read
+            return unknown
         checker = getattr(broker, 'job_checker', None)
         if method == 'finish' and checker is not None:
             checker.finished()

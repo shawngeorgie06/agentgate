@@ -1,7 +1,7 @@
 import json
 import pytest
 from broker.imessage_agent import FALLBACK_MESSAGE, MessageAgent, _clean_reply
-from broker.imessage_understand import github_plan
+from broker.imessage_understand import github_plan, plain_plan
 from broker.imessage_wording import message_data
 
 class Model:
@@ -283,7 +283,7 @@ AGENTGATE = {'owner': 'shawngeorgie06', 'repo': 'agentgate'}
     ('list my repos on GitHub', {'action': 'github_repos'}),
 ])
 def test_github_read_the_model_refused_is_recognised_from_the_text(prompt, expected):
-    assert github_plan(prompt, REFUSED) == {**REFUSED, **expected}
+    assert plain_plan(prompt) == {**REFUSED, **expected}
 
 
 @pytest.mark.parametrize('prompt', [
@@ -303,14 +303,14 @@ def test_github_read_the_model_refused_is_recognised_from_the_text(prompt, expec
 ])
 def test_text_that_is_not_a_plain_github_read_keeps_the_model_plan(prompt):
     assert github_plan(prompt, REFUSED) == REFUSED
+    assert prompt == 'check my unread email' or plain_plan(prompt) is None
 
 
 def test_repository_the_model_split_wrongly_is_taken_from_the_text():
     plan = {**REFUSED, 'action': 'github_issues', 'owner': 'shawngeorgie06', 'repo': 'shawngeorgie06/agentgate'}
     assert github_plan('issues of shawngeorgie06/agentgate please', plan) == {**plan, **AGENTGATE}
     plan = {**REFUSED, 'action': 'github_file', 'owner': 'shawngeorgie06', 'repo': 'shawngeorgie06'}
-    assert github_plan('the readme of shawngeorgie06/agentgate', plan) == {**REFUSED, 'action': 'github_file', **AGENTGATE,
-                                                                            'path': 'README.md'}
+    assert plain_plan('the readme of shawngeorgie06/agentgate') == {**REFUSED, 'action': 'github_file', **AGENTGATE, 'path': 'README.md'}
     # Only the repository is corrected: the path stays the model's, and a full stop is not part of the name.
     hello = {'owner': 'octocat', 'repo': 'hello-world'}
     plan = {**REFUSED, 'action': 'github_file', 'owner': 'octocat', 'repo': 'octocat', 'path': ''}
@@ -330,7 +330,33 @@ async def test_refused_github_read_runs_through_the_same_authorized_tool():
     assert reply == 'There are no open issues in shawngeorgie06/agentgate.'
     assert github.calls == [('reader', 'github:read', 'issues',
                              {'owner': 'shawngeorgie06', 'repo': 'agentgate', 'state': 'open', 'limit': 10, 'page': 1})]
-    assert not gmail.calls and not model.contexts
+    assert not gmail.calls and not model.contexts and not model.plans  # nor did it wait for the model
+
+
+@pytest.mark.parametrize('prompt', [
+    'do I have any unread email?', 'Any new emails?', 'check my unread email', 'unread mail', 'what are my unread emails',
+    'how many unread messages do I have', 'Hey, can you summarize my new emails please'.removesuffix(' please'), 'what’s my unread mail'])
+def test_a_plain_question_for_unread_email_is_recognised_from_the_text(prompt):
+    assert plain_plan(prompt) == {**REFUSED, 'action': 'gmail_unread'}
+
+
+@pytest.mark.parametrize('prompt', [
+    'do I have unread email from Taylor?', 'check my unread email and delete it', 'unread emails that need a reply',
+    'mark my unread email as read', 'do I have email', 'send my unread emails to Taylor', 'any new emails since Friday'])
+def test_anything_more_about_unread_email_is_left_to_the_model(prompt):
+    assert plain_plan(prompt) is None
+
+
+@pytest.mark.asyncio
+async def test_unread_email_is_read_without_planning_and_still_needs_permission():
+    model, tools = Model('unsupported'), Tools()
+    agent = MessageAgent(None, tools, tools, model)
+    assert await agent.reply('reader', lambda: True, 'any unread email?') == 'Summary'
+    assert not model.plans and len(model.contexts) == 1 and agent.doing == 'gmail_unread'
+    assert all(call[:2] == ('reader', 'gmail:read') for call in tools.calls)
+    denied = Tools(deny=True)
+    await MessageAgent(None, denied, denied, model).reply('reader', lambda: True, 'any unread email?')
+    assert len(denied.calls) == 1
 
 
 class ListTools(Tools):

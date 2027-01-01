@@ -669,6 +669,7 @@ async def test_rate_limit_drops_excess_with_at_most_one_notice(tmp_path, registr
     world, clock = FakeWorld(), Clock()
     service = make_service(tmp_path, world, clock, registry=registry)
     await pair(service, world)
+    service._limiter = svc.CommandLimiter(1)
     await service.enable()
 
     world.queue.put_nowait(event(clock, 900, '/agent one', guid='c1'))
@@ -680,7 +681,7 @@ async def test_rate_limit_drops_excess_with_at_most_one_notice(tmp_path, registr
     assert texts.count(svc.RATE_NOTICE) == 1
     assert len(texts) == 3
 
-    clock.advance(6)
+    clock.advance(3601)
     world.queue.put_nowait(event(clock, 903, '/agent four', guid='c4'))
     await wait_until(lambda: len(world.sent) == 4)
     assert world.sent[-1] == (SELF_CHAT, 'Summary')
@@ -1009,6 +1010,7 @@ async def test_rate_limited_commands_do_not_teach_style(tmp_path, registry):
     world, clock, model = FakeWorld(), Clock(), StyleModel()
     service = make_service(tmp_path, world, clock, registry=registry, model=model)
     await pair(service, world)
+    service._limiter = svc.CommandLimiter(1)
     await service.enable()
     world.queue.put_nowait(event(clock, 900, '/agent one', guid='s1'))
     await wait_until(lambda: len(world.sent) == 2)
@@ -1146,7 +1148,7 @@ async def test_poisoned_send_marks_failed_then_restarts_loop_at_tail(tmp_path, r
     world.queue.put_nowait(event(clock, 900, '/agent first', guid='cmd-1'))
     await wait_until(lambda: service.status()['recent'][:1] and service.status()['recent'][0]['status'] == 'failed')
     world.send_error = None
-    clock.advance(6)  # Clear the command rate limiter's spacing window.
+    await wait_until(lambda: world.subscriptions == [0, 900])
     world.queue.put_nowait(event(clock, 901, '/agent second', guid='cmd-2'))
     await wait_until(lambda: len(world.sent) == 2)
     assert world.send_attempts == 2
@@ -1168,22 +1170,22 @@ async def test_stop_cancels_loop_and_pairing(tmp_path, registry):
 
 # --- rate limiter ----------------------------------------------------------
 
-def test_command_limiter_spacing_hourly_cap_and_notice_once():
+def test_command_limiter_hourly_cap_and_notice_once():
     limiter = svc.CommandLimiter()
-    times = [T0 + dt.timedelta(seconds=6 * i) for i in range(30)]
+    times = [T0 + dt.timedelta(milliseconds=i) for i in range(30)]
     assert all(limiter.admit(t) == 'accept' for t in times)
     assert limiter.admit(times[-1] + dt.timedelta(seconds=1)) == 'notify'
     assert limiter.admit(times[-1] + dt.timedelta(seconds=2)) == 'drop'
     assert limiter.admit(T0 + dt.timedelta(seconds=3601)) == 'accept'
 
 
-def test_command_limiter_one_notice_per_burst():
-    limiter = svc.CommandLimiter()
+def test_command_limiter_says_so_again_after_it_has_accepted_one():
+    limiter = svc.CommandLimiter(1)
     assert limiter.admit(T0) == 'accept'
     assert limiter.admit(T0 + dt.timedelta(seconds=1)) == 'notify'
     assert limiter.admit(T0 + dt.timedelta(seconds=2)) == 'drop'
-    assert limiter.admit(T0 + dt.timedelta(seconds=6)) == 'accept'
-    assert limiter.admit(T0 + dt.timedelta(seconds=7)) == 'notify'
+    assert limiter.admit(T0 + dt.timedelta(seconds=3600)) == 'accept'
+    assert limiter.admit(T0 + dt.timedelta(seconds=3601)) == 'notify'
 
 
 # --- model adapter ---------------------------------------------------------
@@ -1724,20 +1726,146 @@ async def test_duplicate_echo_resolves_and_replies_once(tmp_path, registry):
     await service.stop()
 
 
-async def test_rate_limited_approval_reply_is_not_applied(tmp_path, registry):
+async def test_questions_never_use_up_an_approval_and_too_many_approvals_are_not_applied(tmp_path, registry):
     world, clock = FakeWorld(), Clock()
     service, queue = await approvals_on(tmp_path, world, clock, registry)
-    world.queue.put_nowait(event(clock, 899, '/agent first', guid='c0'))
-    await wait_until(lambda: len(world.sent) == 2)
-    task = await submit(queue)
-    await wait_until(lambda: approval_texts(world))
-    code = queue.get_pending().approval_code
-    world.queue.put_nowait(event(clock, 900, f'approve {code}', guid='rl1'))
+    service._limiter, service._approval_limiter = svc.CommandLimiter(1), svc.CommandLimiter(2)
+    world.queue.put_nowait(event(clock, 898, '/agent first', guid='c0'))
+    world.queue.put_nowait(event(clock, 899, '/agent second', guid='c1'))
     await wait_until(lambda: (SELF_CHAT, svc.RATE_NOTICE) in world.sent)
-    assert not task.done()
-    clock.advance(6)
-    world.queue.put_nowait(event(clock, 901, f'approve {code}', guid='rl2'))
-    assert await asyncio.wait_for(task, 2) is True
+    tasks = [await submit(queue) for _ in range(3)]
+    await wait_until(lambda: len(approval_texts(world)) == 3)
+    for number, request in enumerate(queue.waiting()):  # all at once, as quick replies are
+        world.queue.put_nowait(event(clock, 900 + number, f'approve {request.approval_code}', guid=f'rl{number}'))
+    assert await asyncio.wait_for(asyncio.gather(*tasks[:2]), 2) == [True, True]
+    await wait_until(lambda: [text for _chat, text in world.sent].count(svc.RATE_NOTICE) == 2)
+    assert not tasks[2].done()
+    queue.reject_agent_requests()
+    assert await tasks[2] is False
+    await service.stop()
+
+
+async def test_turning_approvals_off_stops_the_texts_still_to_come(tmp_path, registry, monkeypatch):
+    world, clock = FakeWorld(), Clock()
+    service, queue = await approvals_on(tmp_path, world, clock, registry)
+    sending, release, send = asyncio.Event(), asyncio.Event(), FakeBridge.send_text
+
+    async def slow_send(bridge, text):
+        sending.set()
+        await release.wait()
+        return await send(bridge, text)
+    monkeypatch.setattr(FakeBridge, 'send_text', slow_send)
+    first = await submit(queue)
+    await asyncio.wait_for(sending.wait(), 2)
+    second = await submit(queue)
+    await service.disable_approvals()
+    release.set()
+    await wait_until(lambda: approval_texts(world))
+    await asyncio.sleep(0.1)
+    assert len(approval_texts(world)) == 1
+    await service.stop()
+    for task in (first, second):
+        task.cancel()
+    await asyncio.gather(first, second, return_exceptions=True)
+
+
+@pytest.mark.parametrize('turns', [0, 1, 2])
+async def test_a_stop_as_a_request_arrives_still_stops(tmp_path, registry, monkeypatch, turns):
+    monkeypatch.setattr(svc, 'APPROVAL_POLL_SECONDS', 5)
+    # Python 3.11's asyncio.wait_for drops a cancellation that arrives as its wait ends.
+    world, clock = FakeWorld(), Clock()
+    service, queue = await approvals_on(tmp_path, world, clock, registry)
+    announcing = asyncio.create_task(service._announce(FakeBridge(world, SELF_CHAT)))
+    await asyncio.sleep(0.05)
+    queue.arrived.set()
+    for _ in range(turns):
+        await asyncio.sleep(0)
+    announcing.cancel()
+    done, _ = await asyncio.wait({announcing}, timeout=1)
+    await service.stop()
+    assert done and announcing.cancelled()
+
+
+async def test_a_new_request_is_texted_at_once(tmp_path, registry, monkeypatch):
+    monkeypatch.setattr(svc, 'APPROVAL_POLL_SECONDS', 30)
+    world, clock = FakeWorld(), Clock()
+    service, queue = await approvals_on(tmp_path, world, clock, registry)
+    await wait_until(lambda: service.status()['connected'])
+    tasks = []
+    for count in (1, 2, 4):
+        while len(tasks) < count:
+            tasks.append(await submit(queue))
+        await wait_until(lambda: len(approval_texts(world)) == count)
+    queue.reject_agent_requests()
+    await asyncio.gather(*tasks)
+    await service.stop()
+
+
+async def test_an_answer_waits_for_the_text_that_says_it_is_coming(tmp_path, registry, monkeypatch):
+    monkeypatch.setattr(svc, 'WORKING_AFTER_SECONDS', 0.02)
+    sending = asyncio.Event()
+
+    async def slow_send(bridge, text):
+        sending.set()
+        await asyncio.sleep(0.1)
+        await bridge.send_text(text)
+    world, clock, model = FakeWorld(), Clock(), SlowModel()
+    service = make_service(tmp_path, world, clock, registry=registry, model=model)
+    await pair(service, world)
+    await service.enable()
+    monkeypatch.setattr(service, '_notify', slow_send)
+    before = len(world.sent)
+    world.queue.put_nowait(event(clock, 900, '/agent tell me a joke', guid='slow'))
+    await asyncio.wait_for(sending.wait(), 2)
+    model.release.set()
+    await wait_until(lambda: len(world.sent) == before + 2)
+    assert [text for _chat, text in world.sent[before:]] == ['Working on it…', 'Summary']
+    await service.stop()
+
+
+class SlowModel(FakeModel):
+    def __init__(self):
+        super().__init__()
+        self.release = asyncio.Event()
+
+    async def answer(self, prompt, context, history='', style=''):
+        await self.release.wait()
+        return 'Summary'
+
+
+async def test_a_restart_skips_the_commands_still_waiting(tmp_path, registry):
+    world, clock, model = FakeWorld(), Clock(), SlowModel()
+    service = make_service(tmp_path, world, clock, registry=registry, model=model)
+    await pair(service, world)
+    await service.enable()
+    world.send_error = MessagesBridgeError('send_blocked')
+    for rowid in (900, 901, 902):
+        world.queue.put_nowait(event(clock, rowid, '/agent tell me a joke', guid=f'cmd-{rowid}'))
+    await wait_until(lambda: len(service.status()['recent']) == 3)
+    model.release.set()
+    await wait_until(lambda: world.subscriptions == [0, 902])
+    assert sorted(item['status'] for item in service.status()['recent']) == ['failed', 'skipped', 'skipped']
+    await service.stop()
+
+
+@pytest.mark.parametrize('request_text,words', [('any unread email?', 'Checking your email…'), ('tell me a joke', 'Working on it…')])
+async def test_a_slow_answer_is_announced_once_and_comes_after(tmp_path, registry, monkeypatch, request_text, words):
+    monkeypatch.setattr(svc, 'WORKING_AFTER_SECONDS', 0.05)
+    world, clock, model = FakeWorld(), Clock(), SlowModel()
+    service = make_service(tmp_path, world, clock, registry=registry, model=model)
+    await pair(service, world)
+    await service.enable()
+    before = len(world.sent)
+    world.queue.put_nowait(event(clock, 900, f'/agent {request_text}', guid='slow'))
+    await wait_until(lambda: len(world.sent) > before)
+    await asyncio.sleep(0.15)
+    model.release.set()
+    await wait_until(lambda: len(world.sent) == before + 2)
+    assert [text for _chat, text in world.sent[before:]] == [words, 'Summary']
+    world.queue.put_nowait(event(clock, 901, '/agent and again', guid='quick'))
+    await wait_until(lambda: len(world.sent) == before + 3)
+    await asyncio.sleep(0.15)
+    assert len(world.sent) == before + 3
     await service.stop()
 
 

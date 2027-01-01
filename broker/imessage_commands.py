@@ -8,9 +8,9 @@ from collections import deque
 
 from broker.imessage_understand import APPROVAL_REPLY
 
-RATE_WINDOW = dt.timedelta(seconds=5)
 HOURLY_WINDOW = dt.timedelta(hours=1)
 HOURLY_LIMIT = 30
+HOURLY_APPROVALS = 120
 CONVERSATION_TURNS = 6
 CONVERSATION_LIMIT = 2000
 CONVERSATION_TTL = dt.timedelta(minutes=30)
@@ -20,20 +20,20 @@ _REPEATED_PREFIX = re.compile(r'\n[ \t]*/agent[ \t]+')
 
 
 class CommandLimiter:
-    """Accepted commands are at least RATE_WINDOW apart and at most HOURLY_LIMIT per hour.
+    """At most ``hourly`` are accepted per hour. Commands wait for each other, so a quick second one needs no limit.
 
-    Refused commands yield one 'notify' per burst; later refusals in the same burst are 'drop'.
+    The first refused one yields 'notify' and later ones 'drop', until one is accepted again.
     """
 
-    def __init__(self):
+    def __init__(self, hourly: int = HOURLY_LIMIT):
+        self._hourly = hourly
         self._accepted = deque()
         self._noticed = False
 
     def admit(self, now: dt.datetime) -> str:
         while self._accepted and self._accepted[0] <= now - HOURLY_WINDOW:
             self._accepted.popleft()
-        too_fast = bool(self._accepted) and now - self._accepted[-1] < RATE_WINDOW
-        if not too_fast and len(self._accepted) < HOURLY_LIMIT:
+        if len(self._accepted) < self._hourly:
             self._accepted.append(now)
             self._noticed = False
             return 'accept'

@@ -237,7 +237,8 @@ class MacNotifier:
         except OSError:
             return -1
         try:
-            await asyncio.wait_for(process.communicate(message), timeout)
+            async with asyncio.timeout(timeout):
+                await process.communicate(message)
             return process.returncode
         except asyncio.TimeoutError:
             return None

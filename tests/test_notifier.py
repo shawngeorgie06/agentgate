@@ -223,6 +223,31 @@ async def test_an_open_question_does_not_hold_up_shutdown(folder, monkeypatch):
     await until(lambda: (folder / 'finished-authorize').exists())
 
 
+async def test_a_stop_as_the_helper_finishes_still_stops(folder, monkeypatch):
+    # Python 3.11's asyncio.wait_for drops a cancellation that arrives as its wait ends.
+    notifier, finished = make(folder), asyncio.Event()
+
+    class Process:
+        returncode = 0
+
+        async def communicate(self, message):
+            await finished.wait()
+
+    async def start(*args, **options):
+        return Process()
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', start)
+    notifier._enabled = False
+    notifier._start_watching()
+    watching = notifier._task
+    await asyncio.sleep(0.05)
+    monkeypatch.setattr(notifier, '_enabled', True)
+    finished.set()
+    await asyncio.sleep(0)
+    watching.cancel()
+    done, _ = await asyncio.wait({watching}, timeout=1)
+    assert done and watching.cancelled()
+
+
 @pytest.mark.parametrize('answer', ['0', '3'])
 async def test_a_late_answer_changes_nothing_after_turning_off(folder, monkeypatch, answer):
     monkeypatch.setattr(module, 'AUTHORIZE_WAIT_SECONDS', 0.2)

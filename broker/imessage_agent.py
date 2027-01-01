@@ -12,7 +12,7 @@ import re
 from broker.imessage_understand import (
     ACTIONS, APPROVAL_REPLY, CONTROL, DRAFT_CANCEL, DRAFT_COMMAND, DRAFT_YES, MESSAGE_ID, OTHER_REQUEST,
     OTHER_REQUESTS, PATH_LIMIT, SAYING, TOPIC, Malformed, calendar_days, calendar_plan, day_range, day_start,
-    email_words, github_plan, parse_args,
+    email_words, github_plan, parse_args, plain_plan,
 )
 from broker.imessage_wording import (
     CONTEXT_LIMIT, NOT_MEETINGS, ToolFailed, day_name, email_context, email_label, event_line, message_data,
@@ -143,6 +143,8 @@ class MessageAgent:
         self._draft = None
         # What later turns may see of the last reply instead of its text, or None when they may see the reply.
         self.history_note = None
+        # The action being carried out for the current text, or None while that is not known.
+        self.doing = None
 
     def forget(self):
         """Drop a draft request that is still being gathered."""
@@ -150,7 +152,7 @@ class MessageAgent:
 
     async def reply(self, agent_name: str, identity_guard, prompt: str, history: str = '',
                     style: str = '') -> str:
-        self.history_note = None
+        self.history_note = self.doing = None
         text, decision, action = await self._run(agent_name, identity_guard, prompt, history, style)
         if action == 'calendar_events' and decision == 'completed':
             self.history_note = CALENDAR_HISTORY  # event titles never reach the model
@@ -178,13 +180,15 @@ class MessageAgent:
                 self._draft = None
                 return INACTIVE_MESSAGE, 'denied', 'gmail_reply_draft'
             self._draft = _PendingDraft(agent_name)
+            self.doing = 'gmail_reply_draft'
             return (*await self._draft_turn(agent_name, identity_guard, prompt, now), 'gmail_reply_draft')
         if draft is not None and DRAFT_CANCEL.fullmatch(prompt):
             self._draft = None
             return DRAFT_CANCELLED, 'completed', 'gmail_reply_draft'
-        calendar = calendar_plan(prompt) if whole else None
+        # The user's own words settle a plain question, so it does not wait for the model.
+        known = (calendar_plan(prompt) or plain_plan(prompt)) if whole else None
         try:
-            plan = calendar or await self._model.plan(prompt, history)
+            plan = known or await self._model.plan(prompt, history)
         except Exception:
             return MODEL_FAILED_MESSAGE, 'failed', None
         if not _active(identity_guard):
@@ -192,11 +196,12 @@ class MessageAgent:
             return INACTIVE_MESSAGE, 'denied', None
         if not isinstance(plan, dict) or not isinstance(plan.get('action'), str):
             return MALFORMED_MESSAGE, 'denied', None
-        plan = calendar or (github_plan(prompt, plan) if whole else plan)
+        plan = known or (github_plan(prompt, plan) if whole else plan)
         action = plan['action']
         # While a draft is being gathered, the next text continues it unless it is clearly another request.
         if draft is not None:
             if action not in OTHER_REQUESTS[draft.stage] and not OTHER_REQUEST.match(prompt):
+                self.doing = 'gmail_reply_draft'
                 return (*await self._draft_turn(agent_name, identity_guard, prompt, now), 'gmail_reply_draft')
             text, decision, action = await self._answer(agent_name, identity_guard, prompt, history, style, plan)
             # The draft stepped aside for this text, so say that it is still waiting.
@@ -219,6 +224,7 @@ class MessageAgent:
         if action == 'unsupported':
             return await self._say(prompt, REFUSAL_NOTE, history, style, CAPABILITIES_MESSAGE), 'completed', action
 
+        self.doing = action
         try:
             context = await self._gather(action, args, agent_name, identity_guard)
         except _Inactive:

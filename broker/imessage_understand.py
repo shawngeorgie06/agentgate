@@ -124,13 +124,23 @@ _FILE_ASKED = _github_form(
 _REPO_LOCATED = re.compile(r'\b' + _GH_IN + r'(?![\w/-])', re.IGNORECASE)
 
 
-def github_plan(prompt, plan):
-    """The plan for a text that is exactly a plain GitHub read, or the model's plan with its repository corrected."""
+_UNREAD = r'(?:unread|new)\s+(?:e-?mails?|mail|messages)'
+_UNREAD_ASKED = _github_form(
+    r'(?:do\s+i\s+have|have\s+i\s+got|are\s+there|is\s+there)\s+(?:any\s+)?' + _UNREAD,
+    r'(?:what|which|how\s+(?:many|much))\s+' + _UNREAD + r'\s+(?:do\s+i\s+have|have\s+i\s+got)',
+    r'(?:what\s+(?:is|are)|what[\'’]?s|' + _GH_VERB + r'|read|summari[sz]e)\s+my\s+' + _UNREAD,
+    r'(?:any\s+|my\s+)?' + _UNREAD)
+
+
+def plain_plan(prompt):
+    """The plan for a text that is exactly a plain question for unread email or GitHub, else None. Needs no model."""
     def planned(action, **fields):
         return {**dict.fromkeys(PLAN_FIELDS - {'action'}, ''), 'action': action, **fields}
-    text = prompt.strip().rstrip('.!?').rstrip()
+    text = _said(prompt)
     def asked(forms):
         return next(filter(None, (form.fullmatch(text) for form in forms)), None)
+    if asked(_UNREAD_ASKED):
+        return planned('gmail_unread')
     if asked(_REPOS_ASKED):
         return planned('github_repos')
     issues, file = asked(_ISSUES_ASKED), asked(_FILE_ASKED)
@@ -140,7 +150,16 @@ def github_plan(prompt, plan):
         asked = file
         return planned('github_file', owner=asked['owner'], repo=asked['repo'],
                        path='README.md' if asked['readme'] else asked['path'], ref=asked['ref'] or '')
-    located = _REPO_LOCATED.findall(text)
+    return None
+
+
+def _said(prompt):
+    return prompt.strip().rstrip('.!?').rstrip()
+
+
+def github_plan(prompt, plan):
+    """The model's plan, with the one repository the text names in place of the model's reading of it."""
+    located = _REPO_LOCATED.findall(_said(prompt))
     if plan.get('action') in ('github_issues', 'github_file') and len(located) == 1 and located[0][1].rstrip('.'):
         # The model picked the read; the text says which repository. A sentence's full stop is not part of the name.
         return {**plan, 'owner': located[0][0], 'repo': located[0][1].rstrip('.')}
@@ -166,7 +185,7 @@ _CALENDAR_ASKED = _github_form(
 
 def calendar_plan(prompt):
     """A calendar read for a text that is exactly a plain question about the user's own calendar, else None."""
-    text = prompt.strip().rstrip('.!?').rstrip()
+    text = _said(prompt)
     match = next(filter(None, (form.fullmatch(text) for form in _CALENDAR_ASKED)), None)
     if match is None:
         return None

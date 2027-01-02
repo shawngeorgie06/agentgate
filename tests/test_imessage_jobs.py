@@ -5,7 +5,7 @@ import itertools
 import pytest
 
 from broker.approval import ApprovalQueue
-from broker.imessage_jobs import BETWEEN, CANCELLED, OLD_STOP, TextedJobs
+from broker.imessage_jobs import BETWEEN, CANCELLED, LATE_JOB, OLD_STOP, TextedJobs
 from broker.jobs import JobError
 from tests.test_imessage_service import SELF_CHAT, Clock, FakeModel, FakeWorld, event, make_service, pair, wait_until
 from tests.test_imessage_service import fast_timers, registry  # noqa: F401
@@ -264,6 +264,25 @@ async def test_an_older_text_that_arrives_late_leaves_the_question_open(texted, 
     if answer:
         texted.seen(answer, clock(), str(next(IDS)))
     assert (await say(texted, 'go', go)).startswith('Started') and texted._builder.started == [(ROOMS, 'Fix Room Finder')]
+
+
+async def test_an_older_job_that_arrives_late_does_not_replace_the_question(texted, clock):
+    earlier = clock()
+    await reply(texted, clock, 'Fix Room Finder')
+    clock.advance(1)
+    go = clock()
+    clock.advance(1)
+    assert await say(texted, 'Fix NotchPill', earlier) == LATE_JOB
+    texted.seen(LATE_JOB, clock(), str(next(IDS)))
+    assert (await say(texted, 'go', go)).startswith('Started') and texted._builder.started == [(ROOMS, 'Fix Room Finder')]
+    assert '“Fix NotchPill”' in await reply(texted, clock, 'Fix NotchPill')
+
+
+async def test_a_newer_job_replaces_the_question(texted, clock):
+    await reply(texted, clock, 'Fix Room Finder')
+    await reply(texted, clock, 'Fix NotchPill')
+    await reply(texted, clock, 'go')
+    assert texted._builder.started == [(PILL, 'Fix NotchPill')]
 
 
 async def test_a_go_after_the_answer_to_an_older_text_is_not_taken(texted, clock):

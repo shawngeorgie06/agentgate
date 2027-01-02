@@ -28,6 +28,7 @@ TASK_LIMIT = 1000  # shown in full before the go
 
 BETWEEN = 'Something else came in between, so nothing was started. Please text the job again.'
 OLD_STOP = 'That stop was sent before the job that is going now, so it goes on. To stop it, text “/agent stop the job” again.'
+LATE_JOB = 'A job you sent earlier only arrived now, after a newer one, so it was not started. To have it done, text it again.'
 CANCELLED = 'Okay, nothing was started.'
 NOT_SAVED = 'The job could not be saved, so nothing was started. Please text it again in a moment.'
 TOO_LONG = f'That job is too long for a text. Please describe it in at most {TASK_LIMIT} characters.'
@@ -144,6 +145,8 @@ class TextedJobs:
             return TOO_LONG
         if self._cancelled_since(sent):
             return CANCELLED
+        if self.asking():  # only a question about a newer job is still open here
+            return LATE_JOB
         return self._ask(repos[0], task, sent)
 
     def _ask(self, repo, task, sent):

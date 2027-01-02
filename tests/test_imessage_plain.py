@@ -247,7 +247,11 @@ async def test_a_draft_command_counts_only_where_the_assistant_sees_it(tmp_path,
         text(' ' * 2000 + 'draft a reply')
         await asyncio.sleep(0.2)
         assert not world.sent and not model.prompts and not service._agent.drafting()
-        text('draft a reply to Sam ' + 'x' * 2000)
+        guide = 'replying guide'  # cut in the middle, it would say "draft a reply"
+        text('draft a' + ' ' * (2000 - len('draft a') - len('reply')) + guide)
+        await asyncio.sleep(0.2)
+        assert not world.sent and not model.prompts and not service._agent.drafting()
+        text('draft a reply to Sam ' + 'x' * 1900)
         await wait_until(lambda: world.sent)
 
 
@@ -267,7 +271,7 @@ def test_a_damaged_time_in_the_new_file_ends_nothing(tmp_path, damaged, row):
         conn.execute('INSERT OR REPLACE INTO imessage_sent (text_key, sent_at) VALUES (?, ?)', (row, damaged))
     again = MessageLedger(registry, clock)
     clock.advance(1)
-    again.surely_owners('a note', clock())
+    assert not again.surely_owners('a note', clock())  # the damaged one could be for any text
     again.save_sent(again.note_sent('hello'))
     assert again.is_own('hello') and not again.is_own('a note')
 

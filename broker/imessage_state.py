@@ -131,10 +131,10 @@ class MessageLedger:
                 )""")
                 # When AgentGate began to keep track of its own texts. What is in the chat from before can be its own.
                 conn.execute("INSERT OR IGNORE INTO imessage_sent (text_key, sent_at) VALUES ('since', ?)", (clock().isoformat(),))
-                conn.execute("DELETE FROM imessage_sent WHERE text_key != 'since' AND sent_at < ?", ((clock() - _KEEP_SENT).isoformat(),))
                 sent = {row["text_key"]: dt.datetime.fromisoformat(row["sent_at"]) for row in conn.execute("SELECT text_key, sent_at FROM imessage_sent")}
-            if not all(map(_aware, sent.values())):
-                raise ValueError("A time without a zone cannot be compared later.")
+                if not all(map(_aware, sent.values())):  # before old ones are deleted: a damaged one may be recent
+                    raise ValueError("A time without a zone cannot be compared later.")
+                conn.execute("DELETE FROM imessage_sent WHERE text_key != 'since' AND sent_at < ?", ((clock() - _KEEP_SENT).isoformat(),))
             self._sent_since, self._sent = sent.pop("since"), sent
         except (OSError, sqlite3.Error, AgentRegistryError, ValueError, TypeError, KeyError):
             pass  # texts without "/agent" are then left alone, and everything else works

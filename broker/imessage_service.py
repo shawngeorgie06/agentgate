@@ -907,8 +907,8 @@ class IMessageService:
         """Whether a text without "/agent" is clearly a request, or goes on with an open draft. Anything else can be a note to self."""
         if self._agent.drafting() and self._draft_since is not None and sent > self._draft_since:
             return True
-        begins = text[:PROMPT_LIMIT].strip()  # all that the assistant gets to see of a long text
-        return bool(DRAFT_COMMAND.match(begins) or len(text) <= PLAIN_LIMIT and (plain_plan(text) or calendar_plan(text)))
+        # The assistant does not see the end of a longer text, so it could read something else in it.
+        return bool(len(text) <= PROMPT_LIMIT and DRAFT_COMMAND.match(text.strip()) or len(text) <= PLAIN_LIMIT and (plain_plan(text) or calendar_plan(text)))
 
     def _plainly_asked(self, text, sent):
         if self._texted is not None and self._texted.may_answer(text, sent):
@@ -959,7 +959,7 @@ class IMessageService:
             raise
         ready.set()
         await working  # one that is being sent goes out before the answer
-        if DRAFT_COMMAND.match(request.strip()) or not self._agent.drafting():
+        if DRAFT_COMMAND.match(request[:PROMPT_LIMIT].strip()) or not self._agent.drafting():  # as the assistant reads it
             self._draft_since = sent if self._agent.drafting() else None
         if await self._answer_command(bridge, message_id, reply):
             self._conversation.add(request, self._agent.history_note or reply, self._clock())

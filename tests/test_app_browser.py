@@ -232,6 +232,38 @@ async def test_a_click_cannot_land_on_a_request_that_just_replaced_another(tmp_p
         assert await app.page.evaluate('window.answerableAfter') >= 950
 
 
+async def test_a_request_gets_one_answer_even_after_looking_at_another(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, card = app.page, app.page.locator('#approval-card')
+        waiting = [asyncio.create_task(app.broker.approvals.submit('local-agent', name, 60)) for name in ('first-key', 'second-key')]
+        tabs, sent, release = page.locator('#queue button'), [], asyncio.Event()
+
+        async def hold(route):
+            sent.append(route.request.post_data_json)
+            await release.wait()
+            await route.continue_()
+        await page.route('**/api/approval', hold)
+        await expect(card).to_contain_text('first-key')
+        await card.get_by_role('button', name='Approve access').click()
+        await tabs.nth(1).click()
+        await expect(card).to_contain_text('second-key')
+        await tabs.nth(0).click()
+        await expect(card).to_contain_text('first-key')
+        await page.wait_for_timeout(1300)  # longer than buttons are held after a change
+        for button in await card.locator('.actions button').all():
+            await expect(button).to_be_disabled()
+        await tabs.nth(1).click()
+        await expect(card).to_contain_text('second-key')
+        release.set()
+        assert await asyncio.wait_for(waiting[0], 8) is True
+        await expect(tabs).to_have_count(1)
+        # The one that was opened meanwhile is still there, and can be answered.
+        await expect(card).to_contain_text('second-key')
+        await card.get_by_role('button', name='Reject').click()
+        assert await asyncio.wait_for(waiting[1], 8) is False
+        assert [item['approved'] for item in sent] == [True, False]
+
+
 @pytest.mark.parametrize('width', [1280, 390])
 async def test_a_request_that_replaces_another_is_shown_from_its_start(tmp_path, width):
     async with opened_app(tmp_path, width=width) as app:

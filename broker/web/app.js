@@ -349,6 +349,7 @@ function fromTheTop() {
   $('panel').scrollTop = 0;
   if ($('panel').getBoundingClientRect().top < 0) $('panel').scrollIntoView({block: 'start'});  // on a small screen the whole page scrolls
 }
+const answering = new Set();  // requests whose answer is on its way: each gets one, also when the operator looks at another in between
 function renderApproval(pending, waiting = []) {
   // A request can be answered or expire while it is on screen.
   if (selectedApproval && !waiting.some(item => item.id === selectedApproval)) selectedApproval = null;
@@ -391,13 +392,18 @@ function renderApproval(pending, waiting = []) {
   for (const approved of [false, true]) {
     const label = approved ? (isSend ? 'Approve send' : (isPolicyChange ? 'Approve policy change' : (isEvent ? (guests ? 'Approve and invite' : 'Approve event') : alters ? (cancels ? 'Approve cancelling' : answers ? 'Approve answer' : 'Approve change') : comment ? 'Approve comment' : (isApi ? 'Approve request' : 'Approve access')))) : 'Reject';
     const button = node('button', label, approved ? 'primary' : 'danger');
-    const id = pending.id;
+    const id = pending.id; button.disabled = answering.has(id);
     button.addEventListener('click', async () => {
-      actions.querySelectorAll('button').forEach(b => b.disabled = true);
+      if (answering.has(id)) return;
+      answering.add(id); actions.querySelectorAll('button').forEach(b => b.disabled = true);
       try { await post('approval', {id, approved}); map.answer(id, approved); notice(approved ? 'Approved. Check activity for the result.' : 'Request rejected.'); }
       catch (e) { notice(e.message, true); }
-      // Draw the card again even if this request is still waiting. Keep pendingId, so the next request counts as a replacement.
-      redraw = true; selectedApproval = null; await pollStatus();
+      finally { answering.delete(id); }
+      // Draw the card again even if this request is still waiting. Keep pendingId, so the next request counts as a replacement. Another
+      // request that the operator has opened meanwhile stays as it is.
+      if (pendingId === id) redraw = true;
+      if (selectedApproval === id) selectedApproval = null;
+      await pollStatus();
     }); actions.append(button);
   }
   if (replaced) {

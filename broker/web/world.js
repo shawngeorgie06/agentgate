@@ -170,8 +170,8 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
       const lamp = new T.PointLight('#ffc27a', dark ? 26 : 0, 7, 1.6); lamp.position.set(-1.1, 2.9, z); scene.add(lamp); built.push(lamp);
       return {key: lane.key, z, points, ways: {}, door, open, want: lane.open ? 1 : 0};
     });
-    // What went through stays in its dish until the page is closed.
-    for (const [id, list] of Object.entries(parked)) { const end = ends.find(item => item.id === id); for (const item of list) { item.marble.visible = !!end; if (end) lie(item, end); } }
+    // What went through stays in its dish, for as long as that dish is there.
+    for (const [id, list] of Object.entries(parked)) { const end = ends.find(item => item.id === id); if (!end) delete parked[id]; for (const item of list) if (end) lie(item, end); else drop(item.marble); }
     extent = [];
     for (const {z} of agents) for (const y of [0, 4.3]) for (const x of [-1.5, 1.5]) extent.push(V(AGENT_X - .35 + x, y, z));
     for (const {z} of ends) for (const x of [-2.2, 2.2]) extent.push(V(SERVICE_X + x, .5, z), V(SERVICE_X, .5, z + x));
@@ -366,6 +366,11 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
     return moving;
   }
   function glide(dt) {
+    if (still()) {  // turned on while it was moving
+      const left = [[view, goal], [hand, handGoal]].some(([now, then]) => Object.keys(now).some(key => now[key] !== then[key]));
+      Object.assign(view, goal); Object.assign(hand, handGoal); speed = {far: 0, x: 0, y: 0}; Object.assign(handSpeed, HOME); if (left) aim(view);
+      return left;
+    }
     const moving = [spring(view, goal, speed, 9, dt), spring(hand, handGoal, handSpeed, handGoal.turn || handGoal.tilt || handGoal.zoom ? 24 : 9, dt)].some(Boolean);
     if (moving) aim(view);
     return moving;

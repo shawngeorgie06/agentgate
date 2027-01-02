@@ -1363,6 +1363,29 @@ async def test_looking_around_in_3d_changes_only_the_view(tmp_path):
         await asyncio.gather(waiting, return_exceptions=True)
 
 
+@pytest.mark.parametrize('away', ['flat', 'hidden'])
+async def test_access_that_went_away_while_3d_was_not_shown_is_gone_when_it_returns(tmp_path, away):
+    async with opened_in_3d(tmp_path) as app:
+        await app.page.emulate_media(reduced_motion='no-preference')
+        assert await app.page.evaluate('''async away => {
+            for (const name of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced']) WebGL2RenderingContext.prototype[name] = () => {};
+            const {createMap} = await import('/app/map.js'), target = document.createElement('div');
+            target.id = 'map'; document.getElementById('map').remove(); document.body.append(target);
+            const map = createMap(target, {onRequest() {}, onAgent() {}}), pause = time => new Promise(done => setTimeout(done, time));
+            const agents = access => [{id: 'a', name: 'a', access}], doors = () => [...target.querySelectorAll('.map-door')].map(door => door.textContent + (door.hidden ? ' not drawn' : ''));
+            map.update({agents: agents({'gmail:read': 'allow'}), services: [{id: 'gmail', label: 'Gmail', connected: true}], known: true, mode: 'auto', waiting: [], current: null, room: 0, height: 520});
+            while (!target.querySelector('canvas')) await pause(50);
+            const out = [doors().join(), map.used('a', 'gmail:read')];
+            if (away === 'hidden') { target.style.display = 'none'; await pause(200); }
+            else map.update({waiting: Array.from({length: 5}, (_, i) => ({id: 'r' + i, agent: 'a', credential: 'key-' + i, expires_at: new Date(Date.now() + 9e4).toISOString()}))});
+            out.push(away === 'hidden' || !target.querySelector('canvas'));
+            map.update({agents: agents({'gmail:read': 'ask'})});
+            if (away === 'hidden') target.style.display = ''; else map.update({waiting: []});
+            await pause(150); out.push(doors().join());
+            return out;
+        }''', away) == ['Open', True, True, 'Asks']
+
+
 async def test_changing_pages_quickly_leaves_the_sheet_at_its_full_size(tmp_path):
     async with opened_app(tmp_path) as app:
         # From a page to the small sheet of Approvals, which shrinks it, and on before that has ended.

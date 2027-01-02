@@ -73,6 +73,7 @@ export function createMap(target, {onRequest, onAgent}) {
   const drawing = svg('svg', {'aria-hidden': 'true'});
   // world: undefined while it loads, null when the map is flat.
   let world = null, deep = false, placed = [], canvas = null;
+  let behind = true;  // the 3D scene may still show access from before, because it was not on the page or the map was hidden
   if (has3D()) {
     world = undefined;
     import('./world.js').then(({createWorld}) => {
@@ -174,7 +175,7 @@ export function createMap(target, {onRequest, onAgent}) {
     const home = node('button', 'Reset view', 'map-home'); home.dataset.key = 'home'; home.hidden = true;
     home.addEventListener('click', () => { world.home(); target.focus({preventScroll: true}); }); target.append(home);
     world.size(wide, high, small ? {x: 58, y: 62, w: wide - 142, h: high - 78} : high < 420 ? {x: 160, y: 62, w: wide - 300, h: high - 78} : data.room ? {x: 152, y: 128, w: data.room - 152 - 140, h: high - 196} : {x: 166, y: 190, w: wide - 340, h: high - 270});
-    world.set(all, now); place();
+    world.set(all, now || behind); behind = false; place();
     refocus(focused);
   }
   function place() {
@@ -219,6 +220,7 @@ export function createMap(target, {onRequest, onAgent}) {
   const refocus = key => { if (key) (target.querySelector(`button[data-key="${CSS.escape(key)}"]`) || target).focus({preventScroll: true}); };
 
   function draw(now = false) {
+    if (now || !deep || !target.clientWidth) behind = true;
     if (!data?.agents || !data.waiting || world === undefined) return;
     if (world) {
       target.classList.add('deep');
@@ -226,7 +228,7 @@ export function createMap(target, {onRequest, onAgent}) {
       const planned = plan(), all = doors(planned), small = target.clientWidth < 520;
       if (all.lanes.length <= (small ? MOST_ON_A_PHONE : MOST_DOORS) && all.ends.length < 8 && all.rows.length < 8 && all.waiting.every(item => item.place < MOST_IN_LINE)) { target.style.height = ''; drawDeep(all, planned, now); return; }
     }
-    target.classList.remove('deep'); deep = false; placed = [];
+    target.classList.remove('deep'); deep = false; behind = true; placed = [];
     if (moving || !target.clientWidth) { stale = true; return; }
     stale = false;
     const focused = target.contains(document.activeElement) ? document.activeElement.dataset.key : null;

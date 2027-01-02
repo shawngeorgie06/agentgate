@@ -6,7 +6,7 @@ import {renderApiKeys} from './apikeys.js';
 import {node, detail, preview, shown} from './message.js';
 import {renderPermissions} from './permissions.js';
 import {OUTCOMES, happened, inFull, inShort, parse, quoted, serviceLabel, toCheck} from './words.js';
-import {colorOf, createMap, isRule, timeLeft} from './map.js';
+import {colorOf, createMap, isRule, requestName, timeLeft} from './map.js';
 const $ = id => document.getElementById(id);
 const link = new URLSearchParams(location.hash.slice(1));
 let supplied = link.get('key');
@@ -27,7 +27,8 @@ async function api(action, options = {}) {
   const changing = options.method === 'POST';
   const response = await fetch('/api/' + action, { ...options, headers: { Authorization: 'Bearer ' + token, ...(options.body ? {'Content-Type': 'application/json'} : {}) } });
   const result = await response.json();
-  if (changing) loadAccess();  // it may have changed what agents may do
+  // It may have changed what agents may do, so the map has to know before the page says that it is done.
+  if (changing) await renewAccess();
   if (!response.ok || !result.ok) throw Object.assign(new Error(result.reason || 'Request failed.'), {answered: response.status !== 500});
   return result.data;
 }
@@ -36,17 +37,21 @@ const SECTIONS = {inbox:'mail', drafts:'mail', permissions:'agents', connections
 const post = (action, data) => api(action, {method: 'POST', body: JSON.stringify(data)});
 function showView(view) {
   viewController?.destroy?.(); viewController = null;
-  const generation = ++viewGeneration;
-  activeView = view;
-  activeView = view;
+  const panel = $('panel'); panel.getAnimations().forEach(old => old.cancel());  // or the page before would still set the size of this one
+  const generation = ++viewGeneration, before = $('layout').dataset.section === 'mail' ? 0 : panel.offsetHeight;
+  activeView = view; $('panel').scrollTop = 0;
   const section = SECTIONS[view] || view;
   document.querySelectorAll('.view').forEach(n => n.hidden = n.id !== view + '-view');
   document.querySelectorAll('.nav-item').forEach(n => { if (n.dataset.section ? n.dataset.section === section : n.dataset.view === view) n.setAttribute('aria-current', 'page'); else n.removeAttribute('aria-current'); });
   document.querySelectorAll('.subnav').forEach(n => n.hidden = n.dataset.subnav !== section);
   $('layout').dataset.view = view; $('layout').dataset.section = section;
   $('view-title').textContent = TITLES[view];
+  // The sheet beside the gate grows or shrinks along with it. Growing only uncovers it: what is on it is in its place at once, so a quick
+  // click does not miss.
+  const after = panel.offsetHeight;
+  if (before && after !== before && section !== 'mail' && !narrow.matches && !matchMedia('(prefers-reduced-motion: reduce)').matches) panel.animate(after > before ? [{clipPath: `inset(-90px -90px ${after - before}px)`}, {clipPath: 'inset(-90px -90px 0px)'}] : [{height: before + 'px'}, {height: after + 'px'}], {duration: 450, easing: 'cubic-bezier(.4, 0, .2, 1)'});
   if (view !== 'agents') chosenAgent = null;
-  updateMap(); loadAccess();
+  fromTheTop(); updateMap(); loadAccess();
   if (view === 'connections') renderConnections($('connections-view'), api).then(controller => { if (generation === viewGeneration) viewController = controller; else controller?.destroy?.(); }).catch(e => notice(e.message,true));
   if (view === 'imessage') renderIMessage($('imessage-view'), api).then(controller => { if (generation === viewGeneration) viewController = controller; else controller?.destroy?.(); }).catch(e => notice(e.message,true));
   if (view === 'jobs') renderJobs($('jobs-view'), api, {notice, colorOf: id => colorOf(access.agents, id)}).catch(e => notice(e.message,true));
@@ -114,7 +119,7 @@ async function loadDrafts(pageToken = null) {
     }); card.append(button); list.append(card);
   }
 }
-let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessGeneration = 0, accessLoading = 0, accessTimer = 0, waitingNow = [], lastUse = null;
+let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessAt = 0, accessGeneration = 0, accessLoading = 0, accessTimer = 0, renewing = false, accessShown = [], waitingNow = [], lastUse = null, jobQuestions = 0;
 let bring = null;  // the request the operator just chose, until it is on screen
 // Answering a request, removing an agent or opening a confirmation takes away the button that had the focus. Without this, a keyboard or
 // screen reader user would be back at the top of the page, so go to the heading of what is there now.
@@ -143,18 +148,25 @@ function showChosen() {
     bring = null;
   } else if (!waitingNow.some(item => item.id === bring)) bring = null;
 }
-// Below the request, so that another one arriving does not move its buttons.
+// One marble for each waiting request. The row keeps its height, so that another one arriving does not move the buttons below it.
 function showQueue() {
-  const count = $('queue-count'), waiting = waitingNow.length;
-  $('queue-next').hidden = waiting < 2;
-  count.className = waiting < 2 ? 'unseen' : '';  // one is on screen already, but its arrival is still read aloud
+  const queue = $('queue'), count = $('queue-count'), waiting = waitingNow.length, ids = waitingNow.map(item => item.id);
   const text = !waiting ? '' : waiting === 1 ? '1 request is waiting.' : `${waiting} requests are waiting.`;
   if (count.textContent !== text) count.textContent = text;
+  const tabs = new Map([...queue.children].map(tab => [tab.dataset.id, tab]));
+  for (const [id, tab] of tabs) if (!ids.includes(id)) tab.remove();
+  for (const item of waitingNow) {
+    let tab = tabs.get(item.id);
+    if (!tab) {
+      tab = node('button'); tab.dataset.id = item.id; tab.append(node('i'), node('span', `${item.agent === 'operator' ? 'You' : item.agent}: ${requestName(item.credential)}, `, 'unseen'), node('time'));
+      tab.addEventListener('click', () => selectApproval(item.id)); queue.append(tab);
+    }
+    const marble = 'marble agent-' + colorOf(access.agents, item.agent), left = timeLeft(item.expires_at), open = String(item.id === pendingId);
+    if (tab.firstChild.className !== marble) tab.firstChild.className = marble;
+    if (tab.lastChild.textContent !== left) tab.lastChild.textContent = left;
+    if (tab.getAttribute('aria-pressed') !== open) { tab.setAttribute('aria-pressed', open); if (open === 'true') queue.scrollLeft = tab.offsetLeft - queue.clientWidth / 2; }
+  }
 }
-$('queue-next').addEventListener('click', () => {
-  const at = waitingNow.findIndex(item => item.id === pendingId), next = waitingNow[(at + 1) % waitingNow.length];
-  if (next) selectApproval(next.id);
-});
 function selectApproval(id) { selectedApproval = bring = id; if (activeView !== 'approvals') showView('approvals'); pollStatus().catch(e => notice(e.message, true)); }
 const map = createMap($('map'), {
   onRequest: selectApproval,
@@ -166,23 +178,38 @@ const map = createMap($('map'), {
 });
 const narrow = matchMedia('(max-width: 939px)');
 function updateMap() {
+  // Access is asked for every few seconds on every page, also in the background. After a sleep it may be from hours ago.
+  if (access.known && Date.now() - accessAt > 15000) access = {agents: [], services: [], known: false};
   // A problem with the drawing must never stop status checks or approvals.
   try { map.update({...access, waiting: waitingNow, mode: currentMode, current: activeView === 'approvals' ? pendingId : null, selected: chosenAgent,
     // On a small screen the request itself comes first.
-    onlyWaiting: narrow.matches && activeView === 'approvals' && waitingNow.length > 0, height: narrow.matches ? 0 : 520}); }
+    onlyWaiting: narrow.matches && activeView === 'approvals' && waitingNow.length > 0, height: narrow.matches ? 0 : 520,
+    // What the page beside it leaves free. With nothing waiting, that is all of it.
+    room: narrow.matches || (activeView === 'approvals' && !pendingId) ? 0 : Math.round($('panel').getBoundingClientRect().left), questions: jobQuestions}); }
   catch (e) { console.error(e); }
   const left = $('time-left'), item = waitingNow.find(row => row.id === pendingId);
   if (left && item) left.textContent = timeLeft(item.expires_at);
   for (const asker of document.querySelectorAll('.asker b:first-child')) asker.className = 'agent-' + colorOf(access.agents, asker.textContent);
 }
-narrow.addEventListener('change', updateMap);
+narrow.addEventListener('change', updateMap); addEventListener('resize', updateMap);
 // Show no access rather than access that may be gone. Waiting requests stay on the map.
-function forgetAccess() { accessGeneration++; accessLoading = 0; stopWaiting(); access = {agents: [], services: [], known: false}; updateMap(); listAccess(); }
-function stopWaiting() { clearTimeout(accessTimer); accessTimer = 0; }
+function forgetAccess() { accessGeneration++; accessLoading = 0; stopWaiting(); access = {agents: [], services: [], known: false}; updateMap(); listAccess(); accessIsShown(); }
+function stopWaiting() { clearTimeout(accessTimer); accessTimer = 0; renewing = false; }
+// After a change made here. Returns once the map shows an answer to a question asked from now on, whichever one that is, or no access at
+// all, which it does if there is none within a second.
+function renewAccess() {
+  if (!token || !reachable) return;
+  const shown = new Promise(done => accessShown.push({from: accessGeneration + 1, done}));
+  // Another change does not give the first one more time.
+  if (!renewing) { clearTimeout(accessTimer); accessTimer = setTimeout(forgetAccess, 1000); renewing = true; }
+  loadAccess(); return shown;
+}
+// Only the newest question may change what is shown, so this is always called for the latest one.
+function accessIsShown() { accessShown = accessShown.filter(({from, done}) => from > accessGeneration || done()); }
 async function loadAccess() {
   // Without a good status check, nothing on the map may look current.
-  if (!token || !reachable || document.hidden || !($('map').clientWidth || activeView === 'jobs')) return;
-  const generation = accessLoading = ++accessGeneration;
+  if (!token || !reachable) return;
+  const asked = Date.now(), generation = accessLoading = ++accessGeneration;
   // Counted from the first question without an answer: each page that opens asks again, with a timeout of its own.
   accessTimer ||= setTimeout(forgetAccess, 10000);
   try {
@@ -192,7 +219,7 @@ async function loadAccess() {
     // An account the owner added is a line's end of its own, after the main one of its service.
     const services = rest.services.flatMap(main => [main, ...accounts.filter(row => row.service === main.id)
       .map(row => ({id: `${row.service}.${row.name}`, label: serviceLabel(row.service, row.name), connected: row.connected}))]);
-    access = {...rest, services, known: true}; updateMap(); listAccess();
+    access = {...rest, services, known: true}; accessAt = asked; updateMap(); listAccess(); accessIsShown();
     const fresh = lastUse === null ? [] : used.filter(item => item.at > lastUse);
     lastUse = used[0]?.at || lastUse || '';
     fresh.some(item => map.used(item.agent, item.resource));  // the latest that the map can show
@@ -317,12 +344,21 @@ function newEvent(card, {account, calendar_id, event}) {
   if (guests.length) { detail(card, guests.length === 1 ? 'Guest' : `${guests.length} guests`, shown(guests.map(guest => guest.email).join('\n'))); card.lastElementChild.classList.add('changed'); }
   card.append(node('p', guests.length ? 'Google will email an invitation from you to every guest. They see everything above and each other, and can invite more people. If an address is a group, everyone in it may be invited.' : 'Nobody is invited.', 'hint'));
 }
+// A request is read from its start. Without this, one that replaces another would show only its buttons to an operator who had scrolled down.
+function fromTheTop() {
+  if (activeView !== 'approvals') return;
+  $('panel').scrollTop = 0;
+  if ($('panel').getBoundingClientRect().top < 0) $('panel').scrollIntoView({block: 'start'});  // on a small screen the whole page scrolls
+}
+// Requests whose answer is on its way or was taken. Each gets one, also when the operator looks at another in between, or when a status check
+// from before the answer arrives after it.
+const answering = new Set();
 function renderApproval(pending, waiting = []) {
   // A request can be answered or expire while it is on screen.
   if (selectedApproval && !waiting.some(item => item.id === selectedApproval)) selectedApproval = null;
   if ((pending?.id || null) === pendingId && !redraw) return;
   redraw = false;
-  const replaced = pendingId && pending && waiting.length && pending.id !== selectedApproval;
+  const replaced = pendingId && pending && waiting.length && pending.id !== selectedApproval, other = (pending?.id || null) !== pendingId;
   pendingId = pending?.id || null;
   const target = $('approval-card'); target.replaceChildren();
   if (!pending) { empty(target, 'All clear. A request that needs your OK will appear here.'); return; }
@@ -359,20 +395,29 @@ function renderApproval(pending, waiting = []) {
   for (const approved of [false, true]) {
     const label = approved ? (isSend ? 'Approve send' : (isPolicyChange ? 'Approve policy change' : (isEvent ? (guests ? 'Approve and invite' : 'Approve event') : alters ? (cancels ? 'Approve cancelling' : answers ? 'Approve answer' : 'Approve change') : comment ? 'Approve comment' : (isApi ? 'Approve request' : 'Approve access')))) : 'Reject';
     const button = node('button', label, approved ? 'primary' : 'danger');
-    const id = pending.id;
+    const id = pending.id; button.disabled = answering.has(id);
     button.addEventListener('click', async () => {
-      actions.querySelectorAll('button').forEach(b => b.disabled = true);
-      try { await post('approval', {id, approved}); map.answer(id, approved); notice(approved ? 'Approved. Check activity for the result.' : 'Request rejected.'); }
-      catch (e) { notice(e.message, true); }
-      // Draw the card again even if this request is still waiting. Keep pendingId, so the next request counts as a replacement.
-      redraw = true; selectedApproval = null; await pollStatus();
+      if (answering.has(id)) return;
+      answering.add(id); actions.querySelectorAll('button').forEach(b => b.disabled = true);
+      try { await api('approval', {method: 'POST', body: JSON.stringify({id, approved}), signal: AbortSignal.timeout(15000)}); setTimeout(() => answering.delete(id), 60000); map.answer(id, approved); notice(approved ? 'Approved. Check activity for the result.' : 'Request rejected.'); }
+      catch (e) {
+        answering.delete(id);
+        if (pendingId === id) $('approval-card').querySelectorAll('.actions button').forEach(b => b.disabled = false);  // at once: a status check may be stuck too
+        notice(e.name === 'TimeoutError' ? 'AgentGate did not answer. If the request is still here, try again.' : e.message, true);
+      }
+      // Draw the card again even if this request is still waiting. Keep pendingId, so the next request counts as a replacement. Another
+      // request that the operator has opened meanwhile stays as it is.
+      if (pendingId === id) redraw = true;
+      if (selectedApproval === id) selectedApproval = null;
+      await pollStatus();
     }); actions.append(button);
   }
   if (replaced) {
     // The previous request went away by itself: do not let a click meant for it answer this one.
     hold(actions);
   }
-  card.append(actions); target.append(card);
+  target.append(card, actions);
+  if (other) fromTheTop();
 }
 async function loadActivity() {
   const data = await api('activity'), target = $('activity-list'); target.replaceChildren();
@@ -502,7 +547,7 @@ async function pollStatus() {
     reachable = true;
     $('layout').classList.remove('offline'); $('connection-label').textContent = status.demo ? 'Sample data, no real accounts.' : 'Connected to AgentGate.';
     $('approval-badge').textContent = status.pending_count; $('approval-badge').hidden = !status.pending_count;
-    $('jobs-badge').textContent = status.job_questions; $('jobs-badge').hidden = !status.job_questions;
+    jobQuestions = status.job_questions || 0; $('jobs-badge').textContent = status.job_questions; $('jobs-badge').hidden = !status.job_questions;
     // Visible from another tab, so a request is not missed until it times out.
     document.title = status.pending_count ? `(${status.pending_count}) AgentGate` : 'AgentGate';
     if (disconnected) { disconnected = false; notice('Broker reconnected.'); }
@@ -571,12 +616,12 @@ $('compose-form').addEventListener('submit', async e => {
   catch(e) { notice(e.message + (e.answered ? '' : ' Check Gmail before saving again; the draft may have been created.'), true);  // an answer says so itself
     $('compose-dialog').close(); }
 });
-if (!token) { notice('Open AgentGate using the operator launcher to unlock this window.', true); showLocked(); }
+if (!token) { notice('This window is locked. Open the AgentGate app on this Mac and press ⌘O. If you started AgentGate in a terminal, open the link it printed there.', true); showLocked(); }
 else {
   showView('approvals'); pollStatus();
   // Asks the services once whether the saved sign-ins still work. The map leads only to those that do.
   api('connections').then(loadAccess).catch(() => {});
-  document.addEventListener('visibilitychange', loadAccess);
+  document.addEventListener('visibilitychange', () => { updateMap(); loadAccess(); });
   notifications.label(); new Worker('/app/timer.js').onmessage = pollStatus;
 }
 function showLocked() { empty($('approval-card'), 'Locked.'); document.querySelectorAll('.nav-item').forEach(item => item.disabled = true); }

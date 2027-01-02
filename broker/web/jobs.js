@@ -27,8 +27,10 @@ export async function renderJobs(container, api, {notice, colorOf}) {
   refresh.type = 'button'; refresh.addEventListener('click', () => load().catch(e => notice(e.message, true)));
   heading.append(node('h2', 'Jobs'), refresh);
   const turn = (loads.get(container) || 0) + 1; loads.set(container, turn);
-  const {jobs} = await api('jobs');
-  if (loads.get(container) !== turn) return;  // a later load has the newer list
+  let jobs;
+  try { ({jobs} = await api('jobs')); }
+  catch (e) { if (loads.get(container) === turn) throw e; }
+  if (loads.get(container) !== turn) return;  // a later load has the newer list, or its own error
   // What the owner has typed but not saved outlives a reload of the list.
   const typed = new Map([...container.querySelectorAll('textarea')].map(field => [field.dataset.question, field.value]));
   container.replaceChildren(heading, node('p', 'Work you handed to an agent. It reports here, leaves its questions for you, and AgentGate looks up the pull requests it names.', 'hint'));

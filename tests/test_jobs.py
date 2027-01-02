@@ -85,6 +85,7 @@ def test_a_job_from_start_to_answer(jobs, clock):
     assert (job['title'], job['status'], job['not_checked'], job['settled']) == ('Fix it', 'done', 'Not on a phone', False)
     assert job['finished_at'] == '2027-01-01T12:05:00Z'
     mine, = jobs.for_agent('helper')
+    assert mine['results'] == [{'text': 'Painted', 'pull_request': LINK}] and mine['not_checked'] == 'Not on a phone'
     assert mine['questions'] == [{'text': 'Blue or red?', 'suggestion': 'Blue', 'answer': 'Red'}]
 
 

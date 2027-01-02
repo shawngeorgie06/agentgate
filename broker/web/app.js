@@ -25,11 +25,18 @@ let permissionsFor = null, reissueAgentId = null, revokeAgentId = null, revokeAg
 function notice(message, error = false) { $('notice').textContent = message; $('notice').classList.toggle('error', error); $('notice').hidden = !message; }
 async function api(action, options = {}) {
   const changing = options.method === 'POST';
-  const response = await fetch('/api/' + action, { ...options, headers: { Authorization: 'Bearer ' + token, ...(options.body ? {'Content-Type': 'application/json'} : {}) } });
-  const result = await response.json();
-  // It may have changed what agents may do, so the map has to know before the page says that it is done.
-  if (changing) await renewAccess();
+  let response, result;
+  try {
+    response = await fetch('/api/' + action, { ...options, headers: { Authorization: 'Bearer ' + token, ...(options.body ? {'Content-Type': 'application/json'} : {}) } });
+    result = await response.json();
+  } catch (e) {
+    if (changing) renewAccess();  // only the answer may be lost, and the change made
+    throw e;
+  }
+  const renewed = changing && renewAccess();
   if (!response.ok || !result.ok) throw Object.assign(new Error(result.reason || 'Request failed.'), {answered: response.status !== 500});
+  // It may have changed what agents may do, so the map has to know before the page says that it is done.
+  await renewed;
   return result.data;
 }
 const TITLES = {inbox:'Inbox', drafts:'Drafts', approvals:'Approvals', jobs:'Jobs', activity:'Activity', agents:'Agents', permissions:'Permissions', connections:'Connections', apikeys:'API keys', grants:'Temporary access', imessage:'iMessage'};
@@ -302,11 +309,16 @@ function eventTime(value, ending) {
     ...(at.getSeconds() ? {second: '2-digit'} : {}), ...(zone ? {timeZone: value.timeZone} : {})};
   try { return at.toLocaleString(undefined, parts) + zone; } catch (_) { return String(value.dateTime) + zone; }  // a zone this browser does not know
 }
+// A request can wait for hours, and its event does not.
+function whenStarted(card, start) {
+  if (new Date(start.dateTime || start.date + 'T00:00') < Date.now()) detail(card, 'Note', 'It has already begun, or is over.');
+}
 // Everything about the event that is there now and, beside it, everything that would be sent.
 const ANSWERS = {accepted: 'Yes', declined: 'No', tentative: 'Maybe'};
 function eventReview(card, preview) {
   const answers = preview.answer_event, now = preview.cancel_event || (answers || preview.change_event).now, change = preview.change_event?.change || {};
   detail(card, 'Account', preview.account); detail(card, 'Calendar', shown(preview.calendar_id)); detail(card, 'Event ID', preview.event_id);
+  whenStarted(card, change.start || now.start);
   if (now.one_of_a_series) detail(card, 'Applies to', 'This date only. The rest of the series stays.');
   const read = (key, value) => key === 'start' || key === 'end' ? eventTime(value, key === 'end') : shown(value);
   for (const [key, label] of [['summary', 'Title'], ['start', 'Starts'], ['end', 'Ends'], ['location', 'Location'], ['description', 'Description']]) {
@@ -336,7 +348,7 @@ function eventReview(card, preview) {
 // Everything about the event that would be added, and everyone who would be invited to it.
 function newEvent(card, {account, calendar_id, event}) {
   detail(card, 'Account', account); detail(card, 'Calendar', shown(calendar_id)); detail(card, 'Title', shown(event.summary));
-  detail(card, 'Starts', eventTime(event.start)); detail(card, 'Ends', eventTime(event.end, true));
+  detail(card, 'Starts', eventTime(event.start)); detail(card, 'Ends', eventTime(event.end, true)); whenStarted(card, event.start);
   if (event.location) detail(card, 'Location', shown(event.location));
   if (event.description) detail(card, 'Description', shown(event.description));
   detail(card, 'Reminders', 'None');

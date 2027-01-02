@@ -575,7 +575,12 @@ class Calendar(SignInState):
             raise CalendarError('An event for this request already exists in Google Calendar.')
         if response.status_code == 404:
             raise answered(CalendarError('That calendar was not found or is not shared with this account.'), 404)
-        return _event(self._written(response))
+        response = self._written(response)
+        event = _event(response)
+        organizer = response.get('organizer')
+        if isinstance(organizer, dict) and organizer.get('self') is True:
+            event.pop('organizer', None)  # the address of the account, which an agent that may only write has not seen
+        return event
 
     def _event_details(self, service, *, calendar_id: str, event_id: str):
         """What the owner sees before a change. Not an agent tool."""

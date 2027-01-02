@@ -37,6 +37,7 @@ PAIRING_POLL_SECONDS = 2.0
 SUMMARY_SECONDS = 15.0
 APPROVAL_POLL_SECONDS = 2.0  # a new request is announced at once; this finds what could not be then
 WORKING_AFTER_SECONDS = 4.0
+QUESTION_SECONDS, QUESTION_TRIES = 5.0, 50  # how long a go waits for AgentGate's question to appear in the chat
 APPROVAL_TRACK_LIMIT = 256
 APPROVAL_ANNOUNCE_LIMIT = 5  # undecided requests announced at once
 PAIRING_TTL = dt.timedelta(minutes=10)
@@ -909,8 +910,13 @@ class IMessageService:
 
     async def _command(self, bridge, agent_id, message_id, sent, request, only_jobs, claim=None):
         """``claim`` comes with a text without "/agent". A note to self is left alone, without a trace."""
-        if claim is not None and not (self._plainly_asked(request, sent) and claim()):
-            return
+        if claim is not None:
+            for _ in range(QUESTION_TRIES):
+                if self._texted is None or not self._texted.awaits_question(request):
+                    break
+                await asyncio.sleep(QUESTION_SECONDS / QUESTION_TRIES)
+            if not (self._plainly_asked(request, sent) and claim()):
+                return
         verdict = 'accept' if self._texted is not None and self._texted.stops(request) else self._limiter.admit(self._clock())
         if verdict != 'accept':
             if verdict == 'notify':

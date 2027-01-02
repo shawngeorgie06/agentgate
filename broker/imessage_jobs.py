@@ -33,6 +33,7 @@ TEXTS_KEPT = 1000
 TASK_LIMIT = 1000  # shown in full before the go
 
 BETWEEN = 'Something else came in between, so nothing was started. Please text the job again.'
+NOT_SEEN = 'AgentGate has not seen its own question in this chat, so nothing was started. Please text the job again.'
 OLD_STOP = 'That stop was sent before the job that is going now, so it goes on. To stop it, text “stop the job” again.'
 LATE_JOB = 'A job you sent earlier only arrived now, after a newer one, so it was not started. To have it done, text it again.'
 CANCELLED = 'Okay, nothing was started.'
@@ -111,8 +112,12 @@ class TextedJobs:
         return is_stop(request) and self._builder.going()
 
     def may_answer(self, text: str, sent: dt.datetime) -> bool:
-        """Whether a go or a cancel without "/agent" can be meant for the open question. A go from before it was asked cannot."""
-        return self.asking(sent) and (is_cancel(text) or is_go(text) and sent > self._asked.when)
+        """Whether a go or a cancel without "/agent" can be meant for the open question. A go from before it was there cannot."""
+        return self.asking(sent) and (is_cancel(text) or is_go(text) and sent > (self._arrived(self._asked.question) or self._asked.when))
+
+    def awaits_question(self, text: str) -> bool:
+        """Whether this is a go while AgentGate's question is still on its way into the chat."""
+        return is_go(text) and self.asking() and self._arrived(self._asked.question) is None
 
     def plainly_asked(self, text: str) -> bool:
         """Whether a text without "/agent" is clearly a job for a project."""
@@ -163,6 +168,8 @@ class TextedJobs:
             if is_go(request):
                 if self._cancelled_since(asked.requested):
                     return CANCELLED
+                if self._arrived(asked.question) is None:
+                    return NOT_SEEN
                 return await self._start(asked.repo, asked.task, sent, texts_on) if follows else BETWEEN
         # With an email draft open, these words can be meant for it. A job that is going must be easy to stop, so that comes first.
         if is_stop(request) and not (drafting and not self._builder.going()):

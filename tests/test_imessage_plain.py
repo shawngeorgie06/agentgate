@@ -7,9 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from broker import imessage_service as module
 from broker.agent_registry import AgentRegistry
 from broker.approval import ApprovalQueue
 from broker.imessage_agent import FALLBACK_MESSAGE, _clean_reply
+from broker.imessage_jobs import NOT_SEEN
 from broker.imessage_state import MessageLedger
 from tests.test_imessage_jobs import ROOMS, FakeBuilder
 from tests.test_imessage_service import Clock, FakeModel, FakeWorld, event, make_service, pair, registry, submit, wait_until  # noqa: F401
@@ -217,3 +219,42 @@ def test_trouble_with_making_the_new_table_leaves_the_rest_working(tmp_path, mon
     ledger.baseline('chat', 'database', clock())
     clock.advance(1)
     assert ledger.claim('chat', 'message', clock(), 1) and not ledger.surely_owners('fix NotchPill', clock())
+
+
+async def test_a_go_waits_for_the_question_to_appear(tmp_path, registry):  # noqa: F811
+    async with chatting(tmp_path, registry) as (text, world, clock, _model, builder, _service):
+        world.on_send = None  # the question takes a while to come back
+        text('fix NotchPill')
+        await wait_until(lambda: world.sent)
+        question, shown = world.sent[0][1], clock.now + dt.timedelta(seconds=2)
+        clock.advance(4)
+        text('go')
+        await asyncio.sleep(0.1)
+        assert len(world.sent) == 1
+        world.queue.put_nowait({**event(clock, 9001, question), 'date': shown})
+        await wait_until(lambda: len(world.sent) == 2)
+        assert world.sent[1][1].startswith('Started') and builder.started
+
+
+async def test_a_go_from_before_the_question_appeared_leaves_it_open(tmp_path, registry):  # noqa: F811
+    async with chatting(tmp_path, registry) as (text, world, _clock, _model, builder, _service):
+        world.on_send = None
+        text('fix NotchPill')
+        await wait_until(lambda: world.sent)
+        text('go')
+        text(world.sent[0][1])  # only now
+        await asyncio.sleep(0.2)
+        assert len(world.sent) == 1 and not builder.started
+        text('go')
+        await wait_until(lambda: builder.started)
+
+
+async def test_the_owner_hears_when_the_question_never_appears(tmp_path, registry, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(module, 'QUESTION_SECONDS', 0.1)
+    async with chatting(tmp_path, registry) as (text, world, _clock, _model, builder, _service):
+        world.on_send = None
+        text('fix NotchPill')
+        await wait_until(lambda: world.sent)
+        text('go')
+        await wait_until(lambda: len(world.sent) == 2)
+        assert world.sent[1][1] == NOT_SEEN and not builder.started

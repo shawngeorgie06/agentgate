@@ -18,7 +18,7 @@ To set it up:
 2. Have Claude Code 2.1.354 or newer, signed in with a Claude subscription, and [gh](https://cli.github.com) signed in to GitHub. AgentGate looks for both in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
 3. In **Jobs**, add the projects you want to text about, as `owner/name`. A job is possible for no other. On a Mac, it is not settled yet whether a command in the sandbox could open another app, which would then run outside it. Until this page says so, do not add a project that matters to you.
 
-A text is a job when it names one of those projects and is not a question, a lookup or part of an email draft. "Room Finder", "room-finder" and "RoomFinder" are the same project. With an owner in front, as in `owner/room-finder`, the owner must be the right one too, and the question shows both. "some-room-finder" is another project.
+A text is a job when it names one of those projects and is not a question, a lookup or part of an email draft. Without `/agent` it must also begin with what to do, such as “fix” or “add”, or with the project's name and a colon or comma before that: `Room Finder: add a dark mode`. "Room Finder", "room-finder" and "RoomFinder" are the same project. With an owner in front, as in `owner/room-finder`, the owner must be the right one too, and the question shows both. "some-room-finder" is another project.
 
 What holds for every texted job:
 

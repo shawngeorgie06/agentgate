@@ -147,6 +147,14 @@ async def test_a_text_from_in_between_that_arrives_after_the_go_still_counts(tex
     assert await texted.reply('go', clock(), drafting=False, texts_on=True) == BETWEEN and texted._builder.started == []
 
 
+async def test_a_late_go_for_the_first_of_two_equal_questions_is_not_taken(texted, clock):
+    await reply(texted, clock, 'Fix Room Finder')
+    clock.advance(1)
+    first = clock()
+    await reply(texted, clock, 'Fix Room Finder', arrives=False)
+    assert await say(texted, 'go', first) == BETWEEN and texted._builder.started == []
+
+
 async def test_a_cancel_after_the_job_counts_whenever_it_arrives(texted, clock):
     asked = clock()
     texted.seen('Fix Room Finder', asked)  # it waits for its turn

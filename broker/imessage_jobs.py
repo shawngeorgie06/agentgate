@@ -85,7 +85,8 @@ class TextedJobs:
         """
         asked, self._asked = self._asked if self.asking() else None, None  # a yes is only for the text just before it
         if asked is not None and GO.fullmatch(request):
-            if not self._follows(asked.question, sent):
+            # The same job can be texted twice, and a go for the first question is none for the second.
+            if sent <= asked.requested or not self._follows(asked.question, sent):
                 return BETWEEN
             return await self._start(asked.repo, asked.task, texts_on)
         if asked is not None and CANCEL.fullmatch(request):

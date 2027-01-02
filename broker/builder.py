@@ -115,12 +115,14 @@ _WITH_SLASH = re.compile(r'[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+')
 def names(text: str, repo: str) -> bool:
     """Whether a text names this project, as people type it: 'readiness-coach' is also 'Readiness Coach', and 'NotchPill' 'notch pill'.
 
-    What has a slash in it, such as OWNER/NAME or an address, counts only when the owner is right too.
+    What has a slash in it counts only as this OWNER/NAME, or as an address on GitHub that begins with it.
     """
     owner, _, name = repo.casefold().partition('/')
     for written in _WITH_SLASH.findall(text.casefold()):
         parts = [part.rstrip('.').removesuffix('.git') for part in written.split('/')]
-        if (owner, name) in zip(parts, parts[1:]):
+        if parts[0] in ('github.com', 'www.github.com'):
+            parts = parts[1:]
+        if parts[:2] == [owner, name]:
             return True
     name = repo.partition('/')[2]
     words = re.findall(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+', name)

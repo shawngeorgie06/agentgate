@@ -21,7 +21,7 @@ from broker.imessage_agent import MessageAgent
 from broker.imessage_approval_text import announcement
 from broker.imessage_bridge import MessagesBridge, MessagesBridgeError, is_self_chat, verify_helper
 from broker.imessage_commands import HOURLY_APPROVALS, CommandLimiter, Conversation, RecentIds, parse_answer, parse_approval, parse_command, parse_plain, visible_text
-from broker.imessage_jobs import CANCEL, GO, TextedJobs
+from broker.imessage_jobs import TextedJobs, is_cancel, is_go
 from broker.imessage_settings import (
     CONNECT_CODES, ERR_ACCESS, ERR_EXPIRED, ERR_JOBS, ERR_LOOP, ERR_MODEL, ERR_NOT_PAIRED, ERR_REVOKED, ERR_SAVE,
     ERR_STALE, ERR_STYLE_RESET, ERR_UNAVAILABLE, ERR_UNREADABLE, RESTART_CODES, SETTINGS_FILE, read_settings,
@@ -789,7 +789,7 @@ class IMessageService:
                     jobs.put_nowait((message_id, date, request, False))
                 continue
             # Only these words, and only while AgentGate has asked. Its own texts never consist of them.
-            if (plain is not None and self._texted is not None and (GO.fullmatch(plain[3]) or CANCEL.fullmatch(plain[3]))
+            if (plain is not None and self._texted is not None and (is_go(plain[3]) or is_cancel(plain[3]))
                     and self._texted.asking()):
                 if not self._agent_active(agent_id):
                     raise _Halt(ERR_REVOKED)
@@ -907,7 +907,7 @@ class IMessageService:
             self._conversation.add(request, self._agent.history_note or reply, self._clock())
 
     async def _answer_command(self, bridge, message_id, reply) -> bool:
-        if GO.fullmatch(reply) or CANCEL.fullmatch(reply):  # it comes back as a text from the owner, and must not be taken for one
+        if is_go(reply) or is_cancel(reply):  # it comes back as a text from the owner, and must not be taken for one
             reply = f'AgentGate says: {reply}'
         try:
             await bridge.send_text(reply)

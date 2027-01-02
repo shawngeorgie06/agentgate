@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from collections import deque
+from bisect import insort
 from typing import NamedTuple
 
 from broker.builder import WORK_MINUTES
@@ -22,6 +22,7 @@ _ASKS = re.compile(_LEAD + r'(?:what|how|why|who|whose|when|where|which|is|are|a
 # 'Can you fix it?' asks for work. Any other question mark at the end does not.
 _WORK_ASKED = re.compile(r'\s*(?:(?:hey|hi|ok|okay|please|pls)[\s,]+)*(?:can|could|would|will)\s+(?:you|u)\b', re.IGNORECASE)
 ASKED_FOR = dt.timedelta(minutes=15)
+TEXTS_KEPT = 1000
 TASK_LIMIT = 1000  # shown in full before the go
 
 BETWEEN = 'Something else came in between, so nothing was started. Please text the job again.'
@@ -31,7 +32,16 @@ TOO_LONG = f'That job is too long for a text. Please describe it in at most {TAS
 
 
 def _plain(text) -> str:
-    return ' '.join(text.split()) if isinstance(text, str) else ''
+    return ' '.join(text.split()).removeprefix(COMMAND_PREFIX) if isinstance(text, str) else ''
+
+
+# The one way to tell, for what the owner sends, for what is kept of the chat and for what AgentGate itself may send.
+def is_go(text: str) -> bool:
+    return GO.fullmatch(_plain(text)) is not None
+
+
+def is_cancel(text: str) -> bool:
+    return CANCEL.fullmatch(_plain(text)) is not None
 
 
 class _Asked(NamedTuple):
@@ -48,7 +58,7 @@ class TextedJobs:
     def __init__(self, builder, clock):
         self._builder, self._clock = builder, clock
         self._asked = None  # the job that AgentGate's last answer asked about
-        self._texts = deque(maxlen=200)  # (when it was sent, text) of the owner's side of the chat, AgentGate's own too
+        self._texts = []  # (when it was sent, text) of the owner's side of the chat, AgentGate's own too, oldest first
 
     def forget(self) -> None:
         self._asked = None
@@ -56,9 +66,10 @@ class TextedJobs:
 
     def seen(self, text, sent: dt.datetime) -> None:
         """Every text from the owner's side of the chat passes here as soon as it arrives."""
-        item = sent, _plain(text).removeprefix(COMMAND_PREFIX)
+        item = sent, _plain(text)
         if item not in self._texts:
-            self._texts.append(item)
+            insort(self._texts, item)
+            del self._texts[:-TEXTS_KEPT]  # old ones that arrive late never push out a newer one
 
     def asking(self) -> bool:
         return self._asked is not None and self._clock() < self._asked.when + ASKED_FOR
@@ -67,13 +78,13 @@ class TextedJobs:
         """A go from before the open question, or a cancel from before its job, says nothing about it, and it stays open."""
         if not self.asking():
             return False
-        if not (CANCEL.fullmatch(words) or GO.fullmatch(words)):
+        if not (is_cancel(words) or is_go(words)):
             return False
-        return sent <= self._asked.requested or GO.fullmatch(words) is not None and any(text == self._asked.question and sent <= when for when, text in self._texts)
+        return sent <= self._asked.requested or is_go(words) and any(text == self._asked.question and sent <= when for when, text in self._texts)
 
     def _cancelled_since(self, sent: dt.datetime) -> bool:
         """The owner can think better of it while a job or a go waits for its turn."""
-        return any(when > sent and CANCEL.fullmatch(text) for when, text in self._texts)
+        return any(when > sent and is_cancel(text) for when, text in self._texts)
 
     def _follows(self, question: str, sent: dt.datetime) -> bool:
         """Whether the question is the last text that was sent before this one. If two share a moment, nobody can tell."""
@@ -91,13 +102,13 @@ class TextedJobs:
         if self.about_something_older(request, sent):
             return None
         asked, self._asked = self._asked if self.asking() else None, None  # a yes is only for the text just before it
-        if asked is not None and GO.fullmatch(request):
+        if asked is not None and is_go(request):
             if self._cancelled_since(asked.requested):
                 return CANCELLED
             if not self._follows(asked.question, sent):
                 return BETWEEN
             return await self._start(asked.repo, asked.task, texts_on)
-        if asked is not None and CANCEL.fullmatch(request):
+        if asked is not None and is_cancel(request):
             return CANCELLED
         if STOP_ALL.fullmatch(request):
             count = await self._builder.stop()

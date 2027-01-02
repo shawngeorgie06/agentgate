@@ -168,6 +168,21 @@ async def test_a_cancel_after_the_go_counts_while_both_wait(texted, clock, cance
     assert await texted.reply('go', go, drafting=False, texts_on=True) == CANCELLED and texted._builder.started == []
 
 
+async def test_old_texts_that_arrive_late_do_not_push_out_a_cancel(texted, clock):
+    earlier = clock()
+    clock.advance(60)
+    await reply(texted, clock, 'Fix Room Finder')
+    clock.advance(1)
+    go = clock()
+    texted.seen('go', go)
+    clock.advance(1)
+    texted.seen('cancel', clock())
+    for number in range(1500):
+        texted.seen(f'old {number}', earlier)
+    assert len(texted._texts) == 1000
+    assert await texted.reply('go', go, drafting=False, texts_on=True) == CANCELLED and texted._builder.started == []
+
+
 async def test_a_cancel_with_agent_in_front_counts_while_the_job_waits(texted, clock):
     asked = clock()
     texted.seen('/agent Fix Room Finder', asked)
@@ -286,10 +301,11 @@ async def test_a_late_word_from_before_the_question_leaves_it_open(tmp_path, reg
         await service.stop()
 
 
-async def test_an_answer_never_reads_as_a_go(tmp_path, registry):  # noqa: F811
+@pytest.mark.parametrize('words', ['Go ahead.', 'Never  mind.', 'go\n ahead'])
+async def test_an_answer_never_reads_as_a_go(tmp_path, registry, words):  # noqa: F811
     class Model(FakeModel):
         async def answer(self, prompt, context, history='', style=''):
-            return 'Go ahead.'
+            return words
     world, clock = FakeWorld(), Clock()
     service = make_service(tmp_path, world, clock, registry=registry, model=Model(), builder=FakeBuilder())
     await pair(service, world)
@@ -298,6 +314,6 @@ async def test_an_answer_never_reads_as_a_go(tmp_path, registry):  # noqa: F811
     try:
         world.queue.put_nowait(event(clock, 600, '/agent may I?'))
         await wait_until(lambda: world.sent)
-        assert world.sent[0][1] == 'AgentGate says: Go ahead.'
+        assert world.sent[0][1] == f'AgentGate says: {words}'
     finally:
         await service.stop()

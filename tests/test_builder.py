@@ -566,7 +566,8 @@ def test_no_agent_can_take_the_name_of_the_worker(tmp_path):
     ('alice/room-finder', 'fix search in malice/room-finder', False), ('alice/room-finder', 'see https://github.com/alice/room-finder', True),
     ('alice/room-finder', 'fix bob/some-room-finder', False), ('alice/room-finder', 'fix some-room-finder', False), ('alice/room-finder', 'fix room-finder-old', False),
     ('alice/room-finder', 'fix alice/room-finder.', True), ('alice/room-finder', 'see github.com/alice/room-finder/issues/3', True),
-    ('alice/room-finder', 'fix web/app.py in Room Finder. Thanks', True), ('alice/room-finder', 'fix alice/room-finder.git', True),
+    ('alice/room-finder', 'fix https://github.com/bob/other/tree/alice/room-finder', False), ('alice/room-finder', 'fix gitlab.com/alice/room-finder', False),
+    ('alice/room-finder', 'fix alice/room-finder/src', True), ('alice/room-finder', 'fix web/app.py in Room Finder. Thanks', True), ('alice/room-finder', 'fix alice/room-finder.git', True),
 ])
 def test_projects_are_found_as_people_write_them(repo, text, found):
     assert names(text, repo) is found

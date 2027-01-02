@@ -27,6 +27,7 @@ from broker.helper_env import minimal_helper_env
 MAX_LINE_BYTES = 1024 * 1024
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_TEXT_CHARS = 4000
+CUT_MARK = '⋯'
 MAX_SENDER_CHARS = 320
 MAX_GUID_CHARS = 256
 MAX_EVENTS = 256
@@ -231,7 +232,8 @@ def _normalize_message(message, paired_chat_id):
         'guid': guid,
         'rowid': rowid,
         'date': date,
-        'text': text[:MAX_TEXT_CHARS],
+        # The mark keeps the beginning of a longer text from passing for a whole one, such as a command or an approval.
+        'text': text if len(text) <= MAX_TEXT_CHARS else text[:MAX_TEXT_CHARS - 1] + CUT_MARK,
         'is_from_me': is_from_me,
         'is_group': is_group,
         'sender': sender[:MAX_SENDER_CHARS],

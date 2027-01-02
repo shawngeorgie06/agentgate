@@ -79,7 +79,8 @@ def _bounded(value, limit: int) -> str:
 
 
 def as_seen(text) -> str:
-    """What the assistant sees of a text. A longer one is not cut inside a word, which could make another word of it."""
+    """What the assistant sees of a text. A longer one is not cut inside a word, which could make another word of it,
+    unless it is all one word."""
     seen = _bounded(text, PROMPT_LIMIT)
     return re.sub(r'(?<=\W)\w+$', '', seen) if seen != text and re.match(r'\w', text[PROMPT_LIMIT:]) else seen
 

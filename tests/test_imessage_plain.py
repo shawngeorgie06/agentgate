@@ -12,8 +12,10 @@ from broker import imessage_service as module
 from broker.agent_registry import AgentRegistry
 from broker.approval import ApprovalQueue
 from broker.imessage_agent import FALLBACK_MESSAGE, _clean_reply
-from broker.imessage_jobs import NOT_SEEN, TextedJobs
+from broker.imessage_bridge import _normalize_message
+from broker.imessage_jobs import NOT_SEEN, TextedJobs, is_cancel, is_go, is_stop
 from broker.imessage_state import MessageLedger
+from broker.imessage_understand import APPROVAL_REPLY
 from tests.test_imessage_jobs import ROOMS, FakeBuilder
 from tests.test_imessage_service import Clock, FakeModel, FakeWorld, event, make_service, pair, registry, submit, wait_until  # noqa: F401
 
@@ -188,7 +190,7 @@ async def test_a_cancel_from_before_the_job_leaves_no_record(tmp_path, registry)
         text('fix NotchPill')
         await wait_until(lambda: len(world.sent) == 1)
         before = len(service.status()['recent'])
-        assert not service._texted.may_answer('cancel', early) and service._texted.may_answer('cancel', clock.now)
+        assert not service._texted.may_answer('cancel', early, drafting=False) and service._texted.may_answer('cancel', clock.now, drafting=False)
         world.queue.put_nowait({**event(clock, 9001, 'cancel'), 'date': early})
         await settled(text, world)
         assert len(service.status()['recent']) == before + 1 and len(world.sent) == 2
@@ -253,6 +255,36 @@ async def test_a_draft_command_counts_only_where_the_assistant_sees_it(tmp_path,
         assert not world.sent and not model.prompts and not service._agent.drafting()
         text('draft a reply to Sam ' + 'x' * 2000)
         await wait_until(lambda: world.sent)
+
+
+async def test_what_arrives_late_while_a_draft_is_open_leaves_no_trace(tmp_path, registry):  # noqa: F811
+    async with chatting(tmp_path, registry) as (text, world, clock, model, builder, service):
+        text('a note')  # so that the clock moves on
+        early = clock.now
+        text('draft a reply')
+        await wait_until(lambda: world.sent)
+        claimed, accepted = [], []
+        claim, admit = service._ledger.claim, service._limiter.admit
+        service._ledger.claim = lambda *all, **more: claimed.append(all) or claim(*all, **more)
+        service._limiter.admit = lambda now: accepted.append(now) or admit(now)
+        for number, words in enumerate(['fix NotchPill', 'stop the job', 'go', 'cancel']):
+            world.queue.put_nowait({**event(clock, 9100 + number, words), 'date': early})
+        await asyncio.sleep(0.2)
+        assert not claimed and not accepted and len(world.sent) == 1 and not model.prompts and service._agent.drafting()
+        builder.count = 1
+        clock.advance(1)
+        world.queue.put_nowait({**event(clock, 9200, 'stop the job'), 'date': clock.now})
+        await wait_until(lambda: len(world.sent) == 2)
+        assert world.sent[1][1] == 'Stopped.' and builder.count == 0
+
+
+@pytest.mark.parametrize('start', ['go', 'cancel', 'stop the job', 'approve abc123'])
+def test_the_beginning_of_a_cut_text_is_no_command(start):
+    raw = {'id': 1, 'chat_id': 7, 'guid': 'a', 'chat_guid': 'b', 'is_from_me': True, 'is_group': False, 'created_at': '2027-01-01T00:00:00Z'}
+    short, long = (_normalize_message({**raw, 'text': start + ' ' * 4000 + more}, 7)['text'] for more in ('', 'after I say so'))
+    for cut in short, long:
+        assert len(cut) == 4000
+        assert not (is_go(cut) or is_cancel(cut) or is_stop(cut) or APPROVAL_REPLY.fullmatch(cut))
 
 
 @pytest.mark.parametrize('filling', ['a', ' '])

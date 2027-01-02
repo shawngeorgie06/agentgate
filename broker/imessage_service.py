@@ -910,11 +910,16 @@ class IMessageService:
         return bool(asks_for_draft(text) or len(text) <= PLAIN_LIMIT and (plain_plan(text) or calendar_plan(text)))
 
     def _plainly_asked(self, text, sent):
-        if self._texted is not None and self._texted.may_answer(text, sent):
+        if self._texted is not None and self._texted.may_answer(text, sent, drafting=self._agent.drafting()):
             return True
         if not self._fresh(sent):
             return False
-        return self._for_assistant(text, sent) or self._texted is not None and (is_stop(text) or self._texted.plainly_asked(text))
+        if self._for_assistant(text, sent):
+            return True
+        if self._texted is None:
+            return False
+        # With a draft open, a job from before it is not taken up, and only a job that is going can be stopped.
+        return self._texted.stops(text) if self._agent.drafting() else is_stop(text) or self._texted.plainly_asked(text)
 
     async def _command(self, bridge, agent_id, message_id, sent, request, only_jobs, claim=None):
         """``claim`` comes with a text without "/agent". A note to self is left alone, without a trace."""

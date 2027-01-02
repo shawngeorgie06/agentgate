@@ -126,8 +126,11 @@ class TextedJobs:
         """A stop for work that is going waits for nothing: not for its turn, and not for the hourly limit."""
         return is_stop(request) and self._builder.going()
 
-    def may_answer(self, text: str, sent: dt.datetime) -> bool:
-        """Whether a go or a cancel without "/agent" can be meant for the open question. A go from before it was there cannot."""
+    def may_answer(self, text: str, sent: dt.datetime, *, drafting: bool) -> bool:
+        """Whether a go or a cancel without "/agent" can be meant for the open question. A go from before it was there cannot.
+        With an email draft open, only the text right after the question can. Any other may be for the draft."""
+        if drafting and self.asking(sent) and not self._follows(self._asked.question, sent):
+            return False
         return self.asking(sent) and sent > self._asked.requested and (is_cancel(text) or is_go(text) and sent > (self._arrived(self._asked.question) or self._asked.when))
 
     def awaits_question(self, text: str) -> bool:

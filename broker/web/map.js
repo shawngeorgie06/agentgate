@@ -311,7 +311,7 @@ export function createMap(target, {onRequest, onAgent}) {
     moving++; const started = performance.now(), mine = era;
     const next = now => {
       if (mine !== era) return;
-      const t = Math.max(0, Math.min(1, (now - started) / length)); step(t);
+      const t = Math.max(0, Math.min(1, still.matches ? 1 : (now - started) / length)); step(t);  // reduced motion may be turned on meanwhile
       if (t < 1) { requestAnimationFrame(next); return; }
       moving--; done?.(); if (!moving && stale) draw();
     };

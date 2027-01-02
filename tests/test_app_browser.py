@@ -693,6 +693,22 @@ async def test_without_the_access_the_map_shows_requests_but_no_access(tmp_path)
             task.cancel()
 
 
+async def test_the_map_has_changed_before_the_page_says_that_access_is_gone(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page = app.page
+        await expect(page.locator('.map-agent')).to_have_count(1)
+        await page.click('nav[aria-label=Main] [data-view=agents]')
+        await page.route('**/api/access', lambda route: asyncio.sleep(0))  # no answer
+        await page.get_by_role('button', name='Remove access').click()
+        await page.evaluate('''() => new MutationObserver(() => {
+          if (document.getElementById('notice').textContent.includes('no longer has access')) window.left ??= document.querySelectorAll('.map-agent').length;
+        }).observe(document.getElementById('notice'), {childList: true, characterData: true, subtree: true})''')
+        await page.click('#confirm-revoke')
+        await expect(page.locator('#notice')).to_contain_text('no longer has access')
+        assert await page.evaluate('window.left') == 0
+        await page.unroute_all(behavior='ignoreErrors')
+
+
 async def test_access_is_never_shown_from_before_mail_or_a_sleep(tmp_path):
     async with opened_app(tmp_path) as app:
         page, agent = app.page, app.page.locator('.map-agent', has_text='local-agent')
@@ -1480,6 +1496,6 @@ async def test_in_3d_a_movement_ends_and_never_delays_access_that_went_away(tmp_
             const pause = time => new Promise(done => setTimeout(done, time));
             world.set(plan(true, []), true); world.use('open', 'gmail', '0'); await pause(100); out.push(world.moving);
             quiet = true; await pause(300); out.push(!world.moving);
-            await pause(500); frames = 0; world.wake(); await pause(700); out.push(frames > 0 && frames < 8);
+            await pause(200); frames = 0; await pause(300); out.push(frames === 0); world.wake(); await pause(700); out.push(frames > 0 && frames < 8);
             return out;
-        }""") == [True] * 11
+        }""") == [True] * 12

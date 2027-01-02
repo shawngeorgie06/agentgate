@@ -229,7 +229,7 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
   function frame(now) {
     raf = 0; if (!seeable()) return;
     const passed = Math.max(0, now - last) / 1000, dt = Math.min(passed, .05); last = now; awake -= passed;
-    if (step(dt)) awake = Math.max(awake, .3);
+    if (step(dt)) awake = Math.max(awake, .05);
     renderer.render(scene, camera); onFrame();
     if (awake > 0) raf = requestAnimationFrame(frame);
   }

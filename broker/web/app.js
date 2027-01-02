@@ -27,7 +27,8 @@ async function api(action, options = {}) {
   const changing = options.method === 'POST';
   const response = await fetch('/api/' + action, { ...options, headers: { Authorization: 'Bearer ' + token, ...(options.body ? {'Content-Type': 'application/json'} : {}) } });
   const result = await response.json();
-  if (changing) loadAccess();  // it may have changed what agents may do
+  // It may have changed what agents may do, so the map has to know before the page says that it is done.
+  if (changing) await renewAccess();
   if (!response.ok || !result.ok) throw Object.assign(new Error(result.reason || 'Request failed.'), {answered: response.status !== 500});
   return result.data;
 }
@@ -194,6 +195,12 @@ narrow.addEventListener('change', updateMap); addEventListener('resize', updateM
 // Show no access rather than access that may be gone. Waiting requests stay on the map.
 function forgetAccess() { accessGeneration++; accessLoading = 0; stopWaiting(); access = {agents: [], services: [], known: false}; updateMap(); listAccess(); }
 function stopWaiting() { clearTimeout(accessTimer); accessTimer = 0; }
+// What was known before a change made here is not shown for long if there is no new answer.
+async function renewAccess() {
+  if (!token || !reachable) return;
+  clearTimeout(accessTimer); accessTimer = setTimeout(forgetAccess, 1000);
+  await Promise.race([loadAccess(), new Promise(done => setTimeout(done, 1000))]);
+}
 async function loadAccess() {
   // Without a good status check, nothing on the map may look current.
   if (!token || !reachable) return;

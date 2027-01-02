@@ -21,6 +21,7 @@ from broker.agent_registry import AgentRegistry, AgentRegistryError
 
 _KEY_BYTES = 32
 _KEY_FILE = "imessage-ledger.key"
+_SENT_FILE = "imessage-sent.sqlite3"
 _KEEP_SENT = dt.timedelta(days=30)
 _RESULT_STATUSES = frozenset({"sent", "failed", "skipped"})
 
@@ -87,6 +88,13 @@ def _load_or_create_key(path: Path) -> bytes:
             os.close(fd)
 
 
+class _SentFile(AgentRegistry):
+    """A private file of its own, so that saving a sent text never holds up the claim of an approval."""
+
+    def _initialize(self):
+        pass
+
+
 class MessageLedger:
     def __init__(self, registry: AgentRegistry, clock=_now):
         self._registry, self._clock = registry, clock
@@ -115,7 +123,8 @@ class MessageLedger:
             conn.close()
 
         try:
-            with contextlib.closing(self._connect()) as conn:
+            self._sent_file = _SentFile(Path(registry.path).with_name(_SENT_FILE))
+            with contextlib.closing(self._sent_file._connect()) as conn:
                 conn.execute("""CREATE TABLE IF NOT EXISTS imessage_sent (
                     text_key TEXT PRIMARY KEY,
                     sent_at TEXT NOT NULL
@@ -124,7 +133,7 @@ class MessageLedger:
                 conn.execute("INSERT OR IGNORE INTO imessage_sent (text_key, sent_at) VALUES ('since', ?)", (clock().isoformat(),))
                 sent = {row["text_key"]: dt.datetime.fromisoformat(row["sent_at"]) for row in conn.execute("SELECT text_key, sent_at FROM imessage_sent")}
             self._sent_since, self._sent = sent.pop("since"), sent
-        except (sqlite3.Error, MessageLedgerError, ValueError, TypeError, KeyError):
+        except (OSError, sqlite3.Error, AgentRegistryError, ValueError, TypeError, KeyError):
             pass  # texts without "/agent" are then left alone, and everything else works
 
     def _connect(self) -> sqlite3.Connection:
@@ -251,15 +260,18 @@ class MessageLedger:
     def save_sent(self, key: str) -> None:
         """For after a restart. The file can be busy for a while, so this belongs in a thread, and trouble ends nothing."""
         now = self._clock()
+        if self._sent_since is None:
+            return  # the file could not be used at the start
         try:
-            with contextlib.closing(self._connect()) as conn:
+            with contextlib.closing(self._sent_file._connect()) as conn:
                 conn.execute("INSERT OR REPLACE INTO imessage_sent (text_key, sent_at) VALUES (?, ?)", (key, now.isoformat()))
                 conn.execute("DELETE FROM imessage_sent WHERE text_key != 'since' AND sent_at < ?", ((now - _KEEP_SENT).isoformat(),))
-        except (sqlite3.Error, MessageLedgerError):
+        except (OSError, sqlite3.Error, AgentRegistryError):
             pass
 
     def is_own(self, text: str) -> bool:
-        return self._own_key(text) in self._sent
+        sent = self._sent.get(self._own_key(text))
+        return sent is not None and sent >= self._clock() - _KEEP_SENT
 
     def surely_owners(self, text: str, date: dt.datetime) -> bool:
         """Whether the owner wrote this text: AgentGate did not, and it is from after AgentGate began to keep track of that."""

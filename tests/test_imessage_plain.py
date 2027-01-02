@@ -2,8 +2,8 @@
 import asyncio
 import contextlib
 import datetime as dt
-import sqlite3
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -131,9 +131,9 @@ def test_its_own_texts_are_known_also_after_a_restart_and_when_messages_changed_
     assert not again.surely_owners('New job for owner/x: “fix it” — ok?\n', clock())
     assert again.surely_owners('fix it in x', clock())
     assert not again.surely_owners('fix it in x', before)  # from before its own texts were kept
-    assert b'New job' not in path.read_bytes() and b'newjob' not in path.read_bytes()
+    kept = (tmp_path / 'imessage-sent.sqlite3').read_bytes()
+    assert b'New job' not in kept and b'newjob' not in kept
     clock.advance(31 * 24 * 60 * 60)
-    again.note_sent('another')
     assert again.surely_owners('New job for owner/x: "fix it" -- ok?', clock())
 
 
@@ -231,19 +231,26 @@ async def test_a_go_from_before_the_question_is_left_alone_and_a_later_one_count
         assert len(world.sent) == 3 and builder.started == []
 
 
-def test_trouble_with_making_the_new_table_leaves_the_rest_working(tmp_path, monkeypatch):
-    registry, connect = AgentRegistry(tmp_path / 'agents.sqlite3'), AgentRegistry._connect  # noqa: F811
-
-    def full(self):
-        conn = connect(self)
-        conn.set_authorizer(lambda action, name, *_: sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_CREATE_TABLE and name == 'imessage_sent' else sqlite3.SQLITE_OK)
-        return conn
-    monkeypatch.setattr(AgentRegistry, '_connect', full)
+def test_trouble_with_the_new_file_leaves_the_rest_working(tmp_path):
+    (tmp_path / 'imessage-sent.sqlite3').mkdir()
     clock = Clock()
-    ledger = MessageLedger(registry, clock)
+    ledger = MessageLedger(AgentRegistry(tmp_path / 'agents.sqlite3'), clock)
     ledger.baseline('chat', 'database', clock())
     clock.advance(1)
-    assert ledger.claim('chat', 'message', clock(), 1) and not ledger.surely_owners('fix NotchPill', clock())
+    ledger.save_sent(ledger.note_sent('hello'))
+    assert ledger.claim('chat', 'message', clock(), 1) and ledger.is_own('hello') and not ledger.surely_owners('fix NotchPill', clock())
+
+
+def test_saving_a_sent_text_never_holds_up_a_claim(tmp_path):
+    clock = Clock()
+    ledger = MessageLedger(AgentRegistry(tmp_path / 'agents.sqlite3'), clock)
+    ledger.baseline('chat', 'database', clock())
+    clock.advance(1)
+    with contextlib.closing(ledger._sent_file._connect()) as conn:
+        conn.execute('BEGIN EXCLUSIVE')  # as while one is being saved
+        began = time.monotonic()
+        assert ledger.claim('chat', 'message', clock(), 1) and not ledger.is_own('hello')
+        assert time.monotonic() - began < 2
 
 
 async def test_a_go_waits_for_the_question_to_appear(tmp_path, registry):  # noqa: F811

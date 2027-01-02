@@ -44,7 +44,7 @@ Anything else needs `/agent ` in front, which also works for everything above:
 
 This is also where you keep notes to yourself, so without `/agent` AgentGate acts only on what is clearly meant for it:
 
-- a plain question for unread email, GitHub or your calendar, in one of the forms [below](#what-it-can-do)
+- a plain question for unread email, GitHub or your calendar, in one of the forms [below](#what-it-can-do) and at most 300 characters long
 - `draft a reply …`, and then your next texts while that draft is open
 - [a job](jobs.md#text-a-job) that says what to do in one of your projects, such as `fix the search in Room Finder`, and `stop the job`
 - `go` or `cancel` after a question about a job, and the replies to requests and questions that have a code
@@ -211,4 +211,4 @@ These are the iMessage view controls:
 - The texting style keeps counts such as message length and capitalization, never message text.
 - Conversation memory is kept only in memory. Disabling or stopping iMessage clears it.
 - The settings file, `imessage.json` in your configuration directory, is owner-only.
-- AgentGate's own texts come back in the chat as if you had sent them. Before it sends one, it keeps a keyed digest of its letters and digits for 30 days, and never acts on a text that matches. That also holds for approvals and answers. Replies also never start with `/agent` and never consist of `go` or `cancel` alone.
+- AgentGate's own texts come back in the chat as if you had sent them. Before it sends one, it keeps a keyed digest of its letters and digits for 30 days, in `imessage-sent.sqlite3` next to your agent identities, and never acts on a text that matches. That also holds for approvals and answers. Replies also never start with `/agent` and never consist of `go` or `cancel` alone.

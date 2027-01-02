@@ -463,6 +463,37 @@ async def test_a_folder_that_cannot_be_reached_does_not_end_the_work(place, caps
     assert job['status'] == 'stuck'
 
 
+async def test_a_job_cannot_be_removed_before_its_report_is_saved(place, monkeypatch):
+    first, second = [(await place.builder.start(REPO, task), place.builder.busy()[-1])[1] for task in ('first', 'second')]
+    saving, free, finish = threading.Event(), threading.Event(), place.jobs.finish
+
+    def slow(*arguments):
+        saving.set(), free.wait(5)
+        return finish(*arguments)
+    monkeypatch.setattr(place.jobs, 'finish', slow)
+    api = OperatorApi.__new__(OperatorApi)
+    api.broker = SimpleNamespace(jobs=place.jobs, builder=place.builder)
+    stopping = asyncio.create_task(place.builder.stop())
+    assert await asyncio.to_thread(saving.wait, 5)
+    for job_id in (first, second):
+        with pytest.raises(Refused, match='being saved'):
+            await api.remove_job({'job_id': job_id})
+    free.set()
+    assert await stopping == 2 and place.builder.unsaved() == [] and {job['status'] for job in place.jobs.all()} == {'stuck'}
+
+
+async def test_a_stop_during_the_first_clean_up_reports_what_waits(place, monkeypatch):
+    cleaning, free = threading.Event(), threading.Event()
+    monkeypatch.setattr(module, '_delete', lambda folder: (cleaning.set(), free.wait(5)))
+    running = asyncio.create_task(place.builder.run())
+    assert await asyncio.to_thread(cleaning.wait, 5)
+    await place.builder.start(REPO, 'x')
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    assert not free.is_set() and place.jobs.all()[0]['status'] == 'stuck'
+    free.set()
+
+
 async def test_removing_a_project_ends_its_jobs_also_when_it_is_put_back(place):
     place.write('work.py', "pathlib.Path('app.txt').write_text('two'); (home / 'at-work').write_text(''); time.sleep(1)")
     api = OperatorApi.__new__(OperatorApi)

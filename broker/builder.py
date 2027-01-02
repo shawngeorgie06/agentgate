@@ -198,6 +198,10 @@ class Builder:
     def busy(self) -> list[str]:
         return [*([self._working[0]] if self._working else []), *(job_id for job_id, _, _ in self._waiting)]
 
+    def unsaved(self) -> list[str]:
+        """Jobs that ended, but whose report is not in the list yet."""
+        return list(self._unsaved)
+
     def starting(self) -> bool:
         """A job may be saved already and not be in line yet."""
         return bool(self._starting)
@@ -221,8 +225,11 @@ class Builder:
         going, work = self._working[:2] if self._working is not None and chosen(self._working[0], self._working[2]) else ('', None)
         if work is not None:  # before anything that may take time
             work.cancel()
+        for item in waiting:  # all at once, so that none can be removed from the list while another is saved
+            self._report(item[0], 'stuck', text)
         for item in waiting:
-            await self._finish(item[0], 'stuck', text)
+            await to_the_end(self._save(item[0]))
+        self._go_on_saving()
         if work is not None:
             await asyncio.wait({work})
             await self._finish(going, 'stuck', 'This job was stopped.')  # when it had not run one step, it could not report itself
@@ -236,11 +243,11 @@ class Builder:
     # --- the work --------------------------------------------------------------------
 
     async def run(self) -> None:
-        await asyncio.to_thread(_delete, self._folder)
-        for job_id in list(self._unsaved):
-            await to_the_end(self._save(job_id))
-        self._go_on_saving()
         try:
+            await asyncio.to_thread(_delete, self._folder)  # when AgentGate stops, the reports do not wait for this
+            for job_id in list(self._unsaved):
+                await to_the_end(self._save(job_id))
+            self._go_on_saving()
             while True:
                 while not self._waiting:
                     self._arrived.clear()
@@ -263,7 +270,7 @@ class Builder:
         finally:
             waiting, self._waiting = self._waiting, []
             for job_id, _, _ in waiting:
-                await self._finish(job_id, 'stuck', 'AgentGate stopped before this job began. Text it again.')
+                self._report(job_id, 'stuck', 'AgentGate stopped before this job began. Text it again.')
             await self._save_last()
 
     def _find_old(self):
@@ -278,14 +285,17 @@ class Builder:
             except (OSError, sqlite3.Error, ValueError):  # busy; the next round finds them
                 pass
 
-    async def _finish(self, job_id, outcome, text, *, link='', not_checked=''):
-        result = {'text': text.strip()[:TEXT_LIMIT] or 'No summary.', **({'pull_request': link} if link else {})}
+    def _report(self, job_id, outcome, text, *, link='', not_checked=''):
+        if job_id not in self._reported:  # the first one counts
+            self._reported.add(job_id)
+            result = {'text': text.strip()[:TEXT_LIMIT] or 'No summary.', **({'pull_request': link} if link else {})}
+            self._unsaved[job_id] = outcome, [result], not_checked.strip()[:TEXT_LIMIT]
+
+    async def _finish(self, job_id, outcome, text, **more):
+        self._report(job_id, outcome, text, **more)
 
         async def do():
-            if job_id not in self._reported:  # the first one counts
-                self._reported.add(job_id)
-                self._unsaved[job_id] = outcome, [result], not_checked.strip()[:TEXT_LIMIT]
-                await self._save(job_id)
+            await self._save(job_id)
             self._go_on_saving()
         await to_the_end(do())  # what is saved is also logged
 

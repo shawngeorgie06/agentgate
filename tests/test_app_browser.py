@@ -1350,6 +1350,9 @@ async def test_projects_for_texted_jobs_are_chosen_and_a_job_can_be_stopped(tmp_
         def starting(self):
             return False
 
+        def unsaved(self):
+            return []
+
         async def removed(self, repo):
             self.dropped = repo
 

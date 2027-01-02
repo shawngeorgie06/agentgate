@@ -149,6 +149,18 @@ async def test_a_text_from_in_between_that_arrives_after_the_go_still_counts(tex
     assert await texted.reply('go', clock(), drafting=False, texts_on=True) == BETWEEN and texted._builder.started == []
 
 
+async def test_a_go_for_an_equal_question_from_before_is_not_taken(texted, clock):
+    first, second = clock(), clock() + dt.timedelta(seconds=1)
+    clock.advance(1)
+    texted.seen('Fix Room Finder', second)  # sent twice before the first question is there
+    asked = await say(texted, 'Fix Room Finder', first)
+    clock.advance(1)
+    texted.seen(asked, clock())
+    again = await texted.reply('Fix Room Finder', second, drafting=False, texts_on=True)  # this question never arrives
+    clock.advance(1)
+    assert again != asked and await say(texted, 'go', clock()) == BETWEEN and texted._builder.started == []
+
+
 async def test_a_late_go_for_the_first_of_two_equal_questions_is_not_taken(texted, clock):
     await reply(texted, clock, 'Fix Room Finder')
     clock.advance(1)

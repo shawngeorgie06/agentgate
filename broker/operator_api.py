@@ -275,6 +275,8 @@ class OperatorApi:
         builder = getattr(self.broker, 'builder', None)
         if builder is not None and payload.get('job_id') in builder.busy():
             raise Refused(409, 'Stop this job first.')
+        if builder is not None and payload.get('job_id') in builder.unsaved():
+            raise Refused(409, 'The report of this job is being saved. Try again in a moment.')
         if builder is not None and builder.starting():  # it could be this one
             raise Refused(409, 'A job is just starting. Try again in a moment.')
         await self._change_jobs(404, 'remove', payload.get('job_id'))

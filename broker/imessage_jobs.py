@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from bisect import insort
+from collections import Counter
 from typing import NamedTuple
 
 from broker.builder import WORK_MINUTES
@@ -58,11 +59,13 @@ class TextedJobs:
     def __init__(self, builder, clock):
         self._builder, self._clock = builder, clock
         self._asked = None  # the job that AgentGate's last answer asked about
+        self._questions = Counter()
         self._texts = []  # (when it was sent, text) of the owner's side of the chat, AgentGate's own too, oldest first
 
     def forget(self) -> None:
         self._asked = None
         self._texts.clear()
+        self._questions.clear()
 
     def seen(self, text, sent: dt.datetime) -> None:
         """Every text from the owner's side of the chat passes here as soon as it arrives."""
@@ -132,6 +135,10 @@ class TextedJobs:
     def _ask(self, repo, task, sent):
         question = (f'New job for {repo}: “{task}”\n\nClaude Code works on a copy for up to {WORK_MINUTES} minutes. '
                 'You get one pull request to look at. It cannot merge or publish.\n\nReply “go” to start, or “cancel”.')
+        # Each question is a text of its own, or one that did not arrive could be taken for an equal one from before.
+        self._questions[question] += 1
+        if self._questions[question] > 1:
+            question += f' (Asked {self._questions[question]} times.)'
         self._asked = _Asked(repo, task, self._clock(), _plain(question), sent)
         return question
 

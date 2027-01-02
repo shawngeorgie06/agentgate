@@ -198,6 +198,15 @@ def _normalize_chat(value, chat_id):
             'last_addressed_handle': addressed}
 
 
+def _fitted(text):
+    """A long text without needless spaces, so that they push nothing out of it. If it is still too long, a mark keeps
+    its beginning from passing for a whole text, such as a command or an approval."""
+    if len(text) <= MAX_TEXT_CHARS:
+        return text
+    text = re.sub(r' ?\n[ \n]*', '\n', re.sub(r'[^\S\n]+', ' ', text)).strip()
+    return text if len(text) <= MAX_TEXT_CHARS else text[:MAX_TEXT_CHARS - 1] + CUT_MARK
+
+
 def _normalize_message(message, paired_chat_id):
     """Return a safe incoming-message dict, or None for anything malformed or off-chat."""
     if not isinstance(message, dict):
@@ -232,8 +241,7 @@ def _normalize_message(message, paired_chat_id):
         'guid': guid,
         'rowid': rowid,
         'date': date,
-        # The mark keeps the beginning of a longer text from passing for a whole one, such as a command or an approval.
-        'text': text if len(text) <= MAX_TEXT_CHARS else text[:MAX_TEXT_CHARS - 1] + CUT_MARK,
+        'text': _fitted(text),
         'is_from_me': is_from_me,
         'is_group': is_group,
         'sender': sender[:MAX_SENDER_CHARS],

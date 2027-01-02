@@ -293,25 +293,33 @@ async def test_a_project_can_be_called_like_a_lookup(text, asked):
         assert (await jobs.reply(text, clock(), drafting=False, texts_on=True)).startswith('New job for owner/open-search')
 
 
+def through_the_bridge(text):
+    return _normalize_message({'id': 1, 'chat_id': 7, 'guid': 'a', 'chat_guid': 'b', 'is_from_me': True, 'is_group': False,
+                               'created_at': '2027-01-01T00:00:00Z', 'text': text}, 7)
+
+
 def test_an_answer_that_was_cut_is_too_long_to_save():
-    raw = {'id': 1, 'chat_id': 7, 'guid': 'a', 'chat_guid': 'b', 'is_from_me': True, 'is_group': False, 'created_at': '2027-01-01T00:00:00Z'}
     for whole in 'Keep the old name⋯', 'x' * 999 + '⋯':  # the owner's own sign
-        assert parse_answer(_normalize_message({**raw, 'text': 'answer abc123 ' + whole}, 7), 7)[-1] == whole
-    for long in 'answer abc123' + ' ' * 4000 + 'Use the old name', '/agent answer abc123: yes' + ' ' * 4000 + 'Use the old name', ' ' * 3980 + 'answer abc123: Keep the old name':
-        cut = _normalize_message({**raw, 'text': long}, 7)
-        *_, code, words = parse_answer(cut, 7)
+        assert parse_answer(through_the_bridge('answer abc123 ' + whole), 7)[-1] == whole
+    for start in 'answer abc123 ', '/agent answer abc123: yes ', ' ' * 3986 + 'answer abc123 ':
+        *_, code, words = parse_answer(through_the_bridge(start + 'word ' * 1000), 7)
         assert code == 'abc123' and len(words) == 4000
         with pytest.raises(JobError, match='long|characters'):
             _text(words, 'The answer', TEXT_LIMIT)
 
 
+@pytest.mark.parametrize('before, between', [(0, 4000), (3986, 1), (5000, 5000)])
+def test_spaces_push_nothing_out_of_a_text(before, between):
+    answer = parse_answer(through_the_bridge(' ' * before + 'answer abc123 ' + ' ' * between + 'Use the old name'), 7)
+    assert answer[-2:] == ('abc123', 'Use the old name')
+    assert through_the_bridge(' ' * before + 'a' + ' ' * between + '\n' * between + ' \t b  c')['text'].split() == ['a', 'b', 'c']
+
+
 @pytest.mark.parametrize('start', ['go', 'cancel', 'stop the job', 'approve abc123'])
 def test_the_beginning_of_a_cut_text_is_no_command(start):
-    raw = {'id': 1, 'chat_id': 7, 'guid': 'a', 'chat_guid': 'b', 'is_from_me': True, 'is_group': False, 'created_at': '2027-01-01T00:00:00Z'}
-    short, long = (_normalize_message({**raw, 'text': start + ' ' * 4000 + more}, 7)['text'] for more in ('', 'after I say so'))
-    for cut in short, long:
-        assert len(cut) == 4000
-        assert not (is_go(cut) or is_cancel(cut) or is_stop(cut) or APPROVAL_REPLY.fullmatch(cut))
+    for more in ' ' * 4000 + 'after I say so', '!' * 4000, ' word' * 1000:
+        cut = through_the_bridge(start + more)['text']
+        assert len(cut) <= 4000 and not (is_go(cut) or is_cancel(cut) or is_stop(cut) or APPROVAL_REPLY.fullmatch(cut))
 
 
 @pytest.mark.parametrize('filling', ['a', ' '])
@@ -349,6 +357,12 @@ async def test_go_and_stop_work_when_the_new_file_does_not(tmp_path, registry): 
         text('stop the job')
         await wait_until(lambda: world.sent[-1][1] == 'Stopped.')
         assert builder.count == 0 and not model.prompts
+        text('/agent draft a reply')
+        await wait_until(lambda: _service._agent.drafting())
+        for words in 'cancel', 'go', 'stop the job':  # without the file these are for jobs only
+            text(words)
+        await asyncio.sleep(0.2)
+        assert _service._agent.drafting() and not model.prompts
 
 
 def test_saving_a_sent_text_never_holds_up_a_claim(tmp_path):

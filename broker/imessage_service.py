@@ -905,6 +905,8 @@ class IMessageService:
 
     def _for_assistant(self, text, sent):
         """Whether a text without "/agent" is clearly a request, or goes on with an open draft. Anything else can be a note to self."""
+        if not self._ledger.surely_owners(text, sent):
+            return False  # let through for jobs only, see _from_owner
         if self._agent.drafting() and self._draft_since is not None and sent > self._draft_since:
             return True
         return bool(asks_for_draft(text) or len(text) <= PLAIN_LIMIT and (plain_plan(text) or calendar_plan(text)))

@@ -119,7 +119,7 @@ async function loadDrafts(pageToken = null) {
     }); card.append(button); list.append(card);
   }
 }
-let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessAt = 0, accessGeneration = 0, accessLoading = 0, accessTimer = 0, waitingNow = [], lastUse = null, jobQuestions = 0;
+let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessAt = 0, accessGeneration = 0, accessLoading = 0, accessTimer = 0, accessShown = [], waitingNow = [], lastUse = null, jobQuestions = 0;
 let bring = null;  // the request the operator just chose, until it is on screen
 // Answering a request, removing an agent or opening a confirmation takes away the button that had the focus. Without this, a keyboard or
 // screen reader user would be back at the top of the page, so go to the heading of what is there now.
@@ -193,14 +193,18 @@ function updateMap() {
 }
 narrow.addEventListener('change', updateMap); addEventListener('resize', updateMap);
 // Show no access rather than access that may be gone. Waiting requests stay on the map.
-function forgetAccess() { accessGeneration++; accessLoading = 0; stopWaiting(); access = {agents: [], services: [], known: false}; updateMap(); listAccess(); }
+function forgetAccess() { accessGeneration++; accessLoading = 0; stopWaiting(); access = {agents: [], services: [], known: false}; updateMap(); listAccess(); accessIsShown(); }
 function stopWaiting() { clearTimeout(accessTimer); accessTimer = 0; }
-// What was known before a change made here is not shown for long if there is no new answer.
-async function renewAccess() {
+// After a change made here. Returns once the map shows an answer to a question asked from now on, whichever one that is, or no access at
+// all, which it does if there is none within a second.
+function renewAccess() {
   if (!token || !reachable) return;
+  const shown = new Promise(done => accessShown.push({from: accessGeneration + 1, done}));
   clearTimeout(accessTimer); accessTimer = setTimeout(forgetAccess, 1000);
-  await Promise.race([loadAccess(), new Promise(done => setTimeout(done, 1000))]);
+  loadAccess(); return shown;
 }
+// Only the newest question may change what is shown, so this is always called for the latest one.
+function accessIsShown() { accessShown = accessShown.filter(({from, done}) => from > accessGeneration || done()); }
 async function loadAccess() {
   // Without a good status check, nothing on the map may look current.
   if (!token || !reachable) return;
@@ -214,7 +218,7 @@ async function loadAccess() {
     // An account the owner added is a line's end of its own, after the main one of its service.
     const services = rest.services.flatMap(main => [main, ...accounts.filter(row => row.service === main.id)
       .map(row => ({id: `${row.service}.${row.name}`, label: serviceLabel(row.service, row.name), connected: row.connected}))]);
-    access = {...rest, services, known: true}; accessAt = asked; updateMap(); listAccess();
+    access = {...rest, services, known: true}; accessAt = asked; updateMap(); listAccess(); accessIsShown();
     const fresh = lastUse === null ? [] : used.filter(item => item.at > lastUse);
     lastUse = used[0]?.at || lastUse || '';
     fresh.some(item => map.used(item.agent, item.resource));  // the latest that the map can show

@@ -693,12 +693,25 @@ async def test_without_the_access_the_map_shows_requests_but_no_access(tmp_path)
             task.cancel()
 
 
-async def test_the_map_has_changed_before_the_page_says_that_access_is_gone(tmp_path):
+@pytest.mark.parametrize('asked_again', [False, True])
+async def test_the_map_has_changed_before_the_page_says_that_access_is_gone(tmp_path, asked_again):
     async with opened_app(tmp_path) as app:
         page = app.page
         await expect(page.locator('.map-agent')).to_have_count(1)
         await page.click('nav[aria-label=Main] [data-view=agents]')
-        await page.route('**/api/access', lambda route: asyncio.sleep(0))  # no answer
+        asked = 0
+
+        async def answer(route):
+            nonlocal asked
+            asked += 1
+            if asked_again and asked == 1:  # another question replaces this one, and only this one is answered
+                await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                await route.continue_()
+
+        async def revoke(route):
+            await page.route('**/api/access', answer)
+            await route.continue_()
+        await page.route('**/api/agent-revoke', revoke)
         await page.get_by_role('button', name='Remove access').click()
         await page.evaluate('''() => new MutationObserver(() => {
           if (document.getElementById('notice').textContent.includes('no longer has access')) window.left ??= document.querySelectorAll('.map-agent').length;

@@ -77,7 +77,32 @@ async def test_a_job_is_repeated_back_and_starts_only_after_go(texted, clock):
 async def test_go_answers_only_the_text_just_before_it(texted, clock, between):
     await reply(texted, clock, 'Fix Room Finder')
     assert await reply(texted, clock, between) is None
-    assert await reply(texted, clock, 'go') is None and texted._builder.started == []
+    assert await reply(texted, clock, 'go') == BETWEEN and texted._builder.started == []
+    assert await reply(texted, clock, 'go') is None  # said once
+
+
+async def test_a_go_that_arrives_after_a_later_text_still_counts(texted, clock):
+    await reply(texted, clock, 'Fix Room Finder')
+    clock.advance(1)
+    go = clock()
+    assert await reply(texted, clock, 'any unread email?') is None
+    assert (await say(texted, 'go', go)).startswith('Started') and texted._builder.started == [(ROOMS, 'Fix Room Finder')]
+
+
+@pytest.mark.parametrize('words', ['yes', 'cancel'])
+async def test_with_a_draft_opened_since_the_words_are_for_the_draft(texted, clock, words):
+    await reply(texted, clock, 'Fix Room Finder')
+    await reply(texted, clock, 'Draft a reply to Sam')
+    assert await reply(texted, clock, words, drafting=True) is None
+    assert texted._builder.started == [] and not texted.asking()
+
+
+async def test_the_15_minutes_begin_when_the_question_was_sent(texted, clock):
+    question = await say(texted, 'Fix Room Finder', clock())
+    clock.advance(20)  # Messages is slow
+    texted.seen(question, clock(), str(next(IDS)))
+    clock.advance(14 * 60 + 50)
+    assert texted.asking(clock()) and (await say(texted, 'go', clock())).startswith('Started')
 
 
 async def test_a_late_go_starts_nothing(texted, clock):
@@ -145,7 +170,7 @@ async def test_a_go_sent_before_the_question_arrived_is_not_taken(texted, clock)
     texted.seen(question, clock(), str(next(IDS)))
     assert await texted.reply('go', early, drafting=False, texts_on=True) is None and texted._builder.started == []
     clock.advance(1)
-    assert (await say(texted, 'hm', clock())) is None and await reply(texted, clock, 'go') is None  # the question is not open for ever
+    assert (await say(texted, 'hm', clock())) is None and await reply(texted, clock, 'go') == BETWEEN
 
 
 async def test_a_go_from_another_device_that_was_sent_before_the_question_is_not_taken(texted, clock):

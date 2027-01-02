@@ -82,7 +82,13 @@ class TextedJobs:
 
     def asking(self, sent: dt.datetime | None = None) -> bool:
         """Whether a question is open now, or was when this text was sent: an answer in time may have to wait for its turn."""
-        return self._asked is not None and (sent or self._clock()) < self._asked.when + ASKED_FOR
+        if self._asked is None:
+            return False
+        arrived = self._arrived(self._asked.question)  # sending it can take a while
+        return (sent or self._clock()) < (arrived or self._asked.when) + ASKED_FOR
+
+    def _arrived(self, question: str) -> dt.datetime | None:
+        return min((when for when, text, _ in self._texts if text == question), default=None)
 
     def stops(self, request: str) -> bool:
         """A stop for work that is going waits for nothing: not for its turn, and not for the hourly limit."""
@@ -102,30 +108,31 @@ class TextedJobs:
 
     def _follows(self, question: str, sent: dt.datetime) -> bool:
         """Whether nothing but the question and this answer was sent since the question first came, not even a copy of it."""
-        asked = min((when for when, text, _ in self._texts if text == question), default=None)
+        asked = self._arrived(question)
         return asked is not None and asked < sent and len([when for when, _, _ in self._texts if asked <= when <= sent]) == 2
 
     async def reply(self, request: str, sent: dt.datetime, *, drafting: bool, texts_on: bool) -> str | None:
         """The answer to a text about a job, or None when it is about something else.
 
         A yes counts only right after the question itself. So the question arrived, the yes was sent after it, and nothing
-        else that the yes could be meant for was sent in between, as far as it is known here by now.
+        else that the yes could be meant for was sent in between, as far as it is known here by now. Other texts leave the
+        question open, because a yes from before them can still be on its way.
         """
         if self.about_something_older(request, sent):
             return None
         asked = self._asked if self.asking(sent) else None
-        if asked is not None and sent <= asked.requested:
-            asked = None  # a text from before that job reached this computer late. It says nothing about the job, so the question stays open.
-        else:
-            self._asked = None  # a yes is only for the text just before it
-        if asked is not None and is_go(request):
-            if self._cancelled_since(asked.requested):
+        older = asked is not None and sent <= asked.requested  # it reached this computer late and says nothing about that job
+        if asked is not None and not older and (is_go(request) or is_cancel(request) or is_stop(request)):
+            self._asked = None
+            follows = self._follows(asked.question, sent)
+            if drafting and not follows and not is_stop(request):
+                return None  # the draft came after the question, so these words are for the draft
+            if is_cancel(request):
                 return CANCELLED
-            if not self._follows(asked.question, sent):
-                return BETWEEN
-            return await self._start(asked.repo, asked.task, sent, texts_on)
-        if asked is not None and is_cancel(request):
-            return CANCELLED
+            if is_go(request):
+                if self._cancelled_since(asked.requested):
+                    return CANCELLED
+                return await self._start(asked.repo, asked.task, sent, texts_on) if follows else BETWEEN
         # With an email draft open, these words can be meant for it. A job that is going must be easy to stop, so that comes first.
         if is_stop(request) and not (drafting and not self._builder.going()):
             count = await self._builder.stop(sent=sent)
@@ -146,7 +153,7 @@ class TextedJobs:
             return TOO_LONG
         if self._cancelled_since(sent):
             return CANCELLED
-        if self.asking():  # only a question about a newer job is still open here
+        if older and self.asking():
             return LATE_JOB
         return self._ask(repos[0], task, sent)
 

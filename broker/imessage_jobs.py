@@ -136,9 +136,9 @@ class TextedJobs:
 
     def plainly_asked(self, text: str) -> bool:
         """Whether a text without "/agent" is clearly a job for a project."""
-        text = _tidy(text)
         if len(text) > PLAIN_JOB_LIMIT or _not_work(text):
             return False
+        text = _tidy(text)
         first = _FIRST.fullmatch(text)
         if first and any(_letters(first['project']) in (_letters(repo), _letters(repo.partition('/')[2])) for repo in self._builder.named_in(first['project'])):
             text_of_work = first['work']

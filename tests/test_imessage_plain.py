@@ -241,6 +241,13 @@ def test_trouble_with_the_new_file_leaves_the_rest_working(tmp_path):
     assert ledger.claim('chat', 'message', clock(), 1) and ledger.is_own('hello') and not ledger.surely_owners('fix NotchPill', clock())
 
 
+@pytest.mark.parametrize('filling', ['a', ' '])
+def test_a_plain_job_has_at_most_2000_characters(filling):
+    jobs, ends = TextedJobs(FakeBuilder(), Clock()), len('fix ' + ' NotchPill')
+    assert jobs.plainly_asked('fix ' + filling * (2000 - ends) + ' NotchPill')
+    assert not jobs.plainly_asked('fix ' + filling * (2001 - ends) + ' NotchPill')
+
+
 @pytest.mark.parametrize('damaged', ['2027-01-01T00:00:00', 'yesterday', '', 7, b'x'])
 @pytest.mark.parametrize('row', ['since', 'a text'])
 def test_a_damaged_time_in_the_new_file_ends_nothing(tmp_path, damaged, row):

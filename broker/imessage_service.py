@@ -901,7 +901,7 @@ class IMessageService:
         return bool(DRAFT_COMMAND.match(text.strip()) or plain_plan(text) or calendar_plan(text))
 
     def _plainly_asked(self, text, sent):
-        if self._texted is not None and (is_go(text) or is_cancel(text)) and self._texted.asking(sent):
+        if self._texted is not None and self._texted.may_answer(text, sent):
             return True
         if not self._fresh(sent):
             return False

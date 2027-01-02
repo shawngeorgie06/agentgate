@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import datetime as dt
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -181,3 +182,38 @@ async def test_a_note_that_had_no_turn_leaves_no_trace(tmp_path, registry):  # n
         await asyncio.sleep(0.05)
         await service.disable()
         assert len(service.status()['recent']) == before
+
+
+async def test_a_go_from_before_the_question_is_left_alone_and_a_later_one_counts(tmp_path, registry):  # noqa: F811
+    async with chatting(tmp_path, registry) as (text, world, _clock, _model, builder, service):
+        free, started, answer = asyncio.Event(), asyncio.Event(), service._agent.reply
+
+        async def slow(*arguments, **more):
+            started.set()
+            await free.wait()
+            return await answer(*arguments, **more)
+        service._agent.reply = slow
+        text('/agent hello')
+        await started.wait()
+        text('fix NotchPill')
+        text('go')
+        await asyncio.sleep(0.05)
+        free.set()
+        await wait_until(lambda: len(world.sent) == 2)
+        await settled(text, world)
+        assert len(world.sent) == 3 and builder.started == []
+
+
+def test_trouble_with_making_the_new_table_leaves_the_rest_working(tmp_path, monkeypatch):
+    registry, connect = AgentRegistry(tmp_path / 'agents.sqlite3'), AgentRegistry._connect  # noqa: F811
+
+    def full(self):
+        conn = connect(self)
+        conn.set_authorizer(lambda action, name, *_: sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_CREATE_TABLE and name == 'imessage_sent' else sqlite3.SQLITE_OK)
+        return conn
+    monkeypatch.setattr(AgentRegistry, '_connect', full)
+    clock = Clock()
+    ledger = MessageLedger(registry, clock)
+    ledger.baseline('chat', 'database', clock())
+    clock.advance(1)
+    assert ledger.claim('chat', 'message', clock(), 1) and not ledger.surely_owners('fix NotchPill', clock())

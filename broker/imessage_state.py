@@ -109,16 +109,21 @@ class MessageLedger:
                 attempted_at TEXT,
                 finished_at TEXT
             )""")
-            conn.execute("""CREATE TABLE IF NOT EXISTS imessage_sent (
-                text_key TEXT PRIMARY KEY,
-                sent_at TEXT NOT NULL
-            )""")
-            # When AgentGate began to keep track of its own texts. What is in the chat from before can be its own.
-            conn.execute("INSERT OR IGNORE INTO imessage_sent (text_key, sent_at) VALUES ('since', ?)", (clock().isoformat(),))
         except sqlite3.Error:
             raise MessageLedgerError("Could not initialize the iMessage ledger.") from None
         finally:
             conn.close()
+
+        try:
+            with contextlib.closing(self._connect()) as conn:
+                conn.execute("""CREATE TABLE IF NOT EXISTS imessage_sent (
+                    text_key TEXT PRIMARY KEY,
+                    sent_at TEXT NOT NULL
+                )""")
+                # When AgentGate began to keep track of its own texts. What is in the chat from before can be its own.
+                conn.execute("INSERT OR IGNORE INTO imessage_sent (text_key, sent_at) VALUES ('since', ?)", (clock().isoformat(),))
+        except (sqlite3.Error, MessageLedgerError):
+            pass  # texts without "/agent" are then left alone, and everything else works
 
     def _connect(self) -> sqlite3.Connection:
         try:

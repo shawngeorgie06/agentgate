@@ -110,6 +110,10 @@ class TextedJobs:
         """A stop for work that is going waits for nothing: not for its turn, and not for the hourly limit."""
         return is_stop(request) and self._builder.going()
 
+    def may_answer(self, text: str, sent: dt.datetime) -> bool:
+        """Whether a go or a cancel without "/agent" can be meant for the open question. A go from before it was asked cannot."""
+        return self.asking(sent) and (is_cancel(text) or is_go(text) and sent > self._asked.when)
+
     def plainly_asked(self, text: str) -> bool:
         """Whether a text without "/agent" is clearly a job for a project."""
         if _not_work(text):

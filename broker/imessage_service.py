@@ -775,7 +775,7 @@ class IMessageService:
         async for event in bridge.messages():
             self._cursor = max(self._cursor, event['rowid'])
             if self._texted is not None and event.get('chat_id') == chat_id and event.get('is_from_me') is True:
-                self._texted.seen(event.get('text'), event['date'])
+                self._texted.seen(event.get('text'), event['date'], str(event.get('guid')))
             command = parse_command(event, chat_id)
             plain = parse_plain(event, chat_id)
             said = command or plain

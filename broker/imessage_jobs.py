@@ -60,16 +60,16 @@ class TextedJobs:
         self._builder, self._clock = builder, clock
         self._asked = None  # the job that AgentGate's last answer asked about
         self._questions = Counter()
-        self._texts = []  # (when it was sent, text) of the owner's side of the chat, AgentGate's own too, oldest first
+        self._texts = []  # (when it was sent, text, its id) of the owner's side of the chat, AgentGate's own too, oldest first
 
     def forget(self) -> None:
         self._asked = None
         self._texts.clear()
         self._questions.clear()
 
-    def seen(self, text, sent: dt.datetime) -> None:
+    def seen(self, text, sent: dt.datetime, message_id: str) -> None:
         """Every text from the owner's side of the chat passes here as soon as it arrives."""
-        item = sent, _plain(text)
+        item = sent, _plain(text), message_id
         if item not in self._texts:
             insort(self._texts, item)
             del self._texts[:-TEXTS_KEPT]  # old ones that arrive late never push out a newer one
@@ -83,16 +83,16 @@ class TextedJobs:
             return False
         if not (is_cancel(words) or is_go(words)):
             return False
-        return sent <= self._asked.requested or is_go(words) and any(text == self._asked.question and sent <= when for when, text in self._texts)
+        return sent <= self._asked.requested or is_go(words) and any(text == self._asked.question and sent <= when for when, text, _ in self._texts)
 
     def _cancelled_since(self, sent: dt.datetime) -> bool:
         """The owner can think better of it while a job or a go waits for its turn."""
-        return any(when > sent and is_cancel(text) for when, text in self._texts)
+        return any(when > sent and is_cancel(text) for when, text, _ in self._texts)
 
     def _follows(self, question: str, sent: dt.datetime) -> bool:
         """Whether nothing but the question and this answer was sent since the question first came, not even a copy of it."""
-        asked = min((when for when, text in self._texts if text == question), default=None)
-        return asked is not None and asked < sent and len([when for when, _ in self._texts if asked <= when <= sent]) == 2
+        asked = min((when for when, text, _ in self._texts if text == question), default=None)
+        return asked is not None and asked < sent and len([when for when, _, _ in self._texts if asked <= when <= sent]) == 2
 
     async def reply(self, request: str, sent: dt.datetime, *, drafting: bool, texts_on: bool) -> str | None:
         """The answer to a text about a job, or None when it is about something else.
@@ -111,7 +111,8 @@ class TextedJobs:
             return await self._start(asked.repo, asked.task, texts_on)
         if asked is not None and is_cancel(request):
             return CANCELLED
-        if STOP_ALL.fullmatch(request):
+        # With an email draft open, these words can be meant for it. A job that is going must be easy to stop, so that comes first.
+        if STOP_ALL.fullmatch(request) and not (drafting and not self._builder.going()):
             count = await self._builder.stop()
             return ('No job was going.' if not count else 'Stopped.' if count == 1 else f'Stopped {count} jobs.')
         if request.rstrip().endswith('?') and not _WORK_ASKED.match(request):

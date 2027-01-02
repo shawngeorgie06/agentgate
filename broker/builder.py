@@ -198,6 +198,10 @@ class Builder:
     def busy(self) -> list[str]:
         return [*([self._working[0]] if self._working else []), *(job_id for job_id, _, _ in self._waiting)]
 
+    def going(self) -> bool:
+        """Whether there is anything to stop."""
+        return bool(self._starting or self.busy())
+
     def unsaved(self) -> list[str]:
         """Jobs that ended, but whose report is not in the list yet."""
         return list(self._unsaved)

@@ -1,4 +1,5 @@
 import datetime as dt
+import itertools
 
 import pytest
 
@@ -11,9 +12,12 @@ from tests.test_imessage_service import fast_timers, registry  # noqa: F401
 ROOMS, PILL = 'owner/Room-Finder', 'owner/NotchPill'
 
 
+IDS = itertools.count()
+
+
 class FakeBuilder:
     def __init__(self, error=None):
-        self.started, self.error, self.going = [], error, 0
+        self.started, self.error, self.count = [], error, 0
 
     def named_in(self, text):
         return [repo for repo, name in ((ROOMS, 'room finder'), (PILL, 'notchpill')) if name in text.lower()]
@@ -24,13 +28,16 @@ class FakeBuilder:
         self.started.append((repo, task))
         return len(self.started) - 1
 
+    def going(self):
+        return self.count > 0
+
     async def stop(self):
-        going, self.going = self.going, 0
+        going, self.count = self.count, 0
         return going
 
 
 async def say(texted, text, sent, drafting=False, texts_on=True):
-    texted.seen(text, sent)
+    texted.seen(text, sent, str(next(IDS)))
     return await texted.reply(text, sent, drafting=drafting, texts_on=texts_on)
 
 
@@ -40,7 +47,7 @@ async def reply(texted, clock, text, drafting=False, texts_on=True, arrives=True
     answer = await say(texted, text, clock(), drafting=drafting, texts_on=texts_on)
     if answer is not None and arrives:
         clock.advance(1)
-        texted.seen(answer, clock())
+        texted.seen(answer, clock(), str(next(IDS)))
     return answer
 
 
@@ -114,9 +121,9 @@ async def test_a_go_sent_before_the_question_arrived_is_not_taken(texted, clock)
     question = await say(texted, 'Fix Room Finder', clock())
     clock.advance(1)
     early = clock()
-    texted.seen('go', early)  # written while the question was still on its way
+    texted.seen('go', early, str(next(IDS)))  # written while the question was still on its way
     clock.advance(1)
-    texted.seen(question, clock())
+    texted.seen(question, clock(), str(next(IDS)))
     assert await texted.reply('go', early, drafting=False, texts_on=True) is None and texted._builder.started == []
     clock.advance(1)
     assert (await say(texted, 'hm', clock())) is None and await reply(texted, clock, 'go') is None  # the question is not open for ever
@@ -134,8 +141,8 @@ async def test_a_question_that_arrives_after_a_later_note_does_not_hide_it(texte
     clock.advance(1)
     asked = clock()
     clock.advance(1)
-    texted.seen('hold off for now', clock())
-    texted.seen(question, asked)
+    texted.seen('hold off for now', clock(), str(next(IDS)))
+    texted.seen(question, asked, str(next(IDS)))
     assert await reply(texted, clock, 'go') == BETWEEN and texted._builder.started == []
 
 
@@ -144,18 +151,18 @@ async def test_a_text_from_in_between_that_arrives_after_the_go_still_counts(tex
     clock.advance(1)
     between = clock()
     clock.advance(1)
-    texted.seen('go', clock())  # it waits for its turn
-    texted.seen('AgentGate approval: helper wants gmail:send.', between)
+    texted.seen('go', clock(), str(next(IDS)))  # it waits for its turn
+    texted.seen('AgentGate approval: helper wants gmail:send.', between, str(next(IDS)))
     assert await texted.reply('go', clock(), drafting=False, texts_on=True) == BETWEEN and texted._builder.started == []
 
 
 async def test_a_go_for_an_equal_question_from_before_is_not_taken(texted, clock):
     first, second = clock(), clock() + dt.timedelta(seconds=1)
     clock.advance(1)
-    texted.seen('Fix Room Finder', second)  # sent twice before the first question is there
+    texted.seen('Fix Room Finder', second, str(next(IDS)))  # sent twice before the first question is there
     asked = await say(texted, 'Fix Room Finder', first)
     clock.advance(1)
-    texted.seen(asked, clock())
+    texted.seen(asked, clock(), str(next(IDS)))
     again = await texted.reply('Fix Room Finder', second, drafting=False, texts_on=True)  # this question never arrives
     clock.advance(1)
     assert again != asked and await say(texted, 'go', clock()) == BETWEEN and texted._builder.started == []
@@ -165,8 +172,20 @@ async def test_a_copy_of_the_question_is_not_the_question(texted, clock):
     question = await reply(texted, clock, 'Fix Room Finder')
     for text in ('hold off', question):
         clock.advance(1)
-        texted.seen(text, clock())
+        texted.seen(text, clock(), str(next(IDS)))
     assert await reply(texted, clock, 'go') == BETWEEN and texted._builder.started == []
+
+
+async def test_a_copy_of_the_question_from_the_same_moment_counts_as_one_more_text(texted, clock):
+    question = await reply(texted, clock, 'Fix Room Finder')
+    texted.seen(question, clock(), 'copy')
+    assert await reply(texted, clock, 'go') == BETWEEN and texted._builder.started == []
+
+
+async def test_stop_is_for_the_open_draft_only_when_nothing_is_going(texted, clock):
+    assert await reply(texted, clock, 'stop the job', drafting=True) is None
+    texted._builder.count = 1
+    assert await reply(texted, clock, 'stop the job', drafting=True) == 'Stopped.'
 
 
 async def test_a_late_go_for_the_first_of_two_equal_questions_is_not_taken(texted, clock):
@@ -182,9 +201,9 @@ async def test_a_cancel_after_the_go_counts_while_both_wait(texted, clock, cance
     await reply(texted, clock, 'Fix Room Finder')
     clock.advance(1)
     go = clock()
-    texted.seen('go', go)
+    texted.seen('go', go, str(next(IDS)))
     clock.advance(1)
-    texted.seen(cancel, clock())
+    texted.seen(cancel, clock(), str(next(IDS)))
     assert await texted.reply('go', go, drafting=False, texts_on=True) == CANCELLED and texted._builder.started == []
 
 
@@ -194,35 +213,35 @@ async def test_old_texts_that_arrive_late_do_not_push_out_a_cancel(texted, clock
     await reply(texted, clock, 'Fix Room Finder')
     clock.advance(1)
     go = clock()
-    texted.seen('go', go)
+    texted.seen('go', go, str(next(IDS)))
     clock.advance(1)
-    texted.seen('cancel', clock())
+    texted.seen('cancel', clock(), str(next(IDS)))
     for number in range(1500):
-        texted.seen(f'old {number}', earlier)
+        texted.seen(f'old {number}', earlier, str(next(IDS)))
     assert len(texted._texts) == 1000
     assert await texted.reply('go', go, drafting=False, texts_on=True) == CANCELLED and texted._builder.started == []
 
 
 async def test_a_cancel_with_agent_in_front_counts_while_the_job_waits(texted, clock):
     asked = clock()
-    texted.seen('/agent Fix Room Finder', asked)
+    texted.seen('/agent Fix Room Finder', asked, str(next(IDS)))
     clock.advance(1)
-    texted.seen('/agent cancel', clock())
+    texted.seen('/agent cancel', clock(), str(next(IDS)))
     assert await texted.reply('Fix Room Finder', asked, drafting=False, texts_on=True) == CANCELLED
 
 
 async def test_a_cancel_after_the_job_counts_whenever_it_arrives(texted, clock):
     asked = clock()
-    texted.seen('Fix Room Finder', asked)  # it waits for its turn
+    texted.seen('Fix Room Finder', asked, str(next(IDS)))  # it waits for its turn
     clock.advance(1)
-    texted.seen('cancel', clock())
+    texted.seen('cancel', clock(), str(next(IDS)))
     assert await texted.reply('Fix Room Finder', asked, drafting=False, texts_on=True) == CANCELLED and not texted.asking()
     clock.advance(1)
     question = await say(texted, 'Fix Room Finder', clock())
     clock.advance(1)
     cancelled = clock()
     clock.advance(1)
-    texted.seen(question, clock())
+    texted.seen(question, clock(), str(next(IDS)))
     assert not texted.about_something_older('cancel', cancelled)
     assert await say(texted, 'cancel', cancelled) == CANCELLED
 
@@ -230,7 +249,7 @@ async def test_a_cancel_after_the_job_counts_whenever_it_arrives(texted, clock):
 async def test_an_old_text_that_arrives_late_does_not_hide_the_question(texted, clock):
     earlier = clock()
     await reply(texted, clock, 'Fix Room Finder')
-    texted.seen('a note from this morning', earlier)
+    texted.seen('a note from this morning', earlier, str(next(IDS)))
     assert (await reply(texted, clock, 'go')).startswith('Started')
 
 
@@ -238,7 +257,7 @@ async def test_an_old_text_that_arrives_late_does_not_hide_the_question(texted, 
 async def test_a_go_after_another_text_is_not_taken(texted, clock, between):
     await reply(texted, clock, 'Fix Room Finder')
     clock.advance(1)
-    texted.seen(between, clock())
+    texted.seen(between, clock(), str(next(IDS)))
     assert await reply(texted, clock, 'go') == BETWEEN and texted._builder.started == []
     await reply(texted, clock, 'Fix Room Finder')
     assert (await reply(texted, clock, 'go')).startswith('Started')
@@ -262,7 +281,7 @@ async def test_a_job_that_cannot_start_says_so(texted, clock, error, words):
 
 async def test_stop_and_what_comes_after(texted, clock):
     assert await reply(texted, clock, 'stop the job') == 'No job was going.'
-    texted._builder.going = 2
+    texted._builder.count = 2
     assert await reply(texted, clock, 'stop my jobs') == 'Stopped 2 jobs.'
     await reply(texted, clock, 'Fix Room Finder')
     assert 'AgentGate → Jobs' in await reply(texted, clock, 'go', texts_on=False)

@@ -778,6 +778,10 @@ class IMessageService:
             if self._texted is not None and event.get('chat_id') == chat_id and event.get('is_from_me') is True:
                 before = self._texted.seen(event.get('text'), event['date'])
             command = parse_command(event, chat_id)
+            plain = parse_plain(event, chat_id)
+            words = (command or plain or ('',) * 4)[3]
+            if before is None and self._texted.asking() and (GO.fullmatch(words) or CANCEL.fullmatch(words)):
+                continue  # sent before AgentGate asked, so it says nothing about that question, which stays open
             if command is not None:
                 if not self._agent_active(agent_id):
                     raise _Halt(ERR_REVOKED)
@@ -785,7 +789,6 @@ class IMessageService:
                 if self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
                     jobs.put_nowait((message_id, before, request, False))
                 continue
-            plain = parse_plain(event, chat_id)
             # Only these words, and only while AgentGate has asked. Its own texts never consist of them.
             if (plain is not None and self._texted is not None and (GO.fullmatch(plain[3]) or CANCEL.fullmatch(plain[3]))
                     and self._texted.asking()):

@@ -190,6 +190,8 @@ class Builder:
 
     async def stop(self, job_id: str | None = None) -> int:
         """Stop one job, or all of them. What is already on GitHub stays there. Returns how many were stopped."""
+        while job_id is not None and self._starting and job_id not in self.busy():  # it could be the one that is being saved
+            await asyncio.sleep(0.02)
         return await to_the_end(self._stop(lambda job, _: job_id in (None, job), 'You stopped this job before it began.'))
 
     async def removed(self, repo: str) -> int:
@@ -343,14 +345,14 @@ class Builder:
         changed = await copy.changes()
         summary = report.get('summary') or ''
         not_checked = report.get('not_checked') or ''
+        title = one_line(report.get('title') or task, 70)
+        if any(SECRET.search(text) for text in (title, summary, not_checked, trouble)):
+            raise Problem('Its report contains what looks like a key or a token. Nothing was sent to GitHub.')
         if not changed:
             if trouble:
                 raise Problem(trouble)
             return {'outcome': 'done' if report['finished'] else 'stuck', 'text': f'Nothing was changed. {summary}', 'not_checked': not_checked}
         done = report.get('finished') is True and not trouble
-        title = one_line(report.get('title') or task, 70)
-        if any(SECRET.search(text) for text in (title, summary, not_checked, trouble)):
-            raise Problem('Its report contains what looks like a key or a token. Nothing was sent to GitHub.')
         self.still_chosen(repo)
         link = await copy.publish(base, title if done else f'Unfinished: {title}', summary or trouble, not_checked)
         return {'outcome': 'done' if done else 'stuck', 'text': ' '.join(filter(None, (trouble, summary))), 'link': link, 'not_checked': not_checked}
@@ -579,7 +581,8 @@ class _Copy:
         if sum(sizes) > OUTPUT_LIMIT // 2:
             raise Problem('Its files are too big for one pull request. Nothing was sent to GitHub.')
         difference = await self._output('diff', '--cached', '--text', '--irreversible-delete', '--no-ext-diff', '--no-textconv', '--no-color', 'HEAD')
-        if ADDED_SECRET.search(difference):
+        # The name of an empty file is in no line of the difference.
+        if ADDED_SECRET.search(difference) or any(SECRET.search(path) for modes, path in files if not modes.endswith('D')):
             raise Problem('Its changes contain what looks like a key or a token. Nothing was sent to GitHub.')
         return True
 

@@ -36,22 +36,22 @@ class TextedJobs:
     def forget(self) -> None:
         self._asked, self._last, self._sent = None, '', None
 
-    def seen(self, text, sent: dt.datetime) -> str:
+    def seen(self, text, sent: dt.datetime) -> str | None:
         """Every text from the owner's side of the chat passes here, and AgentGate's own too. Returns the one sent before it.
 
         Texts can reach this computer late and out of order, so the time of sending counts. A late one was not sent after
-        the newest here, so it cannot be an answer to that: '' is returned, and the newest stays the newest.
+        the newest here, so it cannot be an answer to that: None is returned, and the newest stays the newest.
         """
         if self._sent is not None and sent < self._sent:
-            return ''
-        before = self._last if sent != self._sent else ''
+            return None
+        before = self._last if sent != self._sent else None
         self._last, self._sent = ' '.join(text.split()) if isinstance(text, str) else '', sent
         return before
 
     def asking(self) -> bool:
         return self._asked is not None and self._clock() < self._asked[2] + ASKED_FOR
 
-    async def reply(self, request: str, before: str, *, drafting: bool, texts_on: bool) -> str | None:
+    async def reply(self, request: str, before: str | None, *, drafting: bool, texts_on: bool) -> str | None:
         """The answer to a text about a job, or None when it is about something else.
 
         ``before`` is the text just before this one. A yes counts only when that is the question itself. So the question

@@ -202,6 +202,28 @@ async def test_over_messages_a_bare_go_counts_only_when_it_was_asked_for(tmp_pat
         await service.stop()
 
 
+@pytest.mark.parametrize('late', ['cancel', '/agent cancel', 'go'])
+async def test_a_late_word_from_before_the_question_leaves_it_open(tmp_path, registry, late):  # noqa: F811
+    world, clock, builder = FakeWorld(), Clock(), FakeBuilder()
+    service = make_service(tmp_path, world, clock, registry=registry, model=FakeModel(), builder=builder)
+    await pair(service, world)
+    await service.enable()
+    world.sent.clear()
+    try:
+        clock.advance(60)
+        world.queue.put_nowait(event(clock, 600, '/agent Fix Room Finder'))
+        await wait_until(lambda: len(world.sent) == 1)
+        clock.advance(5)
+        world.queue.put_nowait(event(clock, 601, world.sent[0][1]))
+        world.queue.put_nowait({**event(clock, 602, late), 'date': clock.now - dt.timedelta(seconds=30)})
+        clock.advance(5)
+        world.queue.put_nowait(event(clock, 603, 'go'))
+        await wait_until(lambda: len(world.sent) == 2)
+        assert world.sent[1][1].startswith('Started') and builder.started == [(ROOMS, 'Fix Room Finder')]
+    finally:
+        await service.stop()
+
+
 async def test_an_answer_never_reads_as_a_go(tmp_path, registry):  # noqa: F811
     class Model(FakeModel):
         async def answer(self, prompt, context, history='', style=''):

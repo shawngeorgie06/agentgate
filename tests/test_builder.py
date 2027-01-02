@@ -284,6 +284,19 @@ async def test_a_key_in_an_error_is_not_sent(place):
     assert 'key or a token' in job['results'][0]['text'] and place.branches() == ['trunk']
 
 
+async def test_a_key_in_the_name_of_an_empty_file_is_not_sent(place):
+    place.write('work.py', "pathlib.Path('ghp_' + 'a' * 36).write_text('')")
+    job = await carry_out(place)
+    assert 'key or a token' in job['results'][0]['text'] and place.branches() == ['trunk']
+
+
+async def test_a_key_in_the_report_is_not_kept_when_nothing_was_changed(place):
+    place.write('work.py', '')
+    place.answer({**REPORT, 'summary': 'Found ghp_' + 'a' * 36})
+    job = await carry_out(place)
+    assert 'key or a token' in job['results'][0]['text'] and 'ghp_' not in json.dumps(job)
+
+
 async def test_a_project_removed_while_the_commit_is_made_gets_nothing(place, monkeypatch):
     output = module._Copy._output
 
@@ -351,7 +364,7 @@ async def test_stop_ends_the_work_before_it_saves_anything(place, monkeypatch):
     assert {job['status'] for job in place.jobs.all()} == {'stuck'} and place.branches() == ['trunk']
 
 
-@pytest.mark.parametrize('how', ['stop', 'removed'])
+@pytest.mark.parametrize('how', ['stop', 'removed', 'one'])
 async def test_a_job_that_is_being_saved_can_be_stopped(place, how, monkeypatch):
     saved, go_on, start = threading.Event(), threading.Event(), place.jobs.start
 
@@ -362,6 +375,13 @@ async def test_a_job_that_is_being_saved_can_be_stopped(place, how, monkeypatch)
     monkeypatch.setattr(place.jobs, 'start', slow)
     starting = asyncio.create_task(place.builder.start(REPO, 'fix it'))
     assert await asyncio.to_thread(saved.wait, 5)
+    if how == 'one':  # the app can know its number already
+        stopping = asyncio.create_task(place.builder.stop(place.jobs.unfinished(WORKER)[0]))
+        await asyncio.sleep(0.05)
+        go_on.set()
+        await starting
+        assert await stopping == 1 and place.builder.busy() == [] and place.jobs.all()[0]['status'] == 'stuck'
+        return
     assert await (place.builder.stop() if how == 'stop' else place.builder.removed(REPO)) == 1
     go_on.set()
     with pytest.raises(JobError, match='You'):

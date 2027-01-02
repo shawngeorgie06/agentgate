@@ -49,7 +49,7 @@ This is also where you keep notes to yourself, so without `/agent` AgentGate act
 - [a job](jobs.md#text-a-job) that says what to do in one of your projects, such as `fix the search in Room Finder`, in at most 2,000 characters (a job itself can have 1,000), and `stop the job`
 - `go` or `cancel` after a question about a job, and the replies to requests and questions that have a code
 
-It leaves every other text alone, without an answer or a record. A text without `/agent` counts for an hour after you sent it, so nothing old is answered after a restart.
+It leaves every other text alone, without an answer or a record. A request without `/agent` counts for an hour after you sent it, so nothing old is answered after a restart. `go` and `cancel` for a job count for 15 minutes after its question, and a reply with a code only while that request or question is still waiting.
 
 ### What it can do
 

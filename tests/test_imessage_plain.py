@@ -328,7 +328,7 @@ def test_a_long_text_is_a_command_only_if_it_was_one(start, padding):
         assert asks_for_draft(fitted['text']) is asks_for_draft(text)
 
 
-@pytest.mark.parametrize('ending', ['!' * 4001, ' ' * 4001, ' \n' * 3000, '.! ' * 2000, ' ' * 4000 + '!', '\n' * 4000 + '!!', ' \t \n \n' * 900 + '.', '! x' * 2000])
+@pytest.mark.parametrize('ending', ['!' * 4001, ' ' * 4001, ' \n' * 3000, '.! ' * 2000, '!' * 4001 + '\xa0', '\u2003!\x85' * 2000, ' ' * 4000 + '!', '\n' * 4000 + '!!', ' \t \n \n' * 900 + '.', '! x' * 2000])
 @pytest.mark.parametrize('start', ['go', 'cancel', 'yes', 'never mind', 'stop the job', 'approve abc123', 'deny abc123'])
 def test_a_long_ending_changes_no_command(start, ending):
     fitted = through_the_bridge(start + ending)['text']

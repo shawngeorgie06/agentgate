@@ -205,8 +205,10 @@ def _fitted(text):
         return text
     # Two of each run stay as they are, also at the start: an indented or differently spaced '/agent' is no command.
     text = re.sub(r'\n\s+', '\n', re.sub(r'([^\S\n]{2})[^\S\n]+', r'\1', text))
-    words = text.rstrip(' \t\r\n.!')
-    text = words + text[len(words):][:10]  # some are kept too: 'approve CODE!' is no approval
+    end = len(text)
+    while end and (text[end - 1].isspace() or text[end - 1] in '.!'):
+        end -= 1
+    text = text[:end + 10]  # some are kept too: 'approve CODE!' is no approval
     return text if len(text) <= MAX_TEXT_CHARS else text[:MAX_TEXT_CHARS] + CUT_MARK
 
 

@@ -289,7 +289,8 @@ async def test_a_key_in_an_error_is_not_sent(place):
 
 
 @pytest.mark.parametrize('before', ['', 'backup_', 'my-'])
-@pytest.mark.parametrize('key', ['ghp_' + 'a' * 36, 'github_pat_' + 'a' * 30, 'sk-' + 'a' * 30, 'AKIA' + 'A' * 16])
+@pytest.mark.parametrize('key', ['ghp_' + 'a' * 36, 'github_pat_' + 'a' * 30, 'sk-' + 'a' * 30, 'AKIA' + 'A' * 16,
+                                 'npm_' + 'a' * 36, 'pypi-' + 'a' * 60, 'glpat-' + 'a' * 20, 'hf_' + 'a' * 34, 'sk_live_' + 'a' * 24])
 def test_a_key_is_found_after_other_words(before, key):
     assert module.SECRET.search(before + key) and module.ADDED_SECRET.search(f'+x = {before}{key}')
     assert not module.SECRET.search('task-with-a-long-descriptive-name')

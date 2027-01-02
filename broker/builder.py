@@ -42,7 +42,8 @@ REGISTRIES = ('registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org')
 PROTECTED = ('.github/', '.circleci/', '.gitmodules/')
 # An underscore may stand before a key, as in backup_sk-…, but 'task-…' is none.
 KEY = (r'(?:gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{30}'
-       r'|xox[a-z]-[A-Za-z0-9-]{10})|-----BEGIN [A-Z ]*PRIVATE KEY-----)')
+       r'|xox[a-z]-[A-Za-z0-9-]{10}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50}|glpat-[A-Za-z0-9_-]{20}|hf_[A-Za-z0-9]{30}'
+       r'|[sr]k_live_[A-Za-z0-9]{16})|-----BEGIN [A-Z ]*PRIVATE KEY-----)')
 SECRET, ADDED_SECRET = re.compile(KEY), re.compile(r'^\+.*' + KEY, re.MULTILINE)
 BRANCH = re.compile(r'(?!-)[^\x00-\x20\x7f]{1,255}')  # git has checked the rest; it must not read as an option
 OLDEST = 2, 1, 341  # Claude Code from before does not know every limit in settings()

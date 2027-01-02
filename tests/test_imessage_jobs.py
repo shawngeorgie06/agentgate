@@ -86,6 +86,22 @@ async def test_a_late_go_starts_nothing(texted, clock):
     assert await reply(texted, clock, 'go') is None and texted._builder.started == []
 
 
+async def test_a_go_in_time_counts_also_when_it_had_to_wait(texted, clock):
+    await reply(texted, clock, 'Fix Room Finder')
+    clock.advance(14 * 60)
+    go = clock()
+    clock.advance(5 * 60)
+    assert texted.asking(go) and not texted.asking()
+    assert (await say(texted, 'go', go)).startswith('Started') and texted._builder.started == [(ROOMS, 'Fix Room Finder')]
+
+
+async def test_an_older_job_is_asked_about_once_the_newer_question_has_run_out(texted, clock):
+    earlier = clock()
+    await reply(texted, clock, 'Fix Room Finder')
+    clock.advance(16 * 60)
+    assert '“Fix NotchPill”' in await say(texted, 'Fix NotchPill', earlier)
+
+
 async def test_cancel_starts_nothing(texted, clock):
     await reply(texted, clock, 'Fix Room Finder')
     assert await reply(texted, clock, 'cancel') == CANCELLED

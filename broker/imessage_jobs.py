@@ -80,8 +80,9 @@ class TextedJobs:
             insort(self._texts, item)
             del self._texts[:-TEXTS_KEPT]  # old ones that arrive late never push out a newer one
 
-    def asking(self) -> bool:
-        return self._asked is not None and self._clock() < self._asked.when + ASKED_FOR
+    def asking(self, sent: dt.datetime | None = None) -> bool:
+        """Whether a question is open now, or was when this text was sent: an answer in time may have to wait for its turn."""
+        return self._asked is not None and (sent or self._clock()) < self._asked.when + ASKED_FOR
 
     def stops(self, request: str) -> bool:
         """A stop for work that is going waits for nothing: not for its turn, and not for the hourly limit."""
@@ -89,7 +90,7 @@ class TextedJobs:
 
     def about_something_older(self, words: str, sent: dt.datetime) -> bool:
         """A go from before the open question, or a cancel from before its job, says nothing about it, and it stays open."""
-        if not self.asking():
+        if not self.asking(sent):
             return False
         if not (is_cancel(words) or is_go(words)):
             return False
@@ -112,7 +113,7 @@ class TextedJobs:
         """
         if self.about_something_older(request, sent):
             return None
-        asked = self._asked if self.asking() else None
+        asked = self._asked if self.asking(sent) else None
         if asked is not None and sent <= asked.requested:
             asked = None  # a text from before that job reached this computer late. It says nothing about the job, so the question stays open.
         else:

@@ -792,7 +792,7 @@ class IMessageService:
                 continue
             # Only these words, and only while AgentGate has asked. Its own texts never consist of them.
             if (plain is not None and self._texted is not None and (is_go(plain[3]) or is_cancel(plain[3]))
-                    and self._texted.asking()):
+                    and self._texted.asking(plain[2])):
                 if not self._agent_active(agent_id):
                     raise _Halt(ERR_REVOKED)
                 message_id, rowid, date, words = plain

@@ -1091,9 +1091,9 @@ class IMessageService:
             if job_ids is not None:  # stopped before it was sent, so these jobs are still to be told
                 await _to_the_end(self._jobs.not_told, job_ids)
             raise
-        if self._may_summarize() and self._jobs.daytime():
+        if self._may_summarize() and self._jobs.on_time(job_ids):
             return text or None  # a morning with nothing to tell
-        await _to_the_end(self._jobs.not_told, job_ids)  # turned off, a request came or night fell while it was saved
+        await _to_the_end(self._jobs.not_told, job_ids)  # turned off, a request came, or night fell or the morning ended while it was saved
         return None
 
     def _night(self):

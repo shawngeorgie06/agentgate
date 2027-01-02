@@ -80,6 +80,33 @@ def test_a_morning_without_news_has_no_text_and_is_over(jobs):
     assert take(jobs, 5) is None  # what comes later in the morning is announced as usual
 
 
+def test_after_a_morning_without_news_a_job_has_its_ordinary_text(jobs, clock):
+    assert take(jobs) == ''
+    clock.now += dt.timedelta(minutes=30)
+    job(jobs)
+    assert take(jobs, 2).startswith('AgentGate: 1 job finished.')
+
+
+def test_a_clock_that_is_set_back_brings_no_brief_again(jobs, clock):
+    assert take(jobs, 1)
+    clock.now += dt.timedelta(days=1)
+    assert take(jobs, 1)
+    clock.now = MORNING
+    assert take(jobs, 1) is None
+    assert take(Jobs(AgentRegistry(jobs.path.with_name('agents.sqlite3')), clock), 1) is None
+
+
+def test_one_that_was_prepared_before_the_computer_slept_is_too_late(jobs, clock):
+    job(jobs)
+    ids, _text = jobs.next_summary(UTC, Night(1, Log()))
+    assert jobs.on_time(ids, UTC)
+    for later in dict(hours=4), dict(hours=14), dict(days=1):
+        clock.now = MORNING + dt.timedelta(**later)
+        assert not jobs.on_time(ids, UTC)
+    clock.now = MORNING + dt.timedelta(hours=9)
+    assert jobs.on_time(ids[:1], UTC)  # a job alone is still on time
+
+
 @pytest.mark.parametrize('hour, due', [(3, False), (7, False), (8, True), (11, True), (12, False), (21, False)])
 def test_it_comes_in_the_morning_only(jobs, clock, hour, due):
     clock.now = MORNING.replace(hour=hour)

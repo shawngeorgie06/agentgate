@@ -106,7 +106,7 @@ With [iMessage](imessage.md) set up, turn on **Job and morning texts** in the iM
 
 ### In the morning
 
-The first text of a day goes out from 8 in the morning, and also tells you about the night:
+At 8 in the morning, or when the computer wakes up after that, AgentGate looks once whether there is something to tell you about the night. If so, you get one text with that and the jobs that finished:
 
 ```text
 AgentGate: good morning.
@@ -118,7 +118,7 @@ Done by your agents: 2 emails sent, 1 calendar change.
 
 Below that come the finished jobs as usual, and then up to 3 questions from other jobs, if they were asked since 8 the morning before.
 
-- It comes only if there is something to tell. Jobs that are still going and older questions are counted, but are no reason for a text.
+- If there is nothing to tell, that day has no morning text, and jobs that finish later come in an ordinary one. Jobs that are still going and older questions are counted, but are no reason for a text.
 - What agents did comes from AgentGate's own activity log since 10 the evening before, not from their reports: emails sent, GitHub issues and comments posted, calendar changes, requests nobody answered and changes that may or may not have worked. What you did in the app yourself is left out, and so is what agents read and what they did through [linked APIs](api-keys.md).
 - It waits for finished jobs in the same way as any other text. If it cannot go out before noon, for example because the computer was asleep, that day has none.
 - If you turn the texts on after 8, the first one comes the next morning.
@@ -127,4 +127,4 @@ Requests that need your approval still come one by one. Those made without `jobs
 
 ## What is kept
 
-Jobs, questions, answers, the results of requests, the day of the last morning text and your list of projects are in `jobs.sqlite3`, a private file next to your agent identities. The last 200 finished jobs are kept, and older ones that still have an open question or a request that waits. Removing one from the list deletes it, and does not stop the agent. The audit log records that a job started, asked, left a request or finished, never the text. The change itself is recorded as usual.
+Jobs, questions, answers, the results of requests, the days that had their morning text and your list of projects are in `jobs.sqlite3`, a private file next to your agent identities. The last 200 finished jobs are kept, and older ones that still have an open question or a request that waits. Removing one from the list deletes it, and does not stop the agent. The audit log records that a job started, asked, left a request or finished, never the text. The change itself is recorded as usual.

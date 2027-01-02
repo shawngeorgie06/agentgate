@@ -136,8 +136,9 @@ class Jobs:
                          (_stamp(self.clock()), json.dumps({'ok': False, 'reason': STOPPED})))
             conn.execute('CREATE TABLE IF NOT EXISTS job_texts (only_row INTEGER PRIMARY KEY CHECK (only_row=1), chat_id INTEGER, since TEXT)')
             row = conn.execute('SELECT chat_id, since FROM job_texts').fetchone()
-            conn.execute('CREATE TABLE IF NOT EXISTS job_brief (only_row INTEGER PRIMARY KEY CHECK (only_row=1), day TEXT NOT NULL)')
-            briefed = conn.execute('SELECT day FROM job_brief').fetchone()
+            conn.execute('CREATE TABLE IF NOT EXISTS job_brief (day TEXT PRIMARY KEY)')
+            # Days that had their brief. All of them, so that a clock that is set back brings none again.
+            self._briefed = {row['day'] for row in conn.execute('SELECT day FROM job_brief')}
             conn.execute('CREATE TABLE IF NOT EXISTS job_projects (repo TEXT PRIMARY KEY COLLATE NOCASE)')
             self.projects = self._projects(conn)  # GitHub repositories that a texted job may be about
             # Kept in memory, because the app asks every second or two and may never wait for the file.
@@ -145,7 +146,6 @@ class Jobs:
         self._asking, self._choosing = threading.Lock(), threading.Lock()
         # Which chat gets the summaries. Not in the iMessage settings, which an older AgentGate must be able to read.
         self.text_chat = row['chat_id'] if row else None
-        self._briefed = briefed['day'] if briefed else ''  # the last day that had its brief
         self.texts_since = _when(row['since']) if row else None  # when that was last turned on or off
 
     def _open(self, write: bool = True):
@@ -378,7 +378,13 @@ class Jobs:
         today = local.date()
         if not FIRST_HOUR <= local.hour < BRIEF_UNTIL or self.texts_since is None or self.texts_since >= at(today, FIRST_HOUR, zone):
             return None
-        return today if self._briefed != today.isoformat() or BRIEF + today.isoformat() in self._not_told else None
+        return today if today.isoformat() not in self._briefed or BRIEF + today.isoformat() in self._not_told else None
+
+    def on_time(self, job_ids: list[str], zone=None) -> bool:
+        """Whether a text with these in it may still go out: the computer may have slept since it was prepared."""
+        local = self.clock().astimezone(zone)
+        days = [item.removeprefix(BRIEF) for item in job_ids if item.startswith(BRIEF)]
+        return self.daytime(zone) and all(day == local.date().isoformat() and local.hour < BRIEF_UNTIL for day in days)
 
     def next_summary(self, zone=None, night=None) -> tuple[list[str], str] | None:
         """The text that is due now, with the jobs in it. Call ``mark_told`` just before sending it.
@@ -412,8 +418,9 @@ class Jobs:
             conn.executemany('UPDATE jobs SET told=1 WHERE id=?', [(job_id,) for job_id in job_ids])
             day = next((item.removeprefix(BRIEF) for item in job_ids if item.startswith(BRIEF)), None)
             if day is not None:
-                conn.execute('INSERT OR REPLACE INTO job_brief VALUES (1, ?)', (day,))
-        self._briefed = day or self._briefed
+                conn.execute('INSERT OR IGNORE INTO job_brief VALUES (?)', (day,))
+        if day is not None:
+            self._briefed.add(day)
         self._not_told.difference_update(job_ids)
 
     def not_told(self, job_ids: list[str]) -> None:

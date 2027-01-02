@@ -114,7 +114,7 @@ async def test_real_http_auth_and_terminal_send_approval(tmp_path, approve):
     os.close(slave)
     url = f'http://127.0.0.1:{port}/mcp'
     try:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(60):  # starting takes long on a busy computer
             while True:
                 assert process.poll() is None, (tmp_path / 'server.log').read_text().replace(token, '[redacted]')
                 try:

@@ -22,12 +22,16 @@ _ASKS = re.compile(_LEAD + r'(?:what|how|why|who|whose|when|where|which|is|are|a
                    r'show|list|read|open|get|find|search|look\s+(?:up|for|at)|summari[sz]e|tell|explain|describe|compare|remind|know|think|give\s+me|e-?mails?)\b', re.IGNORECASE)
 # 'Can you fix it?' asks for work. Any other question mark at the end does not.
 _WORK_ASKED = re.compile(r'\s*(?:(?:hey|hi|ok|okay|please|pls)[\s,]+)*(?:can|could|would|will)\s+(?:you|u)\b', re.IGNORECASE)
+# Without "/agent", a text that names a project is work on it only when it says what to do. Anything else can be a note to self.
+_WORK = re.compile(_LEAD + r"""(?:[^.!?\n]{1,60}?[,:]\s*(?:please\s+)?)?(?:add|fix|change|update|make|build|create|implement|remove|delete|rename|move|
+    improve|clean\s+up|refactor|rewrite|write|replace|upgrade|bump|test|translate|document|speed\s+up|simplify|convert|redesign|restyle|polish|
+    prepare|set\s+up|investigate|work\s+on|turn)\b""".replace('\n    ', ''), re.IGNORECASE)
 ASKED_FOR = dt.timedelta(minutes=15)
 TEXTS_KEPT = 1000
 TASK_LIMIT = 1000  # shown in full before the go
 
 BETWEEN = 'Something else came in between, so nothing was started. Please text the job again.'
-OLD_STOP = 'That stop was sent before the job that is going now, so it goes on. To stop it, text “/agent stop the job” again.'
+OLD_STOP = 'That stop was sent before the job that is going now, so it goes on. To stop it, text “stop the job” again.'
 LATE_JOB = 'A job you sent earlier only arrived now, after a newer one, so it was not started. To have it done, text it again.'
 CANCELLED = 'Okay, nothing was started.'
 NOT_SAVED = 'The job could not be saved, so nothing was started. Please text it again in a moment.'
@@ -93,6 +97,10 @@ class TextedJobs:
     def stops(self, request: str) -> bool:
         """A stop for work that is going waits for nothing: not for its turn, and not for the hourly limit."""
         return is_stop(request) and self._builder.going()
+
+    def plainly_asked(self, text: str) -> bool:
+        """Whether a text without "/agent" is clearly a job for a project."""
+        return _WORK.match(text) is not None and bool(self._builder.named_in(text))
 
     def about_something_older(self, words: str, sent: dt.datetime) -> bool:
         """A go from before the open question, or a cancel from before its job, says nothing about it, and it stays open."""
@@ -176,4 +184,4 @@ class TextedJobs:
             return NOT_SAVED
         begun = 'Started.' if not before else f'Saved. {before} {"job goes" if before == 1 else "jobs go"} first.'
         then = 'I’ll text you when it’s done.' if texts_on else 'See AgentGate → Jobs for how it goes.'
-        return f'{begun} {then} To stop it, text “/agent stop the job”.'
+        return f'{begun} {then} To stop it, text “stop the job”.'

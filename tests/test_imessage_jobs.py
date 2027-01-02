@@ -428,7 +428,7 @@ async def test_over_messages_a_bare_go_counts_only_when_it_was_asked_for(tmp_pat
     world.sent.clear()
     try:
         world.queue.put_nowait(event(clock, 600, 'go'))
-        world.queue.put_nowait(event(clock, 601, 'Fix Room Finder'))  # a note to self
+        world.queue.put_nowait(event(clock, 601, 'Room Finder was slow today'))  # a note to self
         world.queue.put_nowait(event(clock, 602, '/agent Fix Room Finder'))
         await wait_until(lambda: len(world.sent) == 1)
         assert '“go”' in world.sent[0][1]

@@ -20,6 +20,7 @@ from broker.agent_registry import AgentRegistry, AgentRegistryError
 
 _KEY_BYTES = 32
 _KEY_FILE = "imessage-ledger.key"
+_KEEP_SENT = dt.timedelta(days=30)
 _RESULT_STATUSES = frozenset({"sent", "failed", "skipped"})
 
 
@@ -86,8 +87,8 @@ def _load_or_create_key(path: Path) -> bytes:
 
 
 class MessageLedger:
-    def __init__(self, registry: AgentRegistry):
-        self._registry = registry
+    def __init__(self, registry: AgentRegistry, clock=_now):
+        self._registry, self._clock = registry, clock
         self._key = _load_or_create_key(Path(registry.path).parent / _KEY_FILE)
         conn = self._connect()
         try:
@@ -106,6 +107,12 @@ class MessageLedger:
                 attempted_at TEXT,
                 finished_at TEXT
             )""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS imessage_sent (
+                text_key TEXT PRIMARY KEY,
+                sent_at TEXT NOT NULL
+            )""")
+            # When AgentGate began to keep track of its own texts. What is in the chat from before can be its own.
+            conn.execute("INSERT OR IGNORE INTO imessage_sent (text_key, sent_at) VALUES ('since', ?)", (clock().isoformat(),))
         except sqlite3.Error:
             raise MessageLedgerError("Could not initialize the iMessage ledger.") from None
         finally:
@@ -219,6 +226,35 @@ class MessageLedger:
             if conn.in_transaction:
                 conn.rollback()
             raise MessageLedgerError("Could not record the iMessage claim.") from None
+        finally:
+            conn.close()
+
+    def _own_key(self, text: str) -> str:
+        """By letters and digits only: Messages may change quotes, spaces and dashes on the way."""
+        return self._digest("sent", "".join(filter(str.isalnum, text.casefold())))
+
+    def note_sent(self, text: str) -> None:
+        """Before AgentGate sends a text, which comes back like one of the owner's."""
+        now = self._clock()
+        conn = self._connect()
+        try:
+            conn.execute("INSERT OR REPLACE INTO imessage_sent (text_key, sent_at) VALUES (?, ?)", (self._own_key(text), now.isoformat()))
+            conn.execute("DELETE FROM imessage_sent WHERE text_key != 'since' AND sent_at < ?", ((now - _KEEP_SENT).isoformat(),))
+        except sqlite3.Error:
+            raise MessageLedgerError("Could not record a text before sending it.") from None
+        finally:
+            conn.close()
+
+    def may_be_own(self, text: str, date: dt.datetime) -> bool:
+        """Whether AgentGate may have written this text itself: it did, or the text is from before that was kept."""
+        conn = self._connect()
+        try:
+            since = conn.execute("SELECT sent_at FROM imessage_sent WHERE text_key='since'").fetchone()
+            if since is None or not _aware(date) or date <= dt.datetime.fromisoformat(since["sent_at"]):
+                return True
+            return conn.execute("SELECT 1 FROM imessage_sent WHERE text_key=?", (self._own_key(text),)).fetchone() is not None
+        except (sqlite3.Error, ValueError, TypeError):
+            raise MessageLedgerError("Could not read which texts are AgentGate's own.") from None
         finally:
             conn.close()
 

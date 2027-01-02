@@ -152,10 +152,10 @@ The commands are `status`, `search`, `read`, `draft`, `send-draft`, `github {acc
 After pairing in the app, text yourself in Messages:
 
 ```text
-/agent do I have unread email?
-/agent draft a reply to the AWS email
-/agent list open issues in OWNER/REPO
-/agent what's on my calendar tomorrow?
+do I have unread email?
+draft a reply to the AWS email
+list open issues in OWNER/REPO
+what's on my calendar tomorrow?
 ```
 
 The assistant does one thing per request. It can check unread email, search or read an email, list repositories or issues, read a file, list calendar events, or save a new Gmail reply draft. Apple's on-device model writes most answers; calendar events and GitHub lists are sent without it. It can't send email, create issues, comments or calendar events, read pull requests, edit existing drafts or delete anything. It can also announce pending approvals and accept your reply by text. Sending a threaded reply draft still needs approval in the app.

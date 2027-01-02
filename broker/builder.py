@@ -109,7 +109,7 @@ def swift_folders(work: Path) -> list[str]:
     return [f'{temporary}/TemporaryItems', f'{temporary}/TemporaryDirectory.**']
 
 
-_WITH_SLASH = re.compile(r'[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+')
+_WITH_SLASH = re.compile(r'\S*/\S*')
 
 
 def names(text: str, repo: str) -> bool:
@@ -117,13 +117,9 @@ def names(text: str, repo: str) -> bool:
 
     What has a slash in it counts only as this OWNER/NAME, or as an address on GitHub that begins with it.
     """
-    owner, _, name = repo.casefold().partition('/')
-    for written in _WITH_SLASH.findall(text.casefold()):
-        parts = [part.rstrip('.').removesuffix('.git') for part in written.split('/')]
-        if parts[0] in ('github.com', 'www.github.com'):
-            parts = parts[1:]
-        if parts[:2] == [owner, name]:
-            return True
+    exact = re.compile(r'(?:(?:https?://)?(?:www\.)?github\.com/)?' + re.escape(repo) + r"(?:\.git)?(?:['’]s)?(?:[/?#].*)?", re.IGNORECASE)
+    if any(exact.fullmatch(written.strip('.,;:!?()<>[]{}"\'“”‘’`*')) for written in _WITH_SLASH.findall(text)):
+        return True
     name = repo.partition('/')[2]
     words = re.findall(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+', name)
     return re.search(r'(?<![A-Za-z0-9])(?<![A-Za-z0-9][._-])' + r'[\s._-]*'.join(map(re.escape, words or [name])) + r'(?![._-]?[A-Za-z0-9])',
@@ -423,9 +419,9 @@ class Builder:
             raise Problem('Claude Code used another model than Sonnet, so this job ended. Nothing was sent to GitHub.')
         if code != 0 or answer.get('is_error') or not isinstance(report, dict) or type(report.get('finished')) is not bool:
             said = answer.get('result')
-            said = f' It said: “{one_line(said, 200)}”' if isinstance(said, str) and said.strip() else ''
+            said = f' It said: “{one_line(_sound(said), 200)}”' if isinstance(said, str) and said.strip() else ''
             return {}, f'Claude Code stopped before it was finished.{said}'
-        return {**{key: value for key, value in report.items() if isinstance(value, str)}, 'finished': report['finished']}, ''
+        return {**{key: _sound(value) for key, value in report.items() if isinstance(value, str)}, 'finished': report['finished']}, ''
 
     async def command(self, command, *, env, cwd=None, stdin='', seconds=COMMAND_SECONDS, below=None):
         """Run one program to its end: (exit code, output, errors). It and its group end with this call.
@@ -444,6 +440,11 @@ class Builder:
             return process.returncode, out.decode(errors='replace'), errors.decode(errors='replace')
         finally:
             await to_the_end(_end(process, below))
+
+
+def _sound(text: str) -> str:
+    """Without half characters and NUL, which can neither be saved nor be given to a program."""
+    return text.encode(errors='replace').decode().replace('\0', '')
 
 
 async def _read(stream) -> bytes:
@@ -586,7 +587,7 @@ class _Copy:
     async def changes(self) -> bool:
         """Take up every changed file, and refuse what an unattended job must not send."""
         await self._output('add', '--all')
-        listed = (await self._output('diff', '--cached', '--raw', '-z', '--no-renames', 'HEAD')).split('\0')
+        listed = (await self._output('diff', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames', 'HEAD')).split('\0')
         files = list(zip(listed[0::2], listed[1::2]))
         if not files:
             return False
@@ -596,8 +597,10 @@ class _Copy:
             raise Problem('It added another repository inside the project. Nothing was sent to GitHub.')
         if any(f'{path}/'.casefold().startswith(PROTECTED) for _, path in files):
             raise Problem('It changed what runs on GitHub (.github), which a texted job may not do. Nothing was sent to GitHub.')
-        sizes = [(self.work / path).lstat().st_size for modes, path in files if not modes.endswith('D')]
-        if sum(sizes) > OUTPUT_LIMIT // 2:
+        # As git keeps them, which is what is sent. In the folder they can be smaller.
+        kept = ''.join(modes.split()[3] + '\n' for modes, _ in files if not modes.endswith('D'))
+        sizes = (await self._output('cat-file', '--batch-check=%(objectsize)', stdin=kept)).split()
+        if sum(map(int, sizes)) > OUTPUT_LIMIT // 2:
             raise Problem('Its files are too big for one pull request. Nothing was sent to GitHub.')
         difference = await self._output('diff', '--cached', '--text', '--irreversible-delete', '--no-ext-diff', '--no-textconv', '--no-color', 'HEAD')
         # The name of an empty file is in no line of the difference.

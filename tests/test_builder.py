@@ -329,6 +329,21 @@ async def test_a_key_in_the_report_is_not_kept_when_nothing_was_changed(place):
     assert 'key or a token' in job['results'][0]['text'] and 'ghp_' not in json.dumps(job)
 
 
+async def test_what_counts_is_the_size_that_is_sent(place, monkeypatch):
+    monkeypatch.setattr(module, 'OUTPUT_LIMIT', 20_000)
+    place.write('work.py', "pathlib.Path('.gitattributes').write_text('*.txt working-tree-encoding=UTF-16BE\\n'); pathlib.Path('app.txt').write_bytes(('漢' * 4000).encode('utf-16-be'))")
+    job = await carry_out(place)  # 8,000 bytes here, 12,000 for git
+    assert 'too big' in job['results'][0]['text'] and place.branches() == ['trunk']
+
+
+@pytest.mark.parametrize('work', ['', "pathlib.Path('app.txt').write_text('two')"])
+async def test_half_a_character_in_the_report_does_no_harm(place, work):
+    place.write('work.py', work)
+    place.answer({**REPORT, 'title': 'Fix \ud800 it\0', 'summary': 'Half \ud800', 'not_checked': '\udfff'})
+    job = await carry_out(place)
+    assert job['status'] == 'done' and job['not_checked'] == '?' and bool(job['results'][0].get('pull_request')) is bool(work)
+
+
 async def test_a_project_removed_while_the_commit_is_made_gets_nothing(place, monkeypatch):
     output = module._Copy._output
 
@@ -567,6 +582,9 @@ def test_no_agent_can_take_the_name_of_the_worker(tmp_path):
     ('alice/room-finder', 'fix bob/some-room-finder', False), ('alice/room-finder', 'fix some-room-finder', False), ('alice/room-finder', 'fix room-finder-old', False),
     ('alice/room-finder', 'fix alice/room-finder.', True), ('alice/room-finder', 'see github.com/alice/room-finder/issues/3', True),
     ('alice/room-finder', 'fix https://github.com/bob/other/tree/alice/room-finder', False), ('alice/room-finder', 'fix gitlab.com/alice/room-finder', False),
+    ('alice/room-finder', 'Fix https://example.com/~alice/room-finder', False), ('alice/room-finder', 'fix https://example.com/?x=alice/room-finder', False),
+    ('alice/room-finder', "fix (alice/room-finder's) search", True), ('alice/room-finder', 'fix https://github.com/alice/room-finder?tab=readme', True),
+    ('alice/room-finder', 'fix alice/room-finder: search', True), ('alice/room-finder', 'fix alice/room-finder-old', False),
     ('alice/room-finder', 'fix alice/room-finder/src', True), ('alice/room-finder', 'fix web/app.py in Room Finder. Thanks', True), ('alice/room-finder', 'fix alice/room-finder.git', True),
 ])
 def test_projects_are_found_as_people_write_them(repo, text, found):

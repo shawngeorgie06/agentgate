@@ -15,7 +15,7 @@ AgentGate repeats the job back and asks. Reply `go` or `cancel`; those need no `
 To set it up:
 
 1. Set up [iMessage](imessage.md).
-2. Have Claude Code 2.1.341 or newer, signed in with a Claude subscription, and [gh](https://cli.github.com) signed in to GitHub. AgentGate looks for both in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
+2. Have Claude Code 2.1.354 or newer, signed in with a Claude subscription, and [gh](https://cli.github.com) signed in to GitHub. AgentGate looks for both in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
 3. In **Jobs**, add the projects you want to text about, as `owner/name`. A job is possible for no other. On a Mac, it is not settled yet whether a command in the sandbox could open another app, which would then run outside it. Until this page says so, do not add a project that matters to you.
 
 A text is a job when it names one of those projects and is not a question, a lookup or part of an email draft. "Room Finder", "room-finder" and "RoomFinder" are the same project. With an owner in front, as in `owner/room-finder`, the owner must be the right one too, and the question shows both. "some-room-finder" is another project.

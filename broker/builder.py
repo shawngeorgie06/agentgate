@@ -46,7 +46,7 @@ KEY = (r'(?:gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|(?<![A-Za-z0-9
        r'|[sr]k_live_[A-Za-z0-9]{16})|-----BEGIN [A-Z ]*PRIVATE KEY-----)')
 SECRET, ADDED_SECRET = re.compile(KEY), re.compile(r'^\+.*' + KEY, re.MULTILINE)
 BRANCH = re.compile(r'(?!-)[^\x00-\x20\x7f]{1,255}')  # git has checked the rest; it must not read as an option
-OLDEST = 2, 1, 341  # Claude Code from before does not know every limit in settings()
+OLDEST = 2, 1, 354  # Claude Code from before does not know MODEL, or every limit in settings()
 ENDED_EARLY = 'AgentGate stopped before it could save how this job ended. Look on GitHub for a pull request or a branch whose name starts with agentgate/ before you text it again.'
 SIGN_IN = 'Claude Code is not signed in with your Claude subscription on this computer. Open Terminal, type claude, and sign in with /login. Then text the job again.'
 
@@ -151,7 +151,7 @@ class Builder:
         self._waiting = []  # (job_id, repo, task), oldest first
         self._arrived = asyncio.Event()
         self._working = None  # (job_id, asyncio task, repo) of the one that is going
-        self._said_go = {}  # job_id -> when the owner's go for it was sent
+        self._said_go = {}  # job_id -> when the owner's go for it was sent; kept, as a job can still be ending after its report
         self._starting = []  # [repo, why it was stopped, when the go was sent] of those that are being saved and not in line yet
         self._reported = set()
         self.pushed = ''  # what may be on GitHub already, if the job ends now
@@ -300,7 +300,6 @@ class Builder:
     def _report(self, job_id, outcome, text, *, link='', not_checked=''):
         if job_id not in self._reported:  # the first one counts
             self._reported.add(job_id)
-            self._said_go.pop(job_id, None)
             result = {'text': text.strip()[:TEXT_LIMIT] or 'No summary.', **({'pull_request': link} if link else {})}
             self._unsaved[job_id] = outcome, [result], not_checked.strip()[:TEXT_LIMIT]
 

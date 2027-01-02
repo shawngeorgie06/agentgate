@@ -68,7 +68,7 @@ def place(tmp_path):
     place.write = lambda name, value: (home / name).write_text(value if isinstance(value, str) else json.dumps(value))
     place.read = lambda name: json.loads((home / name).read_text())
     place.answer = lambda report=REPORT, **more: place.write('answer.json', {'is_error': False, 'modelUsage': {MODEL: {}}, 'structured_output': report, **more})
-    place.write('status.json', SIGNED_IN), place.write('version', '2.1.341 (Claude Code)'), place.answer()
+    place.write('status.json', SIGNED_IN), place.write('version', '2.1.354 (Claude Code)'), place.answer()
     place.write('work.py', "pathlib.Path('app.txt').write_text('two\\n')")
     place.write('link', f'https://github.com/{REPO}/pull/7'), place.write('gh-exit', '0')
     place.branches = lambda: git('branch', '--format=%(refname:short)', cwd=place.remote).split()
@@ -333,11 +333,11 @@ async def test_a_key_in_the_report_is_not_kept_when_nothing_was_changed(place):
     assert 'key or a token' in job['results'][0]['text'] and 'ghp_' not in json.dumps(job)
 
 
-@pytest.mark.parametrize('version', ['2.1.340 (Claude Code)', '1.9.999', 'hello', ''])
+@pytest.mark.parametrize('version', ['2.1.353 (Claude Code)', '1.9.999', 'hello', ''])
 async def test_an_old_claude_code_is_not_started(place, version):
     place.write('version', version)
     job = await carry_out(place)
-    assert '2.1.341 or newer' in job['results'][0]['text'] and not (place.home / 'call.json').exists()
+    assert '2.1.354 or newer' in job['results'][0]['text'] and not (place.home / 'call.json').exists()
 
 
 @pytest.mark.parametrize('name', ['release+next', '开发', 'a/b.c', 'release\u00a0candidate\u00a0', 'n' * 220])
@@ -503,6 +503,26 @@ async def test_a_stop_is_for_the_jobs_from_before_it(place):
     assert await place.builder.stop(sent=sent) == 1 and len(place.builder.busy()) == 1
     assert {job['title'][-5:]: job['status'] for job in place.jobs.all()} == {'early': 'stuck', ' late': 'working'}
     assert await place.builder.stop(sent=late + dt.timedelta(seconds=1)) == 1
+
+
+async def test_a_late_stop_leaves_a_newer_job_alone_while_its_report_is_saved(place, monkeypatch):
+    sent, go = (dt.datetime(2027, 1, 1, 12, minute, tzinfo=dt.timezone.utc) for minute in (1, 2))
+    saving, free, finish = threading.Event(), threading.Event(), place.jobs.finish
+
+    def slow(*arguments):
+        saving.set()
+        free.wait(5)
+        return finish(*arguments)
+    monkeypatch.setattr(place.jobs, 'finish', slow)
+    running = asyncio.create_task(place.builder.run())
+    try:
+        await place.builder.start(REPO, 'newer', go)
+        assert await asyncio.to_thread(saving.wait, 20)
+        assert await place.builder.stop(sent=sent) == 0
+    finally:
+        free.set()
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
 
 
 async def test_any_trouble_with_saving_is_tried_again(place, monkeypatch):

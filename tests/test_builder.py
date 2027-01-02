@@ -24,6 +24,8 @@ REPORT = {'finished': True, 'title': 'Fix the search', 'summary': 'The search wo
 CLAUDE = '''#!{python}
 import json, os, pathlib, subprocess, sys, time
 home = pathlib.Path(os.environ['HOME'])
+if sys.argv[1:] == ['--version']:
+    print((home / 'version').read_text()); sys.exit()
 if sys.argv[1:3] == ['auth', 'status']:
     print((home / 'status.json').read_text()); sys.exit()
 (home / 'call.json').write_text(json.dumps({{'argv': sys.argv[1:], 'env': dict(os.environ), 'cwd': os.getcwd(), 'prompt': sys.stdin.read(), 'pid': os.getpid()}}))
@@ -65,7 +67,7 @@ def place(tmp_path):
     place.write = lambda name, value: (home / name).write_text(value if isinstance(value, str) else json.dumps(value))
     place.read = lambda name: json.loads((home / name).read_text())
     place.answer = lambda report=REPORT, **more: place.write('answer.json', {'is_error': False, 'modelUsage': {MODEL: {}}, 'structured_output': report, **more})
-    place.write('status.json', SIGNED_IN), place.answer()
+    place.write('status.json', SIGNED_IN), place.write('version', '2.1.341 (Claude Code)'), place.answer()
     place.write('work.py', "pathlib.Path('app.txt').write_text('two\\n')")
     place.write('link', f'https://github.com/{REPO}/pull/7'), place.write('gh-exit', '0')
     place.branches = lambda: git('branch', '--format=%(refname:short)', cwd=place.remote).split()
@@ -327,6 +329,20 @@ async def test_a_key_in_the_report_is_not_kept_when_nothing_was_changed(place):
     place.answer({**REPORT, 'summary': 'Found ghp_' + 'a' * 36})
     job = await carry_out(place)
     assert 'key or a token' in job['results'][0]['text'] and 'ghp_' not in json.dumps(job)
+
+
+@pytest.mark.parametrize('version', ['2.1.340 (Claude Code)', '1.9.999', 'hello', ''])
+async def test_an_old_claude_code_is_not_started(place, version):
+    place.write('version', version)
+    job = await carry_out(place)
+    assert '2.1.341 or newer' in job['results'][0]['text'] and not (place.home / 'call.json').exists()
+
+
+@pytest.mark.parametrize('name', ['release+next', '开发', 'a/b.c'])
+async def test_the_main_branch_can_have_any_name(place, name):
+    git('branch', '-m', 'trunk', name, cwd=place.remote)
+    job = await carry_out(place)
+    assert job['status'] == 'done' and place.read('gh.json')['argv'][4:6] == ['--base', name]
 
 
 async def test_what_counts_is_the_size_that_is_sent(place, monkeypatch):

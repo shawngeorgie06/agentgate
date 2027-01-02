@@ -74,7 +74,7 @@ main()
 
 async def terminal_until(master, needle):
     text = b''
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(60):  # the agent's command has to start first, which takes long on a busy computer
         while needle not in text:
             if select.select([master], [], [], 0)[0]:
                 text += os.read(master, 4096)

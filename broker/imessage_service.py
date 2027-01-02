@@ -775,8 +775,8 @@ class IMessageService:
             for queue in (jobs, answers, stops):
                 while not queue.empty():
                     message_id, *_, claim = queue.get_nowait()
-                    if callable(claim):
-                        claim()
+                    if callable(claim):  # a text without "/agent" that had no turn yet, and no record either
+                        continue
                     self._ledger.mark_result(message_id, 'skipped')
 
     async def _read(self, bridge, chat_id, agent_id, identity, jobs, answers, stops):
@@ -797,6 +797,8 @@ class IMessageService:
                     stop = self._texted is not None and self._texted.stops(request)
                     (stops if stop else jobs).put_nowait((message_id, date, request, stop))
                 continue
+            if plain is not None and self._ledger.is_own(plain[3]):
+                continue  # before anything else, so that AgentGate can never approve or answer for the owner
             approval = parse_approval(event, chat_id)
             if approval is not None and self._approvals_on():
                 if not self._agent_active(agent_id):
@@ -812,7 +814,7 @@ class IMessageService:
                 if self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
                     answers.put_nowait((message_id, date, code, words))  # the jobs file may be busy, and an approval must not wait for it
                 continue
-            if plain is not None and approval is None and answer is None and plain[3].strip() and not self._ledger.may_be_own(plain[3], plain[2]):
+            if plain is not None and approval is None and answer is None and plain[3].strip() and self._ledger.surely_owners(plain[3], plain[2]):
                 if not self._agent_active(agent_id):
                     raise _Halt(ERR_REVOKED)
                 message_id, rowid, date, words = plain

@@ -211,4 +211,4 @@ These are the iMessage view controls:
 - The texting style keeps counts such as message length and capitalization, never message text.
 - Conversation memory is kept only in memory. Disabling or stopping iMessage clears it.
 - The settings file, `imessage.json` in your configuration directory, is owner-only.
-- AgentGate's own texts come back in the chat as if you had sent them. Before it sends one, it keeps a keyed digest of its letters and digits for 30 days, and never acts on a text that matches. Replies also never start with `/agent` and never consist of `go` or `cancel` alone.
+- AgentGate's own texts come back in the chat as if you had sent them. Before it sends one, it keeps a keyed digest of its letters and digits for 30 days, and never acts on a text that matches. That also holds for approvals and answers. Replies also never start with `/agent` and never consist of `go` or `cancel` alone.

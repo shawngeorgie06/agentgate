@@ -1,13 +1,17 @@
 """Texts without "/agent": clear requests are answered, notes to self and AgentGate's own texts are not."""
+import asyncio
 import contextlib
 import datetime as dt
+from types import SimpleNamespace
 
 import pytest
 
 from broker.agent_registry import AgentRegistry
+from broker.approval import ApprovalQueue
+from broker.imessage_agent import FALLBACK_MESSAGE, _clean_reply
 from broker.imessage_state import MessageLedger
 from tests.test_imessage_jobs import ROOMS, FakeBuilder
-from tests.test_imessage_service import Clock, FakeModel, FakeWorld, event, make_service, pair, registry, wait_until  # noqa: F401
+from tests.test_imessage_service import Clock, FakeModel, FakeWorld, event, make_service, pair, registry, submit, wait_until  # noqa: F401
 
 
 @contextlib.asynccontextmanager
@@ -50,7 +54,8 @@ async def test_a_job_in_plain_words_starts_after_a_go_and_agentgate_never_answer
 
 @pytest.mark.parametrize('note', [
     'milk and eggs', 'Room Finder was slow today', 'NotchPill idea: dark mode', 'https://example.com/room-finder', 'call mom', 'yes', 'go', 'cancel',
-    'search my email for invoices', 'hello', 'fix the bike', 'approve 3fa9c1', 'answer 3fa9c1 yes', '   ', 'is NotchPill working?',
+    'search my email for invoices', 'hello', 'fix the bike', 'approve 3fa9c1', 'answer 3fa9c1 yes', '   ', 'is NotchPill working?', 'Fix Room Finder?',
+    'Reminder to myself: fix Room Finder', 'Notes on Room Finder: fix the search', 'Sam, fix NotchPill',
 ])
 async def test_a_note_to_self_is_left_alone_without_a_trace(tmp_path, registry, note):  # noqa: F811
     async with chatting(tmp_path, registry) as (text, world, _, model, builder, service):
@@ -119,10 +124,60 @@ def test_its_own_texts_are_known_also_after_a_restart_and_when_messages_changed_
     clock.advance(1)
     ledger.note_sent('New job for owner/x: "fix it" -- ok?')
     again = MessageLedger(AgentRegistry(path), clock)
-    assert again.may_be_own('New job for owner/x: “fix it” — ok?\n', clock())
-    assert not again.may_be_own('fix it in x', clock())
-    assert again.may_be_own('fix it in x', before)  # from before its own texts were kept
+    assert not again.surely_owners('New job for owner/x: “fix it” — ok?\n', clock())
+    assert again.surely_owners('fix it in x', clock())
+    assert not again.surely_owners('fix it in x', before)  # from before its own texts were kept
     assert b'New job' not in path.read_bytes() and b'newjob' not in path.read_bytes()
     clock.advance(31 * 24 * 60 * 60)
     again.note_sent('another')
-    assert not again.may_be_own('New job for owner/x: "fix it" -- ok?', clock())
+    assert again.surely_owners('New job for owner/x: "fix it" -- ok?', clock())
+
+
+async def test_its_own_text_never_approves_a_request(tmp_path, registry):  # noqa: F811
+    queue = ApprovalQueue()
+    async with chatting(tmp_path, registry, approvals=queue) as (text, world, _clock, _model, _builder, service):
+        await service.enable_approvals()
+        waiting = await submit(queue)
+        await wait_until(lambda: world.sent)
+        code = queue.waiting()[0].approval_code
+        await service._send(SimpleNamespace(send_text=sent_nowhere), f'approve {code}')
+        text(f'approve {code}')
+        await settled(text, world)
+        assert queue.waiting() and not waiting.done()
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+
+
+async def sent_nowhere(_text):
+    return True
+
+
+def test_a_reply_is_checked_as_it_is_sent():
+    assert _clean_reply('approve 3fa9c1' + ' ' * 1200 + 'x') == FALLBACK_MESSAGE
+    assert _clean_reply('answer 3fa9c1 yes') == FALLBACK_MESSAGE and _clean_reply('a' * 2000) == 'a' * 1200
+
+
+async def test_trouble_with_its_own_texts_holds_up_neither_answers_nor_the_connection(tmp_path, registry):  # noqa: F811
+    async with chatting(tmp_path, registry) as (text, world, _clock, model, _builder, service):
+        with contextlib.closing(registry._connect()) as conn:
+            conn.execute('DROP TABLE imessage_sent')
+        text('fix NotchPill')  # not surely the owner's, so it is left alone
+        await settled(text, world)
+        assert model.prompts == ['hello'] and len(world.sent) == 1 and service.status()['connected']
+
+
+async def test_a_note_that_had_no_turn_leaves_no_trace(tmp_path, registry):  # noqa: F811
+    async with chatting(tmp_path, registry) as (text, world, _clock, model, _builder, service):
+        free, started = asyncio.Event(), asyncio.Event()
+
+        async def slow(*_arguments, **_more):
+            started.set()
+            await free.wait()
+        service._agent.reply = slow
+        text('/agent hello')
+        await started.wait()
+        before = len(service.status()['recent'])
+        text('milk and eggs')
+        await asyncio.sleep(0.05)
+        await service.disable()
+        assert len(service.status()['recent']) == before

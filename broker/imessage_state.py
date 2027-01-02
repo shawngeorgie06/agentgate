@@ -6,6 +6,7 @@ HMAC-SHA256 digest under a random key kept in a separate private 0600 file.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import hmac
@@ -89,6 +90,7 @@ def _load_or_create_key(path: Path) -> bytes:
 class MessageLedger:
     def __init__(self, registry: AgentRegistry, clock=_now):
         self._registry, self._clock = registry, clock
+        self._sent = {}  # what AgentGate sent since it started, in case the file cannot take it
         self._key = _load_or_create_key(Path(registry.path).parent / _KEY_FILE)
         conn = self._connect()
         try:
@@ -234,29 +236,38 @@ class MessageLedger:
         return self._digest("sent", "".join(filter(str.isalnum, text.casefold())))
 
     def note_sent(self, text: str) -> None:
-        """Before AgentGate sends a text, which comes back like one of the owner's."""
-        now = self._clock()
-        conn = self._connect()
+        """Before AgentGate sends a text, which comes back like one of the owner's. Trouble here never holds up the text."""
+        key, now = self._own_key(text), self._clock()
+        self._sent[key] = now
         try:
-            conn.execute("INSERT OR REPLACE INTO imessage_sent (text_key, sent_at) VALUES (?, ?)", (self._own_key(text), now.isoformat()))
-            conn.execute("DELETE FROM imessage_sent WHERE text_key != 'since' AND sent_at < ?", ((now - _KEEP_SENT).isoformat(),))
-        except sqlite3.Error:
-            raise MessageLedgerError("Could not record a text before sending it.") from None
-        finally:
-            conn.close()
+            with contextlib.closing(self._connect()) as conn:
+                conn.execute("INSERT OR REPLACE INTO imessage_sent (text_key, sent_at) VALUES (?, ?)", (key, now.isoformat()))
+                conn.execute("DELETE FROM imessage_sent WHERE text_key != 'since' AND sent_at < ?", ((now - _KEEP_SENT).isoformat(),))
+        except (sqlite3.Error, MessageLedgerError):
+            return  # it is known until AgentGate stops
+        self._sent = {key: sent for key, sent in self._sent.items() if sent >= now - _KEEP_SENT}
 
-    def may_be_own(self, text: str, date: dt.datetime) -> bool:
-        """Whether AgentGate may have written this text itself: it did, or the text is from before that was kept."""
-        conn = self._connect()
+    def is_own(self, text: str) -> bool | None:
+        """Whether AgentGate sent this text, or None when that cannot be read now."""
+        key = self._own_key(text)
+        if key in self._sent:
+            return True
         try:
-            since = conn.execute("SELECT sent_at FROM imessage_sent WHERE text_key='since'").fetchone()
+            with contextlib.closing(self._connect()) as conn:
+                return conn.execute("SELECT 1 FROM imessage_sent WHERE text_key=?", (key,)).fetchone() is not None
+        except (sqlite3.Error, MessageLedgerError):
+            return None
+
+    def surely_owners(self, text: str, date: dt.datetime) -> bool:
+        """Whether the owner wrote this text: AgentGate did not, and it is from after AgentGate began to keep track of that."""
+        try:
+            with contextlib.closing(self._connect()) as conn:
+                since = conn.execute("SELECT sent_at FROM imessage_sent WHERE text_key='since'").fetchone()
             if since is None or not _aware(date) or date <= dt.datetime.fromisoformat(since["sent_at"]):
-                return True
-            return conn.execute("SELECT 1 FROM imessage_sent WHERE text_key=?", (self._own_key(text),)).fetchone() is not None
-        except (sqlite3.Error, ValueError, TypeError):
-            raise MessageLedgerError("Could not read which texts are AgentGate's own.") from None
-        finally:
-            conn.close()
+                return False
+        except (sqlite3.Error, MessageLedgerError, ValueError, TypeError):
+            return False
+        return self.is_own(text) is False
 
     def mark_attempted(self, message_id: str) -> bool:
         if not _text(message_id):

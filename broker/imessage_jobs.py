@@ -22,10 +22,12 @@ _ASKS = re.compile(_LEAD + r'(?:what|how|why|who|whose|when|where|which|is|are|a
                    r'show|list|read|open|get|find|search|look\s+(?:up|for|at)|summari[sz]e|tell|explain|describe|compare|remind|know|think|give\s+me|e-?mails?)\b', re.IGNORECASE)
 # 'Can you fix it?' asks for work. Any other question mark at the end does not.
 _WORK_ASKED = re.compile(r'\s*(?:(?:hey|hi|ok|okay|please|pls)[\s,]+)*(?:can|could|would|will)\s+(?:you|u)\b', re.IGNORECASE)
-# Without "/agent", a text that names a project is work on it only when it says what to do. Anything else can be a note to self.
-_WORK = re.compile(_LEAD + r"""(?:[^.!?\n]{1,60}?[,:]\s*(?:please\s+)?)?(?:add|fix|change|update|make|build|create|implement|remove|delete|rename|move|
-    improve|clean\s+up|refactor|rewrite|write|replace|upgrade|bump|test|translate|document|speed\s+up|simplify|convert|redesign|restyle|polish|
-    prepare|set\s+up|investigate|work\s+on|turn)\b""".replace('\n    ', ''), re.IGNORECASE)
+# Without "/agent", a text is work on a project only when it says what to do. Anything else can be a note to self.
+_WORK = re.compile(_LEAD + r'(?:add|fix|change|update|make|build|create|implement|remove|delete|rename|move|improve|clean\s+up|refactor|rewrite|write|'
+                   r'replace|upgrade|bump|test|translate|document|speed\s+up|simplify|convert|redesign|restyle|polish|prepare|set\s+up|investigate|'
+                   r'work\s+on|turn)\b', re.IGNORECASE)
+_FIRST = re.compile(_LEAD + r'(?:(?:in|on|for)\s+)?(?:(?:the|my)\s+)?(?P<project>[^,:\n]{1,140}?)(?:\s+(?:app|project|repo))?\s*[,:]\s*(?P<work>.+)',
+                    re.IGNORECASE | re.DOTALL)  # 'In Room Finder, fix …' and 'NotchPill: make …'
 ASKED_FOR = dt.timedelta(minutes=15)
 TEXTS_KEPT = 1000
 TASK_LIMIT = 1000  # shown in full before the go
@@ -53,6 +55,16 @@ def is_cancel(text: str) -> bool:
 
 def is_stop(text: str) -> bool:
     return STOP_ALL.fullmatch(_plain(text)) is not None
+
+
+def _not_work(text: str) -> bool:
+    """A question, a lookup or a draft, which are for the assistant."""
+    return bool(text.rstrip().endswith('?') and not _WORK_ASKED.match(text) or DRAFT_COMMAND.match(text.strip()) or _ASKS.match(text)
+                or plain_plan(text) or calendar_plan(text))
+
+
+def _letters(text: str) -> str:
+    return ''.join(filter(str.isalnum, text.casefold()))
 
 
 class _Asked(NamedTuple):
@@ -100,7 +112,14 @@ class TextedJobs:
 
     def plainly_asked(self, text: str) -> bool:
         """Whether a text without "/agent" is clearly a job for a project."""
-        return _WORK.match(text) is not None and bool(self._builder.named_in(text))
+        if _not_work(text):
+            return False
+        first = _FIRST.fullmatch(text)
+        if first and any(_letters(first['project']) in (_letters(repo), _letters(repo.partition('/')[2])) for repo in self._builder.named_in(first['project'])):
+            text_of_work = first['work']
+        else:
+            text_of_work = text
+        return _WORK.match(text_of_work) is not None and bool(self._builder.named_in(text))
 
     def about_something_older(self, words: str, sent: dt.datetime) -> bool:
         """A go from before the open question, or a cancel from before its job, says nothing about it, and it stays open."""
@@ -147,9 +166,7 @@ class TextedJobs:
             if not count and self._builder.going():
                 return OLD_STOP
             return ('No job was going.' if not count else 'Stopped.' if count == 1 else f'Stopped {count} jobs.')
-        if request.rstrip().endswith('?') and not _WORK_ASKED.match(request):
-            return None
-        if drafting or DRAFT_COMMAND.match(request.strip()) or _ASKS.match(request) or plain_plan(request) or calendar_plan(request):
+        if drafting or _not_work(request):
             return None
         repos = self._builder.named_in(request)
         if not repos:

@@ -123,11 +123,11 @@ def _with_waiting(text) -> str:
 
 
 def _clean_reply(answer) -> str:
-    text = answer.strip() if isinstance(answer, str) else ''
+    text = answer.strip()[:REPLY_LIMIT].strip() if isinstance(answer, str) else ''  # what is sent is what is checked
     # A reply sent from the self-chat would read back as the owner's decision or answer, so never send one.
     if not text or text.lower().startswith('/agent') or APPROVAL_REPLY.fullmatch(text) or JOB_ANSWER.fullmatch(text):
         return FALLBACK_MESSAGE
-    return text[:REPLY_LIMIT]
+    return text
 
 
 class MessageAgent:

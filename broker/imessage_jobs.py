@@ -103,7 +103,7 @@ class TextedJobs:
         return sent <= self._asked.requested or is_go(words) and any(text == self._asked.question and sent <= when for when, text, _ in self._texts)
 
     def _cancelled_since(self, sent: dt.datetime) -> bool:
-        """The owner can think better of it while a job or a go waits for its turn."""
+        """The owner can think better of it while a job or a go waits for its turn. A cancel that may have been for a draft counts too: better nothing than unwanted work."""
         return any(when > sent and (is_cancel(text) or is_stop(text)) for when, text, _ in self._texts)
 
     def _follows(self, question: str, sent: dt.datetime) -> bool:

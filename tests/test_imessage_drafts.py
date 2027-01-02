@@ -342,6 +342,39 @@ async def test_date_is_dropped_only_as_a_last_resort():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('start, rest', [('draft a', 'replying guide'), ('cancel', ' the trip and say so')])
+async def test_a_text_too_long_to_see_whole_is_no_command_it_does_not_hold(start, rest):
+    agent = make_agent(DraftTools(), DraftModel())
+    await agent.reply('reader', lambda: True, 'Draft a reply to Taylor')
+    open_draft = agent._draft
+    shown = 'reply' if rest.startswith('reply') else ''
+    text = start + ' ' * (2000 - len(start) - len(shown)) + rest
+    assert text[:2000].split() == [*start.split(), *shown.split()]
+    await agent.reply('reader', lambda: True, text)
+    assert agent._draft in (open_draft, None) and len(open_draft.content) == 1  # it was taken as what the reply should say
+
+
+@pytest.mark.asyncio
+async def test_cancel_and_yes_count_with_any_number_of_spaces():
+    tools = DraftTools(lambda query: [] if 'after:' in query else [{'id': 'email-1'}])
+    agent = make_agent(tools, DraftModel())
+    await agent.reply('reader', lambda: True, 'Draft a reply to Taylor from yesterday')
+    await agent.reply('reader', lambda: True, 'yes' + ' ' * 2100 + '!')
+    assert agent._draft.message_id == 'email-1'
+    assert 'Nothing was created' in await agent.reply('reader', lambda: True, 'cancel' + ' ' * 2100 + '!')
+    assert agent._draft is None and not tools.created
+
+
+@pytest.mark.asyncio
+async def test_a_text_too_long_to_see_whole_confirms_nothing():
+    tools = DraftTools(lambda query: [] if 'after:' in query else [{'id': 'email-1'}])
+    agent = make_agent(tools, DraftModel())
+    assert 'did not find an exact match' in await agent.reply('reader', lambda: True, 'Draft a reply to Taylor from yesterday')
+    await agent.reply('reader', lambda: True, 'yes' + ' ' * 2000 + 'terday I was away')
+    assert agent._draft.message_id is None and not tools.created
+
+
+@pytest.mark.asyncio
 async def test_cancel_and_idle_timeout_forget_the_draft():
     tools, model = DraftTools(), DraftModel()
     agent = make_agent(tools, model)

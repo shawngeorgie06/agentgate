@@ -14,10 +14,11 @@ import os
 import secrets
 import sqlite3
 import sys
+from functools import partial
 from pathlib import Path
 
 from broker.apple_model import AppleModel
-from broker.imessage_agent import MessageAgent
+from broker.imessage_agent import MessageAgent, asks_for_draft
 from broker.imessage_approval_text import announcement
 from broker.imessage_bridge import MessagesBridge, MessagesBridgeError, is_self_chat, verify_helper
 from broker.imessage_commands import HOURLY_APPROVALS, CommandLimiter, Conversation, RecentIds, parse_answer, parse_approval, parse_command, parse_plain, visible_text
@@ -29,12 +30,14 @@ from broker.imessage_settings import (
 )
 from broker.imessage_state import MessageLedger, MessageLedgerError
 from broker.imessage_style import MIN_MESSAGES, TextingStyle
+from broker.imessage_understand import calendar_plan, plain_plan
 from broker.jobs import JobError, daytime, quoted, to_the_end
 
 PAIRING_POLL_SECONDS = 2.0
 SUMMARY_SECONDS = 15.0
 APPROVAL_POLL_SECONDS = 2.0  # a new request is announced at once; this finds what could not be then
 WORKING_AFTER_SECONDS = 4.0
+QUESTION_SECONDS, QUESTION_TRIES = 5.0, 50  # how long a go waits for AgentGate's question to appear in the chat
 APPROVAL_TRACK_LIMIT = 256
 APPROVAL_ANNOUNCE_LIMIT = 5  # undecided requests announced at once
 PAIRING_TTL = dt.timedelta(minutes=10)
@@ -45,6 +48,8 @@ RETRY_CAP_SECONDS = 300.0
 MODEL_TTL = dt.timedelta(seconds=60)
 STABLE_AFTER = dt.timedelta(seconds=60)
 RECENT_LIMIT = 20
+PLAIN_LIMIT = 300  # a plain question is short, and must be answered as it was recognised
+PLAIN_FOR = dt.timedelta(hours=1)  # an older text without "/agent" came back from history, or has been waiting too long
 STYLE_FILE = 'imessage-style.json'
 PAIRED_CONFIRMATION = 'AgentGate paired.'
 RATE_NOTICE = 'AgentGate has answered as many texts as it may in an hour. Please try again later.'
@@ -210,7 +215,7 @@ class IMessageService:
         self._registry = registry
         self._imsg_path = Path(imsg_path).expanduser().absolute()
         self._model_helper_path = Path(model_helper_path).expanduser().absolute()
-        self._ledger = MessageLedger(registry)
+        self._ledger = MessageLedger(registry, clock or _utcnow)
         self._bridge_factory = bridge_factory or self._default_bridge
         if model is None:
             model = AsyncAppleModel(AppleModel(self._model_helper_path))
@@ -227,6 +232,7 @@ class IMessageService:
         self._forget_requests()
         self._cursor = 0
         self._clock = clock or _utcnow
+        self._draft_since = None  # when the text that opened the draft was sent
         self._texted = TextedJobs(builder, self._clock) if builder is not None else None
         self._limiter = CommandLimiter()
         self._answer_limiter = CommandLimiter()
@@ -517,7 +523,7 @@ class IMessageService:
         bridge = self._bridge_factory(chat_id)
         try:
             await bridge.start()
-            await bridge.send_text(PAIRED_CONFIRMATION)
+            await self._send(bridge, PAIRED_CONFIRMATION)
         except MessagesBridgeError:
             pass
         finally:
@@ -770,7 +776,10 @@ class IMessageService:
             # Commands claimed but never started are skipped, not replayed, so a torn-down loop cannot answer late.
             for queue in (jobs, answers, stops):
                 while not queue.empty():
-                    self._ledger.mark_result(queue.get_nowait()[0], 'skipped')
+                    message_id, *_, claim = queue.get_nowait()
+                    if callable(claim):  # a text without "/agent" that had no turn yet, and no record either
+                        continue
+                    self._ledger.mark_result(message_id, 'skipped')
 
     async def _read(self, bridge, chat_id, agent_id, identity, jobs, answers, stops):
         async for event in bridge.messages():
@@ -790,15 +799,8 @@ class IMessageService:
                     stop = self._texted is not None and self._texted.stops(request)
                     (stops if stop else jobs).put_nowait((message_id, date, request, stop))
                 continue
-            # Only these words, and only while AgentGate has asked. Its own texts never consist of them.
-            if (plain is not None and self._texted is not None and (is_go(plain[3]) or is_cancel(plain[3]))
-                    and self._texted.asking(plain[2])):
-                if not self._agent_active(agent_id):
-                    raise _Halt(ERR_REVOKED)
-                message_id, rowid, date, words = plain
-                if self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
-                    jobs.put_nowait((message_id, date, words, True))
-                continue
+            if plain is not None and self._ledger.is_own(plain[3]):
+                continue  # before anything else, so that AgentGate can never approve or answer for the owner
             approval = parse_approval(event, chat_id)
             if approval is not None and self._approvals_on():
                 if not self._agent_active(agent_id):
@@ -813,6 +815,17 @@ class IMessageService:
                 message_id, rowid, date, code, words = answer
                 if self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
                     answers.put_nowait((message_id, date, code, words))  # the jobs file may be busy, and an approval must not wait for it
+                continue
+            if plain is not None and approval is None and answer is None and plain[3].strip() and self._from_owner(plain[3], plain[2]):
+                message_id, rowid, date, words = plain
+                claim = partial(self._ledger.claim, str(chat_id), message_id, date, rowid, database_id=identity)
+                if self._texted is not None and self._texted.stops(words) and self._fresh(date):
+                    if not self._agent_active(agent_id):
+                        raise _Halt(ERR_REVOKED)
+                    if claim():
+                        stops.put_nowait((message_id, date, words, True))
+                else:  # what it means can depend on the texts before it, so that is for its turn
+                    jobs.put_nowait((message_id, date, words, False, claim))
 
     async def _save_answers(self, bridge, agent_id, answers):
         """Save the owner's answers to questions of jobs. An answer is only text for the agent and approves nothing."""
@@ -846,7 +859,7 @@ class IMessageService:
                         continue
                     reply = f'Saved your answer for {quoted(title, 80)}.'
             try:
-                await bridge.send_text(reply)
+                await self._send(bridge, reply)
             except MessagesBridgeError as error:
                 self._ledger.mark_result(message_id, 'failed')
                 if error.code in RESTART_CODES:
@@ -875,7 +888,56 @@ class IMessageService:
         while True:
             await self._command(bridge, agent_id, *await jobs.get())
 
-    async def _command(self, bridge, agent_id, message_id, sent, request, only_jobs):
+    async def _send(self, bridge, text):
+        """Everything AgentGate texts goes out here, so that it knows its own words when they come back."""
+        saving = asyncio.create_task(asyncio.to_thread(self._ledger.save_sent, self._ledger.note_sent(text)))
+        self._saving.add(saving)  # at the same time, as a busy file must not hold up a request for approval
+        saving.add_done_callback(self._saved)
+        await bridge.send_text(text)
+
+    def _from_owner(self, text, sent):
+        """Whether AgentGate did not send this. A go, a cancel or a stop is only about what is open since this start, and what
+        AgentGate sent since then is known without the file. So those work when the file does not."""
+        return self._ledger.surely_owners(text, sent) or not self._ledger.is_own(text) and (is_go(text) or is_cancel(text) or is_stop(text))
+
+    def _fresh(self, sent):
+        return sent > self._clock() - PLAIN_FOR
+
+    def _for_assistant(self, text, sent):
+        """Whether a text without "/agent" is clearly a request, or goes on with an open draft. Anything else can be a note to self."""
+        if not self._ledger.surely_owners(text, sent):
+            return False  # let through for jobs only, see _from_owner
+        drafting = self._agent.drafting() and self._draft_since is not None
+        if drafting and sent > self._draft_since:
+            return True
+        # One that was sent before the open draft only arrived late, and does not replace it.
+        return bool(asks_for_draft(text) and not drafting or len(text) <= PLAIN_LIMIT and (plain_plan(text) or calendar_plan(text)))
+
+    def _plainly_asked(self, text, sent):
+        if self._texted is not None and self._texted.may_answer(text, sent, drafting=self._agent.drafting()):
+            return True
+        if not self._fresh(sent):
+            return False
+        if self._for_assistant(text, sent):
+            return True
+        if self._texted is None:
+            return False
+        # With a draft open, a job from before it is not taken up, and only a job that is going can be stopped.
+        return self._texted.stops(text) if self._agent.drafting() else is_stop(text) or self._texted.plainly_asked(text)
+
+    async def _command(self, bridge, agent_id, message_id, sent, request, only_jobs, claim=None):
+        """``claim`` comes with a text without "/agent". A note to self is left alone, without a trace."""
+        if claim is not None:
+            for _ in range(QUESTION_TRIES):
+                if self._texted is None or not self._texted.awaits_question(request):
+                    break
+                await asyncio.sleep(QUESTION_SECONDS / QUESTION_TRIES)
+            if not self._plainly_asked(request, sent):  # before anything that can fail, as a note must not do harm
+                return
+            if not self._agent_active(agent_id):
+                raise _Halt(ERR_REVOKED)
+            if not claim():
+                return
         verdict = 'accept' if self._texted is not None and self._texted.stops(request) else self._limiter.admit(self._clock())
         if verdict != 'accept':
             if verdict == 'notify':
@@ -888,9 +950,10 @@ class IMessageService:
             if reply is not None:
                 await self._answer_command(bridge, message_id, reply)
                 return
-        if only_jobs:  # a second "go", one that came too late, or a stop for a job that just ended: nothing for the assistant
+        if only_jobs or claim is not None and not self._for_assistant(request, sent):  # a second "go", one that came too late, or a stop for a job that just ended: nothing for the assistant
             self._ledger.mark_result(message_id, 'skipped')
             return
+        open_since = self._draft_since if self._agent.drafting() else None
         self._style.observe(request)
         history = self._conversation.text(self._clock())
         command_task = asyncio.current_task()
@@ -905,6 +968,8 @@ class IMessageService:
             raise
         ready.set()
         await working  # one that is being sent goes out before the answer
+        if asks_for_draft(request) or not self._agent.drafting():
+            self._draft_since = max(sent, open_since or sent) if self._agent.drafting() else None
         if await self._answer_command(bridge, message_id, reply):
             self._conversation.add(request, self._agent.history_note or reply, self._clock())
 
@@ -912,7 +977,7 @@ class IMessageService:
         if is_go(reply) or is_cancel(reply) or is_stop(reply):  # it comes back as a text from the owner, and must not be taken for one
             reply = f'AgentGate says: {reply}'
         try:
-            await bridge.send_text(reply)
+            await self._send(bridge, reply)
         except MessagesBridgeError as error:
             # Never resend automatically: the send may or may not have reached the chat.
             self._ledger.mark_result(message_id, 'failed')
@@ -968,7 +1033,7 @@ class IMessageService:
             self._attempted_requests.add(pending.request_id)
             text, approvable = announcement(pending, visible_text(pending.agent))
             try:
-                await bridge.send_text(text)
+                await self._send(bridge, text)
             except MessagesBridgeError as error:
                 # Like the reply paths: a blocked or uncertain send restarts the helper. Never resend the announcement.
                 if error.code in RESTART_CODES:
@@ -995,7 +1060,7 @@ class IMessageService:
             return
         # No await before the send: a switch turned off after this point comes too late for this text.
         try:
-            await bridge.send_text(text)
+            await self._send(bridge, text)
         except MessagesBridgeError as error:
             if error.code in RESTART_CODES:
                 await self._restart_when_quiet()
@@ -1053,7 +1118,7 @@ class IMessageService:
             self._audit_operator(pending.credential, 'imessage-approval', 'approved' if approved else 'denied')
             reply = APPROVED_REPLY if approved else DENIED_REPLY
         try:
-            await bridge.send_text(reply)
+            await self._send(bridge, reply)
         except MessagesBridgeError as error:
             self._ledger.mark_result(message_id, 'failed')
             if error.code in RESTART_CODES:
@@ -1063,6 +1128,6 @@ class IMessageService:
 
     async def _notify(self, bridge, text):
         try:
-            await bridge.send_text(text)
+            await self._send(bridge, text)
         except MessagesBridgeError:
             pass

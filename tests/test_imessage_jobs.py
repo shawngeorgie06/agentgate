@@ -5,7 +5,7 @@ import itertools
 import pytest
 
 from broker.approval import ApprovalQueue
-from broker.imessage_jobs import BETWEEN, CANCELLED, LATE_JOB, OLD_STOP, TextedJobs
+from broker.imessage_jobs import BETWEEN, CANCELLED, LATE_JOB, NOT_SEEN, OLD_STOP, TextedJobs
 from broker.jobs import JobError
 from tests.test_imessage_service import SELF_CHAT, Clock, FakeModel, FakeWorld, event, make_service, pair, wait_until
 from tests.test_imessage_service import fast_timers, registry  # noqa: F401
@@ -178,7 +178,7 @@ async def test_asking_for_work_is_a_job(texted, clock, text):
 
 async def test_a_question_that_did_not_arrive_cannot_be_answered(texted, clock):
     await reply(texted, clock, 'Fix Room Finder', arrives=False)
-    assert await reply(texted, clock, 'go') == BETWEEN and texted._builder.started == []
+    assert await reply(texted, clock, 'go') == NOT_SEEN and texted._builder.started == []
 
 
 async def test_a_go_sent_before_the_question_arrived_is_not_taken(texted, clock):
@@ -229,7 +229,7 @@ async def test_a_go_for_an_equal_question_from_before_is_not_taken(texted, clock
     texted.seen(asked, clock(), str(next(IDS)))
     again = await texted.reply('Fix Room Finder', second, drafting=False, texts_on=True)  # this question never arrives
     clock.advance(1)
-    assert again != asked and await say(texted, 'go', clock()) == BETWEEN and texted._builder.started == []
+    assert again != asked and await say(texted, 'go', clock()) == NOT_SEEN and texted._builder.started == []
 
 
 async def test_a_copy_of_the_question_is_not_the_question(texted, clock):
@@ -428,7 +428,7 @@ async def test_over_messages_a_bare_go_counts_only_when_it_was_asked_for(tmp_pat
     world.sent.clear()
     try:
         world.queue.put_nowait(event(clock, 600, 'go'))
-        world.queue.put_nowait(event(clock, 601, 'Fix Room Finder'))  # a note to self
+        world.queue.put_nowait(event(clock, 601, 'Room Finder was slow today'))  # a note to self
         world.queue.put_nowait(event(clock, 602, '/agent Fix Room Finder'))
         await wait_until(lambda: len(world.sent) == 1)
         assert '“go”' in world.sent[0][1]

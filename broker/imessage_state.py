@@ -6,6 +6,7 @@ HMAC-SHA256 digest under a random key kept in a separate private 0600 file.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import hmac
@@ -20,6 +21,8 @@ from broker.agent_registry import AgentRegistry, AgentRegistryError
 
 _KEY_BYTES = 32
 _KEY_FILE = "imessage-ledger.key"
+_SENT_FILE = "imessage-sent.sqlite3"
+_KEEP_SENT = dt.timedelta(days=30)
 _RESULT_STATUSES = frozenset({"sent", "failed", "skipped"})
 
 
@@ -85,9 +88,17 @@ def _load_or_create_key(path: Path) -> bytes:
             os.close(fd)
 
 
+class _SentFile(AgentRegistry):
+    """A private file of its own, so that saving a sent text never holds up the claim of an approval."""
+
+    def _initialize(self):
+        pass
+
+
 class MessageLedger:
-    def __init__(self, registry: AgentRegistry):
-        self._registry = registry
+    def __init__(self, registry: AgentRegistry, clock=_now):
+        self._registry, self._clock = registry, clock
+        self._sent, self._sent_since = {}, None  # what AgentGate sent, and since when it keeps track of that
         self._key = _load_or_create_key(Path(registry.path).parent / _KEY_FILE)
         conn = self._connect()
         try:
@@ -110,6 +121,23 @@ class MessageLedger:
             raise MessageLedgerError("Could not initialize the iMessage ledger.") from None
         finally:
             conn.close()
+
+        try:
+            self._sent_file = _SentFile(Path(registry.path).with_name(_SENT_FILE))
+            with contextlib.closing(self._sent_file._connect()) as conn:
+                conn.execute("""CREATE TABLE IF NOT EXISTS imessage_sent (
+                    text_key TEXT PRIMARY KEY,
+                    sent_at TEXT NOT NULL
+                )""")
+                # When AgentGate began to keep track of its own texts. What is in the chat from before can be its own.
+                conn.execute("INSERT OR IGNORE INTO imessage_sent (text_key, sent_at) VALUES ('since', ?)", (clock().isoformat(),))
+                sent = {row["text_key"]: dt.datetime.fromisoformat(row["sent_at"]) for row in conn.execute("SELECT text_key, sent_at FROM imessage_sent")}
+                if not all(map(_aware, sent.values())):  # before old ones are deleted: a damaged one may be recent
+                    raise ValueError("A time without a zone cannot be compared later.")
+                conn.execute("DELETE FROM imessage_sent WHERE text_key != 'since' AND sent_at < ?", ((clock() - _KEEP_SENT).isoformat(),))
+            self._sent_since, self._sent = sent.pop("since"), sent
+        except (OSError, sqlite3.Error, AgentRegistryError, ValueError, TypeError, KeyError):
+            pass  # texts without "/agent" are then left alone, and everything else works
 
     def _connect(self) -> sqlite3.Connection:
         try:
@@ -221,6 +249,36 @@ class MessageLedger:
             raise MessageLedgerError("Could not record the iMessage claim.") from None
         finally:
             conn.close()
+
+    def _own_key(self, text: str) -> str:
+        """By letters and digits only: Messages may change quotes, spaces and dashes on the way."""
+        return self._digest("sent", "".join(filter(str.isalnum, text.casefold())))
+
+    def note_sent(self, text: str) -> str:
+        """Before AgentGate sends a text, which comes back like one of the owner's. Returns the key for save_sent."""
+        key, now = self._own_key(text), self._clock()
+        self._sent = {known: sent for known, sent in self._sent.items() if sent >= now - _KEEP_SENT} | {key: now}
+        return key
+
+    def save_sent(self, key: str) -> None:
+        """For after a restart. The file can be busy for a while, so this belongs in a thread, and trouble ends nothing."""
+        now = self._clock()
+        if self._sent_since is None:
+            return  # the file could not be used at the start
+        try:
+            with contextlib.closing(self._sent_file._connect()) as conn:
+                conn.execute("INSERT OR REPLACE INTO imessage_sent (text_key, sent_at) VALUES (?, ?)", (key, now.isoformat()))
+                conn.execute("DELETE FROM imessage_sent WHERE text_key != 'since' AND sent_at < ?", ((now - _KEEP_SENT).isoformat(),))
+        except (OSError, sqlite3.Error, AgentRegistryError):
+            pass
+
+    def is_own(self, text: str) -> bool:
+        sent = self._sent.get(self._own_key(text))
+        return sent is not None and sent >= self._clock() - _KEEP_SENT
+
+    def surely_owners(self, text: str, date: dt.datetime) -> bool:
+        """Whether the owner wrote this text: AgentGate did not, and it is from after AgentGate began to keep track of that."""
+        return self._sent_since is not None and _aware(date) and date > self._sent_since and not self.is_own(text)
 
     def mark_attempted(self, message_id: str) -> bool:
         if not _text(message_id):

@@ -81,7 +81,7 @@ export async function renderIMessage(container, api) {
   const heading = element('div', undefined, 'section-heading');
   const refreshButton = button('Refresh', '', () => load());
   heading.append(element('h2', 'iMessage'), refreshButton);
-  const intro = element('p', 'Message yourself in Messages to ask an enrolled agent for help. Commands must start with "/agent ". The assistant can read email, GitHub and your calendar, and create email reply drafts. Review drafts and initiate sending in AgentGate; sending always requires explicit approval.', 'hint');
+  const intro = element('p', 'Message yourself in Messages to ask an enrolled agent for help. Clear requests work in plain words; with "/agent " in front, anything does. The assistant can read email, GitHub and your calendar, and create email reply drafts. Review drafts and initiate sending in AgentGate; sending always requires explicit approval.', 'hint');
   const message = element('p', '', 'imessage-message');
   message.setAttribute('role', 'status');
   message.hidden = true;
@@ -316,8 +316,8 @@ export async function renderIMessage(container, api) {
     head.append(element('h3', status.enabled ? `Acting as ${name}` : `Paired with ${name}`), element('span', state, 'pill'));
     card.append(head);
     card.append(element('p', status.enabled
-      ? 'Only messages you send to yourself that start with "/agent " are answered.'
-      : 'iMessage is off. Turn it on to let the agent answer your "/agent " commands.', 'hint'));
+      ? 'Answered: clear requests you text yourself, and anything that starts with "/agent ". Other notes are left alone.'
+      : 'iMessage is off. Turn it on to let the agent answer your texts to yourself.', 'hint'));
 
     const actions = element('div', undefined, 'actions');
     const toggle = status.enabled
@@ -377,7 +377,7 @@ export async function renderIMessage(container, api) {
     section.append(element('h4', 'Texting style'));
     const count = Number.isInteger(style?.messages) ? style.messages : 0;
     const needed = Number.isInteger(style?.needed) ? style.needed : 5;
-    let text = 'Replies will start sounding like you after a few "/agent" messages.';
+    let text = 'Replies will start sounding like you after a few requests.';
     if (count > 0 && style.learning) text = `Learning how you text: ${count} of ${needed} messages so far.`;
     else if (count > 0) text = `Replies match how you text, learned from ${count} of your messages.`;
     section.append(element('p', text, 'hint'));

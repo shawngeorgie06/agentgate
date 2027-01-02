@@ -27,6 +27,7 @@ from broker.helper_env import minimal_helper_env
 MAX_LINE_BYTES = 1024 * 1024
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_TEXT_CHARS = 4000
+CUT_MARK = '⋯'
 MAX_SENDER_CHARS = 320
 MAX_GUID_CHARS = 256
 MAX_EVENTS = 256
@@ -197,6 +198,20 @@ def _normalize_chat(value, chat_id):
             'last_addressed_handle': addressed}
 
 
+def _fitted(text):
+    """A long text without needless spaces or signs at its end, so that they push nothing out of it. If it is still too long, a mark keeps
+    its beginning from passing for a whole text, such as a command or an approval. Only then it is over the limit."""
+    if len(text) <= MAX_TEXT_CHARS:
+        return text
+    # Two of each run stay as they are, also at the start: an indented or differently spaced '/agent' is no command.
+    text = re.sub(r'\n\s+', '\n', re.sub(r'([^\S\n]{2})[^\S\n]+', r'\1', text))
+    end = len(text)
+    while end and (text[end - 1].isspace() or text[end - 1] in '.!'):
+        end -= 1
+    text = text[:end + 10]  # some are kept too: 'approve CODE!' is no approval
+    return text if len(text) <= MAX_TEXT_CHARS else text[:MAX_TEXT_CHARS] + CUT_MARK
+
+
 def _normalize_message(message, paired_chat_id):
     """Return a safe incoming-message dict, or None for anything malformed or off-chat."""
     if not isinstance(message, dict):
@@ -231,7 +246,7 @@ def _normalize_message(message, paired_chat_id):
         'guid': guid,
         'rowid': rowid,
         'date': date,
-        'text': text[:MAX_TEXT_CHARS],
+        'text': _fitted(text),
         'is_from_me': is_from_me,
         'is_group': is_group,
         'sender': sender[:MAX_SENDER_CHARS],

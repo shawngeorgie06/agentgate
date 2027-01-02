@@ -78,6 +78,18 @@ def _bounded(value, limit: int) -> str:
     return value[:limit] if isinstance(value, str) else ''
 
 
+def as_seen(text) -> str:
+    """What the assistant sees of a text. A longer one is not cut inside a word, which could make another word of it,
+    unless it is all one word."""
+    seen = _bounded(text, PROMPT_LIMIT)
+    return re.sub(r'(?<=\W)\w+$', '', seen) if seen != text and re.match(r'\w', text[PROMPT_LIMIT:]) else seen
+
+
+def asks_for_draft(text) -> bool:
+    """The one way to tell, for the assistant and for who passes texts to it."""
+    return DRAFT_COMMAND.match(as_seen(text).strip()) is not None
+
+
 def _active(identity_guard) -> bool:
     if not callable(identity_guard):
         return False
@@ -123,11 +135,11 @@ def _with_waiting(text) -> str:
 
 
 def _clean_reply(answer) -> str:
-    text = answer.strip() if isinstance(answer, str) else ''
+    text = answer.strip()[:REPLY_LIMIT].strip() if isinstance(answer, str) else ''  # what is sent is what is checked
     # A reply sent from the self-chat would read back as the owner's decision or answer, so never send one.
     if not text or text.lower().startswith('/agent') or APPROVAL_REPLY.fullmatch(text) or JOB_ANSWER.fullmatch(text):
         return FALLBACK_MESSAGE
-    return text[:REPLY_LIMIT]
+    return text
 
 
 class MessageAgent:
@@ -171,21 +183,22 @@ class MessageAgent:
     async def _run(self, agent_name, identity_guard, prompt, history, style):
         # Only a text seen in full can be recognised as exactly one plain request.
         whole = isinstance(prompt, str) and len(prompt) <= PROMPT_LIMIT
-        prompt = _bounded(prompt, PROMPT_LIMIT)
+        asked = prompt if isinstance(prompt, str) else ''
+        prompt = as_seen(asked)
         history = _bounded(history, HISTORY_LIMIT)
         style = _bounded(style, STYLE_LIMIT)
         now = self._clock()
         draft = self._draft
         if draft is not None and (draft.agent != agent_name or now >= draft.expires):
             draft = self._draft = None
-        if DRAFT_COMMAND.match(prompt.strip()):
+        if asks_for_draft(asked):
             if not _active(identity_guard):
                 self._draft = None
                 return INACTIVE_MESSAGE, 'denied', 'gmail_reply_draft'
             self._draft = _PendingDraft(agent_name)
             self.doing = 'gmail_reply_draft'
-            return (*await self._draft_turn(agent_name, identity_guard, prompt, now), 'gmail_reply_draft')
-        if draft is not None and DRAFT_CANCEL.fullmatch(prompt):
+            return (*await self._draft_turn(agent_name, identity_guard, prompt, now, asked), 'gmail_reply_draft')
+        if draft is not None and DRAFT_CANCEL.fullmatch(asked):
             self._draft = None
             return DRAFT_CANCELLED, 'completed', 'gmail_reply_draft'
         # The user's own words settle a plain question, so it does not wait for the model.
@@ -205,7 +218,7 @@ class MessageAgent:
         if draft is not None:
             if action not in OTHER_REQUESTS[draft.stage] and not OTHER_REQUEST.match(prompt):
                 self.doing = 'gmail_reply_draft'
-                return (*await self._draft_turn(agent_name, identity_guard, prompt, now), 'gmail_reply_draft')
+                return (*await self._draft_turn(agent_name, identity_guard, prompt, now, asked), 'gmail_reply_draft')
             text, decision, action = await self._answer(agent_name, identity_guard, prompt, history, style, plan)
             # The draft stepped aside for this text, so say that it is still waiting.
             waiting = self._draft is draft and self._clock() < draft.expires and _active(identity_guard)
@@ -251,14 +264,14 @@ class MessageAgent:
             return MODEL_FAILED_MESSAGE, 'failed', action
         return _clean_reply(answer), 'completed', action
 
-    async def _draft_turn(self, agent, guard, prompt, now):
+    async def _draft_turn(self, agent, guard, prompt, now, asked):
         """Advance the pending draft with one text from the user."""
         draft = self._draft
         draft.expires = now + DRAFT_TTL
         message = None
         try:
             if draft.stage == 'confirm':
-                if DRAFT_YES.fullmatch(prompt):
+                if DRAFT_YES.fullmatch(asked):  # all of it, not only what is seen of it
                     draft.message_id, draft.candidate, draft.stage = draft.candidate, None, 'content'
                 else:
                     draft.candidate, draft.stage = None, 'email'

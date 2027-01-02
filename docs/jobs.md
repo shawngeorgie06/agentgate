@@ -7,10 +7,10 @@ There are two ways. [Text a job](#text-a-job) and AgentGate has Claude Code do i
 ## Text a job
 
 ```text
-/agent fix the search in Room Finder
+fix the search in Room Finder
 ```
 
-AgentGate repeats the job back and asks. Reply `go` or `cancel`; those need no `/agent`. Nothing starts without a yes to the text just before it, sent within 15 minutes. If any other text came in between, such as a request to approve or a note to yourself, AgentGate asks you to text the job again. A yes from before the question is ignored. A `cancel` that you send after the job cancels it, also before the question has arrived or while your yes waits for its turn. That holds for every `cancel`, also one for an email draft: when it could be meant for either, nothing starts, and AgentGate says so. A job can have up to 1,000 characters, and the question shows all of it. Claude Code then does the work on this computer and AgentGate makes one pull request of it. The result comes in the [usual text](#one-text), with what AgentGate found on GitHub. `/agent stop the job` stops everything that is going, also while an email draft waits for your words, AgentGate works on something else or the hourly limit is reached, and **Jobs** has a button for one. A stop that arrives late does not touch a job you said `go` to after sending it. No text from before a job closes that job's question when it arrives late. If that text was a job itself, AgentGate asks you to text it again.
+AgentGate repeats the job back and asks. Reply `go` or `cancel`. Nothing starts without a yes to the text just before it, sent within 15 minutes. If any other text came in between, such as a request to approve or a note to yourself, AgentGate asks you to text the job again. A yes from before the question is ignored. A `cancel` that you send after the job cancels it, also before the question has arrived or while your yes waits for its turn. That holds for every `cancel`, also one for an email draft: when it could be meant for either, nothing starts, and AgentGate says so. A job can have up to 1,000 characters, and the question shows all of it. Claude Code then does the work on this computer and AgentGate makes one pull request of it. The result comes in the [usual text](#one-text), with what AgentGate found on GitHub. `stop the job` stops everything that is going, also while an email draft waits for your words, AgentGate works on something else or the hourly limit is reached, and **Jobs** has a button for one. A stop that arrives late does not touch a job you said `go` to after sending it. No text from before a job closes that job's question when it arrives late. If that text was a job itself, AgentGate asks you to text it again.
 
 To set it up:
 
@@ -18,7 +18,7 @@ To set it up:
 2. Have Claude Code 2.1.354 or newer, signed in with a Claude subscription, and [gh](https://cli.github.com) signed in to GitHub. AgentGate looks for both in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
 3. In **Jobs**, add the projects you want to text about, as `owner/name`. A job is possible for no other. On a Mac, it is not settled yet whether a command in the sandbox could open another app, which would then run outside it. Until this page says so, do not add a project that matters to you.
 
-A text is a job when it names one of those projects and is not a question, a lookup or part of an email draft. "Room Finder", "room-finder" and "RoomFinder" are the same project. With an owner in front, as in `owner/room-finder`, the owner must be the right one too, and the question shows both. "some-room-finder" is another project.
+A text is a job when it names one of those projects and is not a question, a lookup or part of an email draft. Without `/agent` it must also begin with what to do, such as “fix” or “add”, or with the project's name and a colon or comma before that: `Room Finder: add a dark mode`. "Room Finder", "room-finder" and "RoomFinder" are the same project. With an owner in front, as in `owner/room-finder`, the owner must be the right one too, and the question shows both. "some-room-finder" is another project.
 
 What holds for every texted job:
 

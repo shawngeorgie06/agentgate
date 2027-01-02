@@ -27,15 +27,31 @@ Starting pairing turns iMessage off. A completed pairing turns approvals off. Pa
 
 ## Asking questions
 
-Send a message to yourself that starts with `/agent `:
+Text yourself in plain words:
 
 ```text
-/agent do I have unread email?
-/agent search my email for invoices from March
-/agent what are the open issues in OWNER/REPO?
-/agent show README.md from OWNER/REPO
-/agent what's on my calendar tomorrow?
+do I have unread email?
+what are the open issues in OWNER/REPO?
+show README.md from OWNER/REPO
+what's on my calendar tomorrow?
 ```
+
+Anything else needs `/agent ` in front, which also works for everything above:
+
+```text
+/agent search my email for invoices from March
+```
+
+This is also where you keep notes to yourself, so without `/agent` AgentGate acts only on what is clearly meant for it:
+
+- a plain question for unread email, GitHub or your calendar, in one of the forms [below](#what-it-can-do) and at most 300 characters long
+- `draft a reply …`, and then your next texts while that draft is open
+- [a job](jobs.md#text-a-job) that says what to do in one of your projects, such as `fix the search in Room Finder`, in at most 2,000 characters (a job itself can have 1,000), and `stop the job`
+- `go` or `cancel` after a question about a job, and the replies to requests and questions that have a code
+
+It leaves every other text alone, without an answer or a record. A request without `/agent` counts for an hour after you sent it, so nothing old is answered after a restart. `go` and `cancel` for a job count for 15 minutes after its question, and a reply with a code only while that request or question is still waiting.
+
+### What it can do
 
 The assistant plans one action for each request:
 
@@ -68,14 +84,14 @@ Questions are answered one after another, so you can send the next one without w
 
 A text that names a project you added in **Jobs** starts [a job](jobs.md#text-a-job), after AgentGate has repeated it back and you replied `go`.
 
-AgentGate answers at most 30 questions and 120 approval replies per hour, counted separately. When you go over, it sends one notice and drops the rest until there is room again. `/agent stop the job` always works while a job is going.
+AgentGate answers at most 30 questions and 120 approval replies per hour, counted separately. When you go over, it sends one notice and drops the rest until there is room again. `stop the job` always works while a job is going.
 
 ## Drafting email replies
 
 Start with an explicit draft command. You can identify the original email and say what to reply in one text:
 
 ```text
-/agent Draft a reply to Taylor about the interview saying I am available Friday afternoon.
+Draft a reply to Taylor about the interview saying I am available Friday afternoon.
 ```
 
 The selected agent needs both `gmail:read` and `gmail:draft` permission. Normal ask/deny rules and temporary grants still apply. Sent messages, existing drafts, and replies addressed back to your own account are rejected at the provider boundary.
@@ -83,9 +99,9 @@ The selected agent needs both `gmail:read` and `gmail:draft` permission. Normal 
 You do not have to say everything at once. After a draft command, the assistant remembers the request and asks for whatever is missing, so a draft can be built over several texts:
 
 ```text
-/agent Draft a reply
-/agent the AWS email from yesterday
-/agent tell them I already submitted the form
+Draft a reply
+the AWS email from yesterday
+tell them I already submitted the form
 ```
 
 Only a text of yours that starts with “draft a reply” (also “write” or “compose”, “response”, and a leading “please” or “can you”) opens a draft; the model can never open one. While a draft is open, your next texts continue it, with two exceptions that are answered as usual: a request the assistant recognises as another email, GitHub or calendar lookup, and a text that opens by asking about your own accounts or the assistant itself, such as “check my unread email”, “list my GitHub repos”, “how many unread emails do I have”, or “what can you do”. The draft steps aside for that text and stays open, and the answer ends by saying so. If reply wording of yours is taken as a request this way, send it again starting with “say”. Text `cancel` to stop. The open request is kept in memory only, is forgotten after 15 minutes without a text, and is dropped when the assistant is disabled, unpaired, or restarted, or when the agent is revoked.
@@ -195,4 +211,4 @@ These are the iMessage view controls:
 - The texting style keeps counts such as message length and capitalization, never message text.
 - Conversation memory is kept only in memory. Disabling or stopping iMessage clears it.
 - The settings file, `imessage.json` in your configuration directory, is owner-only.
-- Replies never start with `/agent` and never consist of `go` or `cancel` alone, so a reply cannot be read back as a command.
+- AgentGate's own texts come back in the chat as if you had sent them. Before it sends one, it keeps a keyed digest of its letters and digits for 30 days, in `imessage-sent.sqlite3` next to your agent identities, and never acts on a text that matches. That also holds for approvals and answers. Replies also never start with `/agent` and never consist of `go` or `cancel` alone.

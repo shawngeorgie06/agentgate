@@ -38,7 +38,7 @@ const post = (action, data) => api(action, {method: 'POST', body: JSON.stringify
 function showView(view) {
   viewController?.destroy?.(); viewController = null;
   const panel = $('panel'); panel.getAnimations().forEach(old => old.cancel());  // or the page before would still set the size of this one
-  const generation = ++viewGeneration, before = $('layout').dataset.section === 'mail' ? 0 : panel.offsetHeight;
+  const generation = ++viewGeneration, before = !activeView || $('layout').dataset.section === 'mail' ? 0 : panel.offsetHeight;
   activeView = view; $('panel').scrollTop = 0;
   const section = SECTIONS[view] || view;
   document.querySelectorAll('.view').forEach(n => n.hidden = n.id !== view + '-view');
@@ -46,8 +46,8 @@ function showView(view) {
   document.querySelectorAll('.subnav').forEach(n => n.hidden = n.dataset.subnav !== section);
   $('layout').dataset.view = view; $('layout').dataset.section = section;
   $('view-title').textContent = TITLES[view];
-  // The sheet beside the gate grows or shrinks along with it. Growing only uncovers it: what is on it is in its place at once, so a quick
-  // click does not miss.
+  // The sheet beside the gate grows or shrinks along with it. What is on it is in its place at once, so a quick click
+  // does not miss: growing only uncovers it.
   const after = panel.offsetHeight;
   if (before && after !== before && section !== 'mail' && !narrow.matches && !matchMedia('(prefers-reduced-motion: reduce)').matches) panel.animate(after > before ? [{clipPath: `inset(-90px -90px ${after - before}px)`}, {clipPath: 'inset(-90px -90px 0px)'}] : [{height: before + 'px'}, {height: after + 'px'}], {duration: 450, easing: 'cubic-bezier(.4, 0, .2, 1)'});
   if (view !== 'agents') chosenAgent = null;

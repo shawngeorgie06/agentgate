@@ -492,6 +492,23 @@ async def test_without_the_right_key_nothing_is_shown(tmp_path, key):
         waiting.cancel()
 
 
+async def test_what_is_on_the_sheet_keeps_its_place_while_the_sheet_shrinks(tmp_path):
+    notifier = SimpleNamespace(status=lambda: {'enabled': False, 'problem': None})
+    async with opened_app(tmp_path, notifier=notifier, fragment='&view=approvals') as app:
+        button = app.page.locator('#notify-button')
+        await expect(button).to_have_text('Turn on Mac notifications')
+        await app.page.locator('[data-view=activity]').first.click()
+        await expect(button).to_be_hidden()
+        assert await app.page.evaluate('''() => new Promise(done => {
+          const before = document.getElementById('panel').offsetHeight, places = new Set(); let moving = 0;
+          document.querySelector('[data-view=approvals]').click();
+          const look = () => {
+            const box = document.getElementById('notify-button').getBoundingClientRect(); places.add(Math.round(box.y));
+            if (document.getElementById('panel').getAnimations().length) { moving++; requestAnimationFrame(look); }
+            else done([moving > 0, places.size, document.getElementById('panel').offsetHeight < before]);
+          }; look(); })''') == [True, 1, True]
+
+
 async def test_mac_notifications_are_switched_in_approvals_and_problems_are_shown(tmp_path):
     class Notifier:
         value, refuse, ask = {'enabled': False, 'problem': None}, True, True

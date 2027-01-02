@@ -22,12 +22,20 @@ _ASKS = re.compile(_LEAD + r'(?:what|how|why|who|whose|when|where|which|is|are|a
                    r'show|list|read|open|get|find|search|look\s+(?:up|for|at)|summari[sz]e|tell|explain|describe|compare|remind|know|think|give\s+me|e-?mails?)\b', re.IGNORECASE)
 # 'Can you fix it?' asks for work. Any other question mark at the end does not.
 _WORK_ASKED = re.compile(r'\s*(?:(?:hey|hi|ok|okay|please|pls)[\s,]+)*(?:can|could|would|will)\s+(?:you|u)\b', re.IGNORECASE)
+# Without "/agent", a text is work on a project only when it says what to do. Anything else can be a note to self.
+_WORK = re.compile(_LEAD + r'(?:add|fix|change|update|make|build|create|implement|remove|delete|rename|move|improve|clean\s+up|refactor|rewrite|write|'
+                   r'replace|upgrade|bump|test|translate|document|speed\s+up|simplify|convert|redesign|restyle|polish|prepare|set\s+up|investigate|'
+                   r'work\s+on|turn)\b', re.IGNORECASE)
+_FIRST = re.compile(_LEAD + r'(?:(?:in|on|for)\s+)?(?:(?:the|my)\s+)?(?P<project>[^,:\n]{1,140}?)(?:\s+(?:app|project|repo))?\s*[,:]\s*(?P<work>.+)',
+                    re.IGNORECASE | re.DOTALL)  # 'In Room Finder, fix …' and 'NotchPill: make …'
 ASKED_FOR = dt.timedelta(minutes=15)
 TEXTS_KEPT = 1000
 TASK_LIMIT = 1000  # shown in full before the go
+PLAIN_JOB_LIMIT = 2 * TASK_LIMIT  # up to here the owner hears that a job is too long; what is longer still is a note
 
 BETWEEN = 'Something else came in between, so nothing was started. Please text the job again.'
-OLD_STOP = 'That stop was sent before the job that is going now, so it goes on. To stop it, text “/agent stop the job” again.'
+NOT_SEEN = 'AgentGate has not seen its own question in this chat, so nothing was started. Please text the job again.'
+OLD_STOP = 'That stop was sent before the job that is going now, so it goes on. To stop it, text “stop the job” again.'
 LATE_JOB = 'A job you sent earlier only arrived now, after a newer one, so it was not started. To have it done, text it again.'
 CANCELLED = 'Okay, nothing was started.'
 NOT_SAVED = 'The job could not be saved, so nothing was started. Please text it again in a moment.'
@@ -51,11 +59,35 @@ def is_stop(text: str) -> bool:
     return STOP_ALL.fullmatch(_plain(text)) is not None
 
 
+def _tidy(text: str) -> str:
+    """The same lines without needless spaces, which the patterns would try in every possible way."""
+    return '\n'.join(filter(None, (' '.join(line.split()) for line in text.splitlines())))
+
+
+def _not_work(text: str) -> bool:
+    """A question, a lookup or a draft, which are for the assistant."""
+    text = _tidy(text)
+    return bool(text.rstrip().endswith('?') and not _WORK_ASKED.match(text) or DRAFT_COMMAND.match(text.strip()) or _ASKS.match(text)
+                or plain_plan(text) or calendar_plan(text))
+
+
+# Messages can change these on the way. Any other difference is a difference: a job for "C++" is not one for "C".
+_SIGNS = str.maketrans({**dict.fromkeys('“”„‟', '"'), **dict.fromkeys('‘’‚‛', "'"), '‐': '-', '‑': '-', '–': '-', '—': '--', '…': '...'})
+
+
+def _as_kept(text) -> str:
+    return _plain(text).translate(_SIGNS)
+
+
+def _letters(text: str) -> str:
+    return ''.join(filter(str.isalnum, text.casefold()))
+
+
 class _Asked(NamedTuple):
     repo: str
     task: str
     when: dt.datetime
-    question: str
+    question: str  # as it is kept of the chat
     requested: dt.datetime  # when the job was texted
 
 
@@ -75,7 +107,7 @@ class TextedJobs:
 
     def seen(self, text, sent: dt.datetime, message_id: str) -> None:
         """Every text from the owner's side of the chat passes here as soon as it arrives."""
-        item = sent, _plain(text), message_id
+        item = sent, _as_kept(text), message_id
         if item not in self._texts:
             insort(self._texts, item)
             del self._texts[:-TEXTS_KEPT]  # old ones that arrive late never push out a newer one
@@ -93,6 +125,37 @@ class TextedJobs:
     def stops(self, request: str) -> bool:
         """A stop for work that is going waits for nothing: not for its turn, and not for the hourly limit."""
         return is_stop(request) and self._builder.going()
+
+    def may_answer(self, text: str, sent: dt.datetime, *, drafting: bool) -> bool:
+        """Whether a go or a cancel without "/agent" can be meant for the open question. A go from before it was there cannot.
+        With an email draft open, only the text right after the question can. Any other may be for the draft."""
+        if drafting and self.asking(sent) and not self._follows(self._asked.question, sent):
+            return False
+        return self.asking(sent) and sent > self._asked.requested and (is_cancel(text) or is_go(text) and sent > (self._arrived(self._asked.question) or self._asked.when))
+
+    def awaits_question(self, text: str) -> bool:
+        """Whether this is a go while AgentGate's question is still on its way into the chat."""
+        return is_go(text) and self.asking() and self._arrived(self._asked.question) is None
+
+    def _named_first(self, text: str) -> str | None:
+        """What a short text says after the project it begins with, if that is work: 'Open Search: fix …' is no search."""
+        if len(text) > PLAIN_JOB_LIMIT:
+            return None
+        first = _FIRST.fullmatch(_tidy(text))
+        if first is None or _WORK.match(first['work']) is None or _not_work(first['work']):
+            return None
+        named = _letters(first['project'])
+        return first['work'] if any(named in (_letters(repo), _letters(repo.partition('/')[2])) for repo in self._builder.named_in(first['project'])) else None
+
+    def _for_others(self, text: str) -> bool:
+        return _not_work(text) and self._named_first(text) is None
+
+    def plainly_asked(self, text: str) -> bool:
+        """Whether a text without "/agent" is clearly a job for a project."""
+        if len(text) > PLAIN_JOB_LIMIT or self._for_others(text):
+            return False
+        work = self._named_first(text) is not None or _WORK.match(_tidy(text)) is not None
+        return work and bool(self._builder.named_in(text))
 
     def about_something_older(self, words: str, sent: dt.datetime) -> bool:
         """A go from before the open question, or a cancel from before its job, says nothing about it, and it stays open."""
@@ -132,6 +195,8 @@ class TextedJobs:
             if is_go(request):
                 if self._cancelled_since(asked.requested):
                     return CANCELLED
+                if self._arrived(asked.question) is None:
+                    return NOT_SEEN
                 return await self._start(asked.repo, asked.task, sent, texts_on) if follows else BETWEEN
         # With an email draft open, these words can be meant for it. A job that is going must be easy to stop, so that comes first.
         if is_stop(request) and not (drafting and not self._builder.going()):
@@ -139,9 +204,7 @@ class TextedJobs:
             if not count and self._builder.going():
                 return OLD_STOP
             return ('No job was going.' if not count else 'Stopped.' if count == 1 else f'Stopped {count} jobs.')
-        if request.rstrip().endswith('?') and not _WORK_ASKED.match(request):
-            return None
-        if drafting or DRAFT_COMMAND.match(request.strip()) or _ASKS.match(request) or plain_plan(request) or calendar_plan(request):
+        if drafting or self._for_others(request):
             return None
         repos = self._builder.named_in(request)
         if not repos:
@@ -161,10 +224,11 @@ class TextedJobs:
         question = (f'New job for {repo}: “{task}”\n\nClaude Code works on a copy for up to {WORK_MINUTES} minutes. '
                 'You get one pull request to look at. It cannot merge or publish.\n\nReply “go” to start, or “cancel”.')
         # Each question is a text of its own, or one that did not arrive could be taken for an equal one from before.
-        self._questions[question] += 1
-        if self._questions[question] > 1:
-            question += f' (Asked {self._questions[question]} times.)'
-        self._asked = _Asked(repo, task, self._clock(), _plain(question), sent)
+        kept = _as_kept(question)
+        self._questions[kept] += 1
+        if self._questions[kept] > 1:
+            question += f' (Asked {self._questions[kept]} times.)'
+        self._asked = _Asked(repo, task, self._clock(), _as_kept(question), sent)
         return question
 
     async def _start(self, repo, task, sent, texts_on):
@@ -176,4 +240,4 @@ class TextedJobs:
             return NOT_SAVED
         begun = 'Started.' if not before else f'Saved. {before} {"job goes" if before == 1 else "jobs go"} first.'
         then = 'I’ll text you when it’s done.' if texts_on else 'See AgentGate → Jobs for how it goes.'
-        return f'{begun} {then} To stop it, text “/agent stop the job”.'
+        return f'{begun} {then} To stop it, text “stop the job”.'

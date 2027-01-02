@@ -252,6 +252,35 @@ async def test_a_cancel_with_agent_in_front_counts_while_the_job_waits(texted, c
     assert await texted.reply('Fix Room Finder', asked, drafting=False, texts_on=True) == CANCELLED
 
 
+@pytest.mark.parametrize('late, going, answer', [('stop the job', 1, 'Stopped.'), ('stop the job', 0, 'No job was going.'), ('any unread email?', 0, None)])
+async def test_an_older_text_that_arrives_late_leaves_the_question_open(texted, clock, late, going, answer):
+    earlier = clock()
+    texted._builder.count = going
+    await reply(texted, clock, 'Fix Room Finder')
+    clock.advance(1)
+    go = clock()  # sent before the older text is answered
+    clock.advance(1)
+    assert await say(texted, late, earlier) == answer and texted.asking()
+    if answer:
+        texted.seen(answer, clock(), str(next(IDS)))
+    assert (await say(texted, 'go', go)).startswith('Started') and texted._builder.started == [(ROOMS, 'Fix Room Finder')]
+
+
+async def test_a_go_after_the_answer_to_an_older_text_is_not_taken(texted, clock):
+    earlier = clock()
+    texted._builder.count = 1
+    await reply(texted, clock, 'Fix Room Finder')
+    clock.advance(1)
+    texted.seen(await say(texted, 'stop the job', earlier), clock(), str(next(IDS)))
+    assert await reply(texted, clock, 'go') == BETWEEN and texted._builder.started == []
+
+
+async def test_a_stop_after_the_job_closes_its_question(texted, clock):
+    await reply(texted, clock, 'Fix Room Finder')
+    await reply(texted, clock, 'stop the job')
+    assert not texted.asking()
+
+
 async def test_a_cancel_after_the_job_counts_whenever_it_arrives(texted, clock):
     asked = clock()
     texted.seen('Fix Room Finder', asked, str(next(IDS)))  # it waits for its turn
@@ -340,7 +369,7 @@ async def test_over_messages_a_bare_go_counts_only_when_it_was_asked_for(tmp_pat
         await service.stop()
 
 
-@pytest.mark.parametrize('late', ['cancel', '/agent cancel', 'go'])
+@pytest.mark.parametrize('late', ['cancel', '/agent cancel', 'go', '/agent stop the job'])
 async def test_a_late_word_from_before_the_question_leaves_it_open(tmp_path, registry, late):  # noqa: F811
     world, clock, builder = FakeWorld(), Clock(), FakeBuilder()
     service = make_service(tmp_path, world, clock, registry=registry, model=FakeModel(), builder=builder)
@@ -353,11 +382,14 @@ async def test_a_late_word_from_before_the_question_leaves_it_open(tmp_path, reg
         await wait_until(lambda: len(world.sent) == 1)
         clock.advance(5)
         world.queue.put_nowait(event(clock, 601, world.sent[0][1]))
+        builder.count = 1  # another job
         world.queue.put_nowait({**event(clock, 602, late), 'date': clock.now - dt.timedelta(seconds=30)})
+        stopped = 'stop' in late
+        await wait_until(lambda: len(world.sent) == 1 + stopped)
         clock.advance(5)
         world.queue.put_nowait(event(clock, 603, 'go'))
-        await wait_until(lambda: len(world.sent) == 2)
-        assert world.sent[1][1].startswith('Started') and builder.started == [(ROOMS, 'Fix Room Finder')]
+        await wait_until(lambda: len(world.sent) == 2 + stopped)
+        assert builder.count == (not stopped) and world.sent[-1][1].startswith('Started') and builder.started == [(ROOMS, 'Fix Room Finder')]
     finally:
         await service.stop()
 

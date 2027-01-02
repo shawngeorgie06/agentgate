@@ -111,7 +111,11 @@ class TextedJobs:
         """
         if self.about_something_older(request, sent):
             return None
-        asked, self._asked = self._asked if self.asking() else None, None  # a yes is only for the text just before it
+        asked = self._asked if self.asking() else None
+        if asked is not None and sent <= asked.requested:
+            asked = None  # a text from before that job reached this computer late. It says nothing about the job, so the question stays open.
+        else:
+            self._asked = None  # a yes is only for the text just before it
         if asked is not None and is_go(request):
             if self._cancelled_since(asked.requested):
                 return CANCELLED

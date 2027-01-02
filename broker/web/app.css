@@ -84,7 +84,8 @@ footer { position: relative; padding: 0 28px 20px; font-size: 14.5px; font-weigh
   /* With nothing waiting, the gate takes the page. */
   #layout[data-view=approvals]:has(#approval-card > .empty) #panel { bottom: auto; max-height: calc(100vh - 40px); }
   #layout[data-view=approvals] #panel { display: flex; flex-direction: column; }
-  #approvals-view { flex: 1; display: flex; flex-direction: column; } #approval-card { flex: 1; display: flex; flex-direction: column; } #approval-card .card { flex: 1; }
+  /* Only a request fills the sheet. With none, what is on the sheet would slide up along with its lower edge as it shrinks. */
+  #approvals-view:not(:has(#approval-card > .empty)) { flex: 1; display: flex; flex-direction: column; } #approval-card:not(:has(> .empty)) { flex: 1; display: flex; flex-direction: column; } #approval-card .card { flex: 1; }
   #layout[data-section=mail] #panel { top: 80px; left: 20px; bottom: 56px; width: auto; }
 }
 @media (min-width: 940px) and (max-width: 1160px) { .brand { display: none; } .top { padding-left: 16px; } .top .nav-item { padding: 0 10px; } }

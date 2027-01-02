@@ -264,6 +264,45 @@ async def test_a_request_gets_one_answer_even_after_looking_at_another(tmp_path)
         assert [item['approved'] for item in sent] == [True, False]
 
 
+async def test_a_late_status_does_not_let_a_request_be_answered_again(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, card = app.page, app.page.locator('#approval-card')
+        waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'a-key', 60))
+        await expect(card).to_contain_text('a-key')
+        held, release, answers = asyncio.Event(), asyncio.Event(), []
+
+        async def late(route):
+            response = await route.fetch()  # from before the answer
+            held.set()
+            await release.wait()
+            await route.fulfill(response=response)
+        page.on('request', lambda request: answers.append(request) if request.url.endswith('/api/approval') else None)
+        await page.route('**/api/status*', late, times=1)
+        await asyncio.wait_for(held.wait(), 8)
+        await page.evaluate('''() => { window.enabled = 0; new MutationObserver(() => {
+          if (window.answered && document.querySelector('#approval-card .actions button:enabled')) window.enabled++;
+        }).observe(document.getElementById('approval-card'), {childList: true, subtree: true, attributes: true}); }''')
+        await card.get_by_role('button', name='Approve access').click()
+        assert await asyncio.wait_for(waiting, 8) is True
+        await expect(page.locator('#notice')).to_contain_text('Approved')
+        await page.evaluate('window.answered = true')
+        release.set()
+        await expect(card).to_contain_text('All clear')
+        assert await page.evaluate('window.enabled') == 0
+        assert len(answers) == 1
+
+
+async def test_an_answer_that_failed_can_be_given_again(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, card = app.page, app.page.locator('#approval-card')
+        waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'a-key', 60))
+        await page.route('**/api/approval', lambda route: route.abort(), times=1)
+        await card.get_by_role('button', name='Approve access').click()
+        await expect(page.locator('#notice')).to_be_visible()
+        await card.get_by_role('button', name='Approve access').click()
+        assert await asyncio.wait_for(waiting, 8) is True
+
+
 @pytest.mark.parametrize('width', [1280, 390])
 async def test_a_request_that_replaces_another_is_shown_from_its_start(tmp_path, width):
     async with opened_app(tmp_path, width=width) as app:

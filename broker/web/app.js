@@ -349,7 +349,9 @@ function fromTheTop() {
   $('panel').scrollTop = 0;
   if ($('panel').getBoundingClientRect().top < 0) $('panel').scrollIntoView({block: 'start'});  // on a small screen the whole page scrolls
 }
-const answering = new Set();  // requests whose answer is on its way: each gets one, also when the operator looks at another in between
+// Requests whose answer is on its way or was taken. Each gets one, also when the operator looks at another in between, or when a status check
+// from before the answer arrives after it.
+const answering = new Set();
 function renderApproval(pending, waiting = []) {
   // A request can be answered or expire while it is on screen.
   if (selectedApproval && !waiting.some(item => item.id === selectedApproval)) selectedApproval = null;
@@ -396,9 +398,8 @@ function renderApproval(pending, waiting = []) {
     button.addEventListener('click', async () => {
       if (answering.has(id)) return;
       answering.add(id); actions.querySelectorAll('button').forEach(b => b.disabled = true);
-      try { await post('approval', {id, approved}); map.answer(id, approved); notice(approved ? 'Approved. Check activity for the result.' : 'Request rejected.'); }
-      catch (e) { notice(e.message, true); }
-      finally { answering.delete(id); }
+      try { await post('approval', {id, approved}); setTimeout(() => answering.delete(id), 60000); map.answer(id, approved); notice(approved ? 'Approved. Check activity for the result.' : 'Request rejected.'); }
+      catch (e) { answering.delete(id); notice(e.message, true); }
       // Draw the card again even if this request is still waiting. Keep pendingId, so the next request counts as a replacement. Another
       // request that the operator has opened meanwhile stays as it is.
       if (pendingId === id) redraw = true;

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from collections import deque
+from typing import NamedTuple
 
 from broker.builder import WORK_MINUTES
 from broker.imessage_understand import DRAFT_COMMAND, calendar_plan, plain_plan
@@ -27,41 +29,65 @@ NOT_SAVED = 'The job could not be saved, so nothing was started. Please text it 
 TOO_LONG = f'That job is too long for a text. Please describe it in at most {TASK_LIMIT} characters.'
 
 
+def _plain(text) -> str:
+    return ' '.join(text.split()) if isinstance(text, str) else ''
+
+
+class _Asked(NamedTuple):
+    repo: str
+    task: str
+    when: dt.datetime
+    question: str
+    requested: dt.datetime  # when the job was texted
+
+
 class TextedJobs:
+    """Texts can reach this computer late and out of order, so what counts is when each was sent."""
+
     def __init__(self, builder, clock):
         self._builder, self._clock = builder, clock
-        self._asked = None  # (repo, task, when, question) of the job that AgentGate's last answer asked about
-        self._last, self._sent = '', None  # the text that was sent last, of all that reached this computer, and when
+        self._asked = None  # the job that AgentGate's last answer asked about
+        self._texts = deque(maxlen=200)  # (when it was sent, text) of the owner's side of the chat, AgentGate's own too
 
     def forget(self) -> None:
-        self._asked, self._last, self._sent = None, '', None
+        self._asked = None
+        self._texts.clear()
 
-    def seen(self, text, sent: dt.datetime) -> str | None:
-        """Every text from the owner's side of the chat passes here, and AgentGate's own too. Returns the one sent before it.
-
-        Texts can reach this computer late and out of order, so the time of sending counts. A late one was not sent after
-        the newest here, so it cannot be an answer to that: None is returned, and the newest stays the newest.
-        """
-        if self._sent is not None and sent < self._sent:
-            return None
-        before = self._last if sent != self._sent else None
-        self._last, self._sent = ' '.join(text.split()) if isinstance(text, str) else '', sent
-        return before
+    def seen(self, text, sent: dt.datetime) -> None:
+        """Every text from the owner's side of the chat passes here as soon as it arrives."""
+        item = sent, _plain(text)
+        if item not in self._texts:
+            self._texts.append(item)
 
     def asking(self) -> bool:
-        return self._asked is not None and self._clock() < self._asked[2] + ASKED_FOR
+        return self._asked is not None and self._clock() < self._asked.when + ASKED_FOR
 
-    async def reply(self, request: str, before: str | None, *, drafting: bool, texts_on: bool) -> str | None:
+    def about_something_older(self, words: str, sent: dt.datetime) -> bool:
+        """A go from before the open question, or a cancel from before its job, says nothing about it, and it stays open."""
+        if not self.asking():
+            return False
+        if CANCEL.fullmatch(words):
+            return sent <= self._asked.requested
+        return GO.fullmatch(words) is not None and any(text == self._asked.question and sent <= when for when, text in self._texts)
+
+    def _follows(self, question: str, sent: dt.datetime) -> bool:
+        """Whether the question is the last text that was sent before this one. If two share a moment, nobody can tell."""
+        if len([when for when, _ in self._texts if when == sent]) > 1:
+            return False
+        last = max((when for when, _ in self._texts if when < sent), default=None)
+        return last is not None and {text for when, text in self._texts if when == last} == {question}
+
+    async def reply(self, request: str, sent: dt.datetime, *, drafting: bool, texts_on: bool) -> str | None:
         """The answer to a text about a job, or None when it is about something else.
 
-        ``before`` is the text just before this one. A yes counts only when that is the question itself. So the question
-        arrived, the yes came after it, and nothing else that the yes could be meant for came in between.
+        A yes counts only right after the question itself. So the question arrived, the yes was sent after it, and nothing
+        else that the yes could be meant for was sent in between, as far as it is known here by now.
         """
         asked, self._asked = self._asked if self.asking() else None, None  # a yes is only for the text just before it
         if asked is not None and GO.fullmatch(request):
-            if before != asked[3]:
+            if not self._follows(asked.question, sent):
                 return BETWEEN
-            return await self._start(asked[0], asked[1], texts_on)
+            return await self._start(asked.repo, asked.task, texts_on)
         if asked is not None and CANCEL.fullmatch(request):
             return CANCELLED
         if STOP_ALL.fullmatch(request):
@@ -79,12 +105,14 @@ class TextedJobs:
         task = one_line(request, len(request) + 1)  # what is shown is exactly what Claude Code gets
         if len(task) > TASK_LIMIT:
             return TOO_LONG
-        return self._ask(repos[0], task)
+        if any(when > sent and CANCEL.fullmatch(text) for when, text in self._texts):
+            return CANCELLED  # the owner thought better of it while this waited for its turn
+        return self._ask(repos[0], task, sent)
 
-    def _ask(self, repo, task):
+    def _ask(self, repo, task, sent):
         question = (f'New job for {repo}: “{task}”\n\nClaude Code works on a copy for up to {WORK_MINUTES} minutes. '
                 'You get one pull request to look at. It cannot merge or publish.\n\nReply “go” to start, or “cancel”.')
-        self._asked = repo, task, self._clock(), ' '.join(question.split())
+        self._asked = _Asked(repo, task, self._clock(), _plain(question), sent)
         return question
 
     async def _start(self, repo, task, texts_on):

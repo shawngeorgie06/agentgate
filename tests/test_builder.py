@@ -291,6 +291,15 @@ def test_a_key_is_found_after_other_words(before, key):
     assert not module.SECRET.search('task-with-a-long-descriptive-name')
 
 
+def test_two_agentgates_in_different_folders_never_share_one_for_copies(tmp_path, monkeypatch):
+    folders = []
+    for name in ('one', 'two'):
+        (tmp_path / name).mkdir()
+        monkeypatch.chdir(tmp_path / name)
+        folders.append(Builder(Jobs(AgentRegistry('data/agents.sqlite3')), home=tmp_path)._folder)
+    assert folders[0] != folders[1]
+
+
 async def test_another_agentgate_leaves_the_copy_alone(place, tmp_path):
     place.write('work.py', "pathlib.Path('app.txt').write_text('two'); (home / 'at-work').write_text(''); time.sleep(1)")
     (tmp_path / 'other').mkdir()

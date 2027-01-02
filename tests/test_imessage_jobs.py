@@ -29,10 +29,15 @@ class FakeBuilder:
         return going
 
 
+async def say(texted, text, sent, drafting=False, texts_on=True):
+    texted.seen(text, sent)
+    return await texted.reply(text, sent, drafting=drafting, texts_on=texts_on)
+
+
 async def reply(texted, clock, text, drafting=False, texts_on=True, arrives=True):
     """One text and its answer, which comes back through the chat like the owner's own texts."""
     clock.advance(2)
-    answer = await texted.reply(text, texted.seen(text, clock()), drafting=drafting, texts_on=texts_on)
+    answer = await say(texted, text, clock(), drafting=drafting, texts_on=texts_on)
     if answer is not None and arrives:
         clock.advance(1)
         texted.seen(answer, clock())
@@ -106,29 +111,56 @@ async def test_a_question_that_did_not_arrive_cannot_be_answered(texted, clock):
 
 
 async def test_a_go_sent_before_the_question_arrived_is_not_taken(texted, clock):
-    question = await texted.reply('Fix Room Finder', texted.seen('Fix Room Finder', clock()), drafting=False, texts_on=True)
+    question = await say(texted, 'Fix Room Finder', clock())
     clock.advance(1)
-    before = texted.seen('go', clock())  # written while the question was still on its way
+    early = clock()
+    texted.seen('go', early)  # written while the question was still on its way
     clock.advance(1)
     texted.seen(question, clock())
-    assert await texted.reply('go', before, drafting=False, texts_on=True) == BETWEEN and texted._builder.started == []
+    assert await texted.reply('go', early, drafting=False, texts_on=True) == BETWEEN and texted._builder.started == []
 
 
 async def test_a_go_from_another_device_that_was_sent_before_the_question_is_not_taken(texted, clock):
     earlier = clock()
     await reply(texted, clock, 'Fix Room Finder')
-    before = texted.seen('go', earlier)  # it reaches this computer after the question
-    assert await texted.reply('go', before, drafting=False, texts_on=True) == BETWEEN and texted._builder.started == []
+    assert texted.about_something_older('go', earlier)  # it reaches this computer after the question
+    assert await say(texted, 'go', earlier) == BETWEEN and texted._builder.started == []
 
 
 async def test_a_question_that_arrives_after_a_later_note_does_not_hide_it(texted, clock):
-    question = await texted.reply('Fix Room Finder', texted.seen('Fix Room Finder', clock()), drafting=False, texts_on=True)
+    question = await say(texted, 'Fix Room Finder', clock())
     clock.advance(1)
     asked = clock()
     clock.advance(1)
     texted.seen('hold off for now', clock())
     texted.seen(question, asked)
     assert await reply(texted, clock, 'go') == BETWEEN and texted._builder.started == []
+
+
+async def test_a_text_from_in_between_that_arrives_after_the_go_still_counts(texted, clock):
+    await reply(texted, clock, 'Fix Room Finder')
+    clock.advance(1)
+    between = clock()
+    clock.advance(1)
+    texted.seen('go', clock())  # it waits for its turn
+    texted.seen('AgentGate approval: helper wants gmail:send.', between)
+    assert await texted.reply('go', clock(), drafting=False, texts_on=True) == BETWEEN and texted._builder.started == []
+
+
+async def test_a_cancel_after_the_job_counts_whenever_it_arrives(texted, clock):
+    asked = clock()
+    texted.seen('Fix Room Finder', asked)  # it waits for its turn
+    clock.advance(1)
+    texted.seen('cancel', clock())
+    assert await texted.reply('Fix Room Finder', asked, drafting=False, texts_on=True) == CANCELLED and not texted.asking()
+    clock.advance(1)
+    question = await say(texted, 'Fix Room Finder', clock())
+    clock.advance(1)
+    cancelled = clock()
+    clock.advance(1)
+    texted.seen(question, clock())
+    assert not texted.about_something_older('cancel', cancelled)
+    assert await say(texted, 'cancel', cancelled) == CANCELLED
 
 
 async def test_an_old_text_that_arrives_late_does_not_hide_the_question(texted, clock):
@@ -193,6 +225,7 @@ async def test_over_messages_a_bare_go_counts_only_when_it_was_asked_for(tmp_pat
         world.queue.put_nowait(event(clock, 604, 'go', chat_id=SELF_CHAT + 1))
         world.queue.put_nowait(event(clock, 605, 'Go'))
         world.queue.put_nowait(event(clock, 605, 'Go'))
+        clock.advance(1)
         world.queue.put_nowait(event(clock, 606, 'yes'))
         await wait_until(lambda: len(world.sent) == 2)
         world.queue.put_nowait(event(clock, 607, '/agent hello'))

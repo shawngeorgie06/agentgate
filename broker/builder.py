@@ -135,7 +135,7 @@ class Builder:
         self._finished = finished or (lambda: None)  # tells the checker to look at the pull request
         self._home = home or Path.home()
         # Its own for every jobs file: another AgentGate on this computer, such as a test, empties its folder when it starts.
-        self._folder = folder or self._home / '.cache' / 'agentgate-jobs' / hashlib.sha256(str(jobs.path).encode()).hexdigest()[:16]
+        self._folder = folder or self._home / '.cache' / 'agentgate-jobs' / hashlib.sha256(str(jobs.path.resolve()).encode()).hexdigest()[:16]
         self._programs = programs or (lambda name: find_program(name, self._home))
         self.github = github
         self._unsaved, self._saving = {}, None  # reports that the jobs file did not take yet, and the task that tries again
@@ -418,9 +418,10 @@ class Builder:
         return {**{key: value for key, value in report.items() if isinstance(value, str)}, 'finished': report['finished']}, ''
 
     async def command(self, command, *, env, cwd=None, stdin='', seconds=COMMAND_SECONDS, below=None):
-        """Run one program to its end: (exit code, output, errors). It and what it started end with this call.
+        """Run one program to its end: (exit code, output, errors). It and its group end with this call.
 
         ``below``: also end what left its group but still works in this folder, such as a server in the background.
+        One that left both goes on, still inside the sandbox.
         """
         process = await asyncio.create_subprocess_exec(*command, env=env, cwd=cwd, stdin=asyncio.subprocess.PIPE,
                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,

@@ -774,20 +774,19 @@ class IMessageService:
     async def _read(self, bridge, chat_id, agent_id, identity, jobs, answers):
         async for event in bridge.messages():
             self._cursor = max(self._cursor, event['rowid'])
-            before = ''
             if self._texted is not None and event.get('chat_id') == chat_id and event.get('is_from_me') is True:
-                before = self._texted.seen(event.get('text'), event['date'])
+                self._texted.seen(event.get('text'), event['date'])
             command = parse_command(event, chat_id)
             plain = parse_plain(event, chat_id)
-            words = (command or plain or ('',) * 4)[3]
-            if before is None and self._texted.asking() and (GO.fullmatch(words) or CANCEL.fullmatch(words)):
-                continue  # sent before AgentGate asked, so it says nothing about that question, which stays open
+            said = command or plain
+            if said is not None and self._texted is not None and self._texted.about_something_older(said[3], said[2]):
+                continue
             if command is not None:
                 if not self._agent_active(agent_id):
                     raise _Halt(ERR_REVOKED)
                 message_id, rowid, date, request = command
                 if self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
-                    jobs.put_nowait((message_id, before, request, False))
+                    jobs.put_nowait((message_id, date, request, False))
                 continue
             # Only these words, and only while AgentGate has asked. Its own texts never consist of them.
             if (plain is not None and self._texted is not None and (GO.fullmatch(plain[3]) or CANCEL.fullmatch(plain[3]))
@@ -796,7 +795,7 @@ class IMessageService:
                     raise _Halt(ERR_REVOKED)
                 message_id, rowid, date, words = plain
                 if self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
-                    jobs.put_nowait((message_id, before, words, True))
+                    jobs.put_nowait((message_id, date, words, True))
                 continue
             approval = parse_approval(event, chat_id)
             if approval is not None and self._approvals_on():
@@ -874,7 +873,7 @@ class IMessageService:
         while True:
             await self._command(bridge, agent_id, *await jobs.get())
 
-    async def _command(self, bridge, agent_id, message_id, before, request, bare):
+    async def _command(self, bridge, agent_id, message_id, sent, request, bare):
         verdict = self._limiter.admit(self._clock())
         if verdict != 'accept':
             if verdict == 'notify':
@@ -883,7 +882,7 @@ class IMessageService:
             return
         self._ledger.mark_attempted(message_id)
         if self._texted is not None and self._agent_active(agent_id):
-            reply = await self._texted.reply(request, before, drafting=self._agent.drafting(), texts_on=self._summaries_on())
+            reply = await self._texted.reply(request, sent, drafting=self._agent.drafting(), texts_on=self._summaries_on())
             if reply is not None:
                 await self._answer_command(bridge, message_id, reply)
                 return

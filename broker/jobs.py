@@ -501,13 +501,16 @@ def brief(jobs: list[dict], working: int, night: list[str], asked: list[dict], n
     elif working:
         lines.append(f'{count(working, "job")} still going.')
     lines += night
+    if new:
+        lines.append(f'New questions for you from other jobs: {len(new)}.')
     if older:
         lines.append(f'Older questions for you: {older}. They are in Jobs.')
+    lines += _reports(jobs)  # before the questions: a long text is cut at its end, and the questions stay in Jobs
     for job, question in new[:3]:
         lines += ['', f'{quoted(job["title"], 80)}, from {_no_links(one_line(job["agent"], 40))}:', *_ask(question)]
     if len(new) > 3:
         lines += ['', f'And {count(len(new) - 3, "more question")}.']
-    return _whole([*lines, *_reports(jobs)])
+    return _whole(lines, 3950)  # room for what stands above the jobs
 
 
 def _reports(jobs: list[dict]) -> list[str]:
@@ -529,10 +532,10 @@ def _reports(jobs: list[dict]) -> list[str]:
     return lines
 
 
-def _whole(lines: list[str]) -> str:
+def _whole(lines: list[str], limit: int = 3500) -> str:
     lines = [*lines, '', 'See the rest in AgentGate → Jobs.']
     text = '\n'.join(lines)
-    return text if len(text) <= 3500 else text[:3400].rsplit('\n', 1)[0] + '\n…\nSee the rest in AgentGate → Jobs.'
+    return text if len(text) <= limit else text[:limit - 100].rsplit('\n', 1)[0] + '\n…\nSee the rest in AgentGate → Jobs.'
 
 
 # --- looking for itself ------------------------------------------------------------

@@ -60,7 +60,7 @@ def job(jobs, title='Night work', finish=True):
 def test_it_tells_what_was_done_and_what_waits_once_a_day(jobs, clock):
     job(jobs)
     text = take(jobs, 3, ('a', 'gmail:send', 'completed'), ('a', 'gmail.work:send', 'completed'), ('b', 'calendar:write', 'completed'),
-                ('b', 'github:write', 'uncertain'), ('a', 'gmail:read', 'expired'),
+                ('b', 'github:write', 'uncertain'), ('b', 'api:weather', 'uncertain'), ('a', 'gmail:read', 'expired'),
                 # None of these is news: reading, the owner's own, and what led to the result above.
                 ('a', 'gmail:read', 'completed'), ('operator', 'gmail:send', 'completed'), ('a', 'gmail:send', 'escalated'), ('a', 'gmail:send', 'approved'))
     assert text.startswith('AgentGate: good morning.\n1 job finished.\nWaiting for your approval: 3 requests.\n'
@@ -135,6 +135,22 @@ def test_it_shows_new_questions_of_other_jobs_and_counts_old_ones(jobs, clock):
     assert 'Question 2?' in text and 'Question 3?' not in text and 'And 2 more questions.' in text
 
 
+def test_questions_never_push_a_finished_job_out(jobs):
+    for name in 'One', 'Two', 'Three', 'Four':
+        job_id = job(jobs, name + ' ' + 'x' * 70, finish=False)
+        for _ in range(3):
+            jobs.ask('helper', job_id, 'q ' * 75, 'yes ' * 35)
+        jobs.finish('helper', job_id, 'done', [], '')
+    other = job(jobs, 'Other', finish=False)
+    for _ in range(3):
+        jobs.ask('helper', other, 'w ' * 75, 'no ' * 50)
+    jobs.clock.now += dt.timedelta(hours=1)
+    plain = jobs.next_summary(UTC)[1]
+    text = take(jobs)
+    assert 'New questions for you from other jobs: 3.' in text and len(text) <= 3950
+    assert all(f'“{name} ' in text for name in ('One', 'Two', 'Three', 'Four') if f'“{name} ' in plain)
+
+
 def test_a_question_of_a_job_in_the_text_is_not_asked_twice(jobs):
     job_id = job(jobs, finish=False)
     jobs.ask('helper', job_id, 'Blue?', '')
@@ -154,6 +170,26 @@ def test_an_unreadable_log_still_leaves_a_text(jobs):
             raise PermissionError('private detail')
     _ids, text = jobs.next_summary(UTC, Night(2, Broken()))
     assert 'Waiting for your approval: 2 requests.\nThe activity of the night could not be read.' in text and 'private' not in text
+
+
+def test_reading_the_log_holds_up_no_new_record(tmp_path, monkeypatch):
+    log = AuditLogger(str(tmp_path / 'audit.log'))
+    def record():
+        log.log(agent='a', credential_requested='k', policy_matched='p', decision='approved', mode='auto', token_expiry=None)
+    record()
+    import broker.audit
+    real = broker.audit._entry
+    def slow(line):
+        assert not log._lock.locked()
+        return real(line)
+    monkeypatch.setattr(broker.audit, '_entry', slow)
+    assert len(log.since(MORNING - dt.timedelta(days=900))) == 1
+
+
+def test_a_clock_that_was_set_back_hides_nothing(tmp_path):
+    (tmp_path / 'audit.log.1').write_text('{"timestamp": "2027-01-01T22:05:00Z"}\n')
+    (tmp_path / 'audit.log').write_text('{"timestamp": "2027-01-01T21:59:00Z"}\n')
+    assert len(AuditLogger(str(tmp_path / 'audit.log')).since(dt.datetime(2027, 1, 1, 22, tzinfo=UTC))) == 1
 
 
 def test_the_log_gives_what_came_since_over_all_its_files(tmp_path):

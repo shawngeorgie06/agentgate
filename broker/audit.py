@@ -390,17 +390,23 @@ class AuditLogger:
 
     def since(self, when: datetime.datetime) -> list[dict]:
         """Every readable entry from then on, oldest first. Reads whole files, so not for a page that asks often."""
-        first, files = utc_text(when.astimezone(datetime.timezone.utc)), []
-        with self._lock:
-            for path in (self._path, *map(self._older, range(1, KEEP + 1))):
-                try:
-                    lines = Path(path).read_bytes().splitlines()
-                except FileNotFoundError:
+        first, streams, found = utc_text(when.astimezone(datetime.timezone.utc)), [], []
+        try:
+            with self._lock:  # only until the files are open: a new record must not wait for the reading
+                for path in (self._path, *map(self._older, range(1, KEEP + 1))):
+                    try:
+                        streams.append(open(path, "rb"))
+                    except FileNotFoundError:
+                        break
+            for number, stream in enumerate(streams):
+                rows = [row for row in map(_entry, stream) if row is not None and row["timestamp"] >= first]
+                found.append(rows)
+                if number and not rows:  # always one more than the newest: a clock that was set back leaves times out of order
                     break
-                files.append(rows := [row for row in map(_entry, lines) if row is not None])
-                if rows and rows[0]["timestamp"] < first:
-                    break
-        return [row for rows in reversed(files) for row in rows if row["timestamp"] >= first]
+        finally:
+            for stream in streams:
+                stream.close()
+        return [row for rows in reversed(found) for row in rows]
 
     def log_applied(self, **entry) -> None:
         """Record an operator change that has already taken effect.

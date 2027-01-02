@@ -45,7 +45,7 @@ class Night:
             kind = base_and_account(str(row.get('credential_requested')))[0]
             done[kind] += row.get('decision') == 'completed'
             late += row.get('decision') == 'expired'
-            unclear += row.get('decision') == 'uncertain'
+            unclear += row.get('decision') == 'uncertain' and kind in DONE
         made = [count(done[kind], *words) for kind, words in DONE.items() if done[kind]]
         if late:
             lines.append(f'Ran out without your answer: {count(late, "request")}.')

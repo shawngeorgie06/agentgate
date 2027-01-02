@@ -232,7 +232,7 @@ class Builder:
         self._go_on_saving()
         if work is not None:
             await asyncio.wait({work})
-            await self._finish(going, 'stuck', 'This job was stopped.')  # when it had not run one step, it could not report itself
+            await self._finish(going, 'stuck', 'This job was stopped.')
         return len(starting) + len(waiting) + (work is not None)
 
     def _log(self, resource, decision='completed'):
@@ -255,6 +255,8 @@ class Builder:
                 job_id, repo, task = self._waiting.pop(0)
                 work = asyncio.create_task(self._job(job_id, repo, task))
                 self._working = job_id, work, repo
+                # When it was stopped before its first step, it could not report itself. In the list of reports before it leaves busy().
+                work.add_done_callback(lambda _, job_id=job_id: self._report(job_id, 'stuck', 'This job was stopped.'))
                 try:
                     await asyncio.shield(work)
                 except asyncio.CancelledError:
@@ -265,6 +267,7 @@ class Builder:
                         raise
                 except Exception as error:  # nothing here may end AgentGate, which approvals need
                     print(f'[AgentGate] a texted job failed ({type(error).__name__}).', file=sys.stderr)
+                    self._go_on_saving()
                 finally:
                     self._working = None
         finally:

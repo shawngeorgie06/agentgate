@@ -90,11 +90,9 @@ class TextedJobs:
         return any(when > sent and is_cancel(text) for when, text in self._texts)
 
     def _follows(self, question: str, sent: dt.datetime) -> bool:
-        """Whether the question is the last text that was sent before this one. If two share a moment, nobody can tell."""
-        if len([when for when, _ in self._texts if when == sent]) > 1:
-            return False
-        last = max((when for when, _ in self._texts if when < sent), default=None)
-        return last is not None and {text for when, text in self._texts if when == last} == {question}
+        """Whether nothing but the question and this answer was sent since the question first came, not even a copy of it."""
+        asked = min((when for when, text in self._texts if text == question), default=None)
+        return asked is not None and asked < sent and len([when for when, _ in self._texts if asked <= when <= sent]) == 2
 
     async def reply(self, request: str, sent: dt.datetime, *, drafting: bool, texts_on: bool) -> str | None:
         """The answer to a text about a job, or None when it is about something else.

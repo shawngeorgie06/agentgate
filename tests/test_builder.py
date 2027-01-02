@@ -452,6 +452,32 @@ async def test_a_job_that_is_stopped_before_its_first_step_is_reported(place, mo
     assert not (place.home / 'call.json').exists()
 
 
+async def test_a_job_stopped_before_its_first_step_cannot_be_removed_before_its_report_is_saved(place, monkeypatch):
+    job, finish, stopping, saving, free = place.builder._job, place.jobs.finish, [], threading.Event(), threading.Event()
+
+    def stopped_first(*arguments):
+        stopping.append(asyncio.create_task(place.builder._stop(lambda *_: True, 'x')))
+        return job(*arguments)
+
+    def slow(*arguments):
+        saving.set(), free.wait(5)
+        return finish(*arguments)
+    monkeypatch.setattr(place.builder, '_job', stopped_first), monkeypatch.setattr(place.jobs, 'finish', slow)
+    await place.builder.start(REPO, 'first')
+    await place.builder.start(REPO, 'second')
+    first, api = place.builder.busy()[0], OperatorApi.__new__(OperatorApi)
+    api.broker = SimpleNamespace(jobs=place.jobs, builder=place.builder)
+    running = asyncio.create_task(place.builder.run())
+    assert await asyncio.to_thread(saving.wait, 5)
+    await until(lambda: not place.builder.busy(), 5)
+    with pytest.raises(Refused, match='being saved'):
+        await api.remove_job({'job_id': first})
+    free.set()
+    assert await stopping[0] == 2 and {item['status'] for item in place.jobs.all()} == {'stuck'} and place.builder.unsaved() == []
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+
+
 async def test_a_folder_that_cannot_be_reached_does_not_end_the_work(place, capsys):
     place.builder._folder.parent.mkdir(parents=True, exist_ok=True)
     place.builder._folder.mkdir()

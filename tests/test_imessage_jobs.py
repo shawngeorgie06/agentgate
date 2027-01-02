@@ -161,6 +161,14 @@ async def test_a_go_for_an_equal_question_from_before_is_not_taken(texted, clock
     assert again != asked and await say(texted, 'go', clock()) == BETWEEN and texted._builder.started == []
 
 
+async def test_a_copy_of_the_question_is_not_the_question(texted, clock):
+    question = await reply(texted, clock, 'Fix Room Finder')
+    for text in ('hold off', question):
+        clock.advance(1)
+        texted.seen(text, clock())
+    assert await reply(texted, clock, 'go') == BETWEEN and texted._builder.started == []
+
+
 async def test_a_late_go_for_the_first_of_two_equal_questions_is_not_taken(texted, clock):
     await reply(texted, clock, 'Fix Room Finder')
     clock.advance(1)

@@ -246,6 +246,12 @@ def test_create_event_posts_once_with_fixed_id_and_no_invitations():
     assert calendar._credentials.refreshes == 1
 
 
+@pytest.mark.parametrize('organizer, shown', [({'email': 'me@example.test', 'self': True}, None), ({'email': 'team@example.test'}, 'team@example.test'), ('odd', None)])
+def test_a_created_event_does_not_tell_the_address_of_the_account(organizer, shown):
+    calendar, _ = provider(responses=[Response(data={'id': 'abc', 'organizer': organizer})])
+    assert calendar.call('create_event', calendar_id='primary', event_id='abcdefv012', body=event_body(**EVENT)).get('organizer') == shown
+
+
 @pytest.mark.parametrize('response,message', [
     (Response(409), 'already exists'),
     (Response(401, {'error': 'access-private'}), 'Reconnect Google Calendar'),

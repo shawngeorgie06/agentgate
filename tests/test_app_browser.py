@@ -15,6 +15,7 @@ import socket
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import httpx2 as httpx
 import pytest
@@ -812,6 +813,112 @@ async def test_the_map_has_changed_before_the_page_says_that_access_is_gone(tmp_
         await expect(page.locator('#notice')).to_contain_text('no longer has access')
         assert await page.evaluate('window.left') == 0
         await page.unroute_all(behavior='ignoreErrors')
+
+
+async def test_a_change_whose_answer_was_lost_still_renews_the_map(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page = app.page
+        await expect(page.locator('.map-agent')).to_have_count(1)
+        await page.click('nav[aria-label=Main] [data-view=agents]')
+
+        async def lost(route):
+            await route.fetch()
+            await route.abort()
+        await page.route('**/api/agent-revoke', lost)
+        await page.get_by_role('button', name='Remove access').click()
+        await page.click('#confirm-revoke')
+        await expect(page.locator('.map-agent')).to_have_count(0, timeout=2500)  # the next look by itself comes later
+
+
+async def test_what_went_wrong_is_said_without_waiting_for_the_map(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page = app.page
+        await expect(page.locator('#mode-button')).to_be_enabled()
+        await page.route('**/api/access', lambda route: asyncio.sleep(0))  # no answer
+        await page.route('**/api/mode', lambda route: route.fulfill(status=409, json={'ok': False, 'reason': 'Not now.'}))
+        took = await page.evaluate('''() => new Promise(done => {
+          const began = performance.now(), look = () => document.getElementById('notice').textContent.includes('Not now.') ? done(performance.now() - began) : requestAnimationFrame(look);
+          document.getElementById('mode-button').click(); look(); })''')
+        assert took < 900
+        await page.unroute_all(behavior='ignoreErrors')
+
+
+async def test_the_project_list_folds_away_also_when_a_refresh_showed_the_first_one(tmp_path):
+    async with opened_app(tmp_path) as app:
+        jobs, page = Jobs(app.broker.agent_registry), app.page
+        app.broker.jobs = jobs
+        await page.click('.nav-item[data-view=jobs]')
+        projects, added = page.locator('.job-projects'), asyncio.Event()
+
+        async def slow(route):
+            answer = await route.fetch()
+            await added.wait()
+            await route.fulfill(response=answer)
+        await page.route('**/api/job-project-add', slow)
+        await projects.get_by_label('Add a project').fill('owner/Room-Finder')
+        async with page.expect_request('**/api/job-project-add'):
+            await projects.get_by_role('button', name='Add').click()
+        for _ in range(100):
+            if jobs.projects:
+                break
+            await asyncio.sleep(0.05)
+        await page.click('#jobs-view >> text=Refresh')
+        await expect(projects.locator('.job-project')).to_have_count(1)
+        added.set()
+        await expect(page.locator('#notice')).to_have_text('Added.')
+        await expect(projects).not_to_have_attribute('open', '')
+
+
+@pytest.mark.parametrize('start, begun', [({'dateTime': '2020-01-01T10:00:00Z'}, True), ({'date': '2020-01-01'}, True), ({'dateTime': '2099-01-01T10:00:00Z'}, False), ({'date': '2099-01-01'}, False)])
+async def test_a_request_says_when_its_event_has_already_begun(tmp_path, start, begun):
+    async with opened_app(tmp_path) as app:
+        card, common = app.page.locator('#approval-card'), {'account': 'me@example.test', 'calendar_id': 'primary'}
+        for extra in {'event': {'summary': 'Lunch', 'start': start, 'end': start}}, {'event_id': 'event12345', 'cancel_event': {'summary': 'Dinner', 'start': start, 'end': start}}:
+            asked = asyncio.create_task(app.broker.approvals.submit('local-agent', 'calendar:write', 60, json.dumps({**common, **extra}), True))
+            await expect(card.locator('h2')).to_contain_text('Lunch' if 'event' in extra else 'Dinner')
+            await expect(card.get_by_text('It has already begun')).to_be_visible(visible=begun)
+            await card.get_by_role('button', name='Reject').click()
+            assert await asked is False
+
+
+async def test_an_open_request_says_so_once_its_event_begins(tmp_path):
+    async with opened_app(tmp_path) as app:
+        card, soon = app.page.locator('#approval-card'), (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=6)).isoformat()
+        asked = asyncio.create_task(app.broker.approvals.submit('local-agent', 'calendar:write', 60, json.dumps(
+            {'account': 'me@example.test', 'calendar_id': 'primary', 'event': {'summary': 'Lunch', 'start': {'dateTime': soon}, 'end': {'dateTime': soon}}}), True))
+        await expect(card.locator('h2')).to_contain_text('Lunch')
+        await expect(card.get_by_text('It has already begun')).to_be_hidden()
+        await card.locator('h2').evaluate('heading => { heading.dataset.same = "yes"; }')
+        await expect(card.get_by_text('It has already begun')).to_be_visible(timeout=12000)
+        await expect(card.locator('h2')).to_have_attribute('data-same', 'yes')  # not drawn again
+        await card.get_by_role('button', name='Reject').click()
+        assert await asked is False
+
+
+async def test_a_request_about_an_event_without_a_start_can_be_answered(tmp_path):
+    async with opened_app(tmp_path) as app:
+        card = app.page.locator('#approval-card')
+        asked = asyncio.create_task(app.broker.approvals.submit('local-agent', 'calendar:write', 60, json.dumps(
+            {'account': 'me@example.test', 'calendar_id': 'primary', 'event_id': 'event12345', 'cancel_event': {'summary': 'Dinner'}}), True))
+        await expect(card.locator('h2')).to_contain_text('Dinner')
+        await expect(card.get_by_text('It has already begun')).to_be_hidden()
+        await card.get_by_role('button', name='Approve cancelling').click()
+        assert await asked is True
+
+
+async def test_a_whole_day_begins_in_the_time_zone_of_the_event(tmp_path):
+    async with opened_app(tmp_path) as app:
+        card = app.page.locator('#approval-card')
+        # Kiritimati is a day ahead of Pago Pago, always.
+        for zone, begun in ('Pacific/Kiritimati', True), ('Pacific/Pago_Pago', False):
+            day = datetime.datetime.now(ZoneInfo('Pacific/Kiritimati')).date().isoformat()
+            start = {'date': day, 'timeZone': zone}
+            asked = asyncio.create_task(app.broker.approvals.submit('local-agent', 'calendar:write', 60, json.dumps(
+                {'account': 'me@example.test', 'calendar_id': 'primary', 'event': {'summary': zone, 'start': start, 'end': start}}), True))
+            await expect(card.locator('h2')).to_contain_text(zone)
+            await expect(card.get_by_text('It has already begun')).to_be_visible(visible=begun)
+            await card.get_by_role('button', name='Reject').click()
+            assert await asked is False
 
 
 async def test_another_change_does_not_keep_old_access_longer(tmp_path):

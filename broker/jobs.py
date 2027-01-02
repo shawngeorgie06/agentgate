@@ -259,7 +259,7 @@ class Jobs:
                        (SELECT MAX(answered_at) FROM job_questions WHERE job_id=jobs.id), '')) DESC, rowid DESC LIMIT ?""",
                 (agent, MAX_WORKING + 20)).fetchall()
             jobs = [self._job(conn, row) for row in rows]
-        return [{'job_id': job['id'], **{key: job[key] for key in ('title', 'goal', 'status', 'started_at', 'finished_at')},
+        return [{'job_id': job['id'], **{key: job[key] for key in ('title', 'goal', 'status', 'started_at', 'finished_at', 'results', 'not_checked')},
                  'questions': [{key: item[key] for key in ('text', 'suggestion', 'answer')} for item in job['questions']],
                  'requests': [{'request_id': item['id'], **{key: item[key] for key in ('tool', 'status', 'result')}}
                               for item in job['requests']]}
@@ -657,7 +657,7 @@ def register_job_tools(mcp, broker, *, identity_resolver) -> None:
 
     @mcp.tool(name='jobs.list')
     async def list_jobs(job_id: str = '', agent: str | None = None) -> dict:
-        """List your own jobs with the owner's answers to your questions, or only the one with this job_id."""
+        """List your own jobs, or only the one with this job_id: what you reported, the owner's answers and what became of your requests."""
         return await act(agent, 'for_agent', job_id)
 
     @mcp.tool(name='jobs.ask')
@@ -674,7 +674,8 @@ def register_job_tools(mcp, broker, *, identity_resolver) -> None:
 
         tool is one of gmail.send_draft, github.create_issue, github.create_comment, calendar.create_event,
         calendar.change_event, calendar.cancel_event and calendar.answer_invitation, with that tool's own arguments.
-        It waits for up to 24 hours. Nothing happens before the owner approves. Look for the result with jobs.list.
+        It waits for up to 24 hours. Nothing happens before the owner approves. Look for the result with jobs.list,
+        under the request_id that this returns. That is AgentGate's own, not the request_id that some tools take in arguments.
         """
         answer = await act(agent, 'request', job_id, tool, arguments)
         if answer['ok'] and answer['data']['status'] not in ('waiting', 'done'):  # it ended before the owner was asked

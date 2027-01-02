@@ -25,11 +25,18 @@ let permissionsFor = null, reissueAgentId = null, revokeAgentId = null, revokeAg
 function notice(message, error = false) { $('notice').textContent = message; $('notice').classList.toggle('error', error); $('notice').hidden = !message; }
 async function api(action, options = {}) {
   const changing = options.method === 'POST';
-  const response = await fetch('/api/' + action, { ...options, headers: { Authorization: 'Bearer ' + token, ...(options.body ? {'Content-Type': 'application/json'} : {}) } });
-  const result = await response.json();
-  // It may have changed what agents may do, so the map has to know before the page says that it is done.
-  if (changing) await renewAccess();
+  let response, result;
+  try {
+    response = await fetch('/api/' + action, { ...options, headers: { Authorization: 'Bearer ' + token, ...(options.body ? {'Content-Type': 'application/json'} : {}) } });
+    result = await response.json();
+  } catch (e) {
+    if (changing) renewAccess();  // only the answer may be lost, and the change made
+    throw e;
+  }
+  const renewed = changing && renewAccess();
   if (!response.ok || !result.ok) throw Object.assign(new Error(result.reason || 'Request failed.'), {answered: response.status !== 500});
+  // It may have changed what agents may do, so the map has to know before the page says that it is done.
+  await renewed;
   return result.data;
 }
 const TITLES = {inbox:'Inbox', drafts:'Drafts', approvals:'Approvals', jobs:'Jobs', activity:'Activity', agents:'Agents', permissions:'Permissions', connections:'Connections', apikeys:'API keys', grants:'Temporary access', imessage:'iMessage'};
@@ -189,6 +196,7 @@ function updateMap() {
   catch (e) { console.error(e); }
   const left = $('time-left'), item = waitingNow.find(row => row.id === pendingId);
   if (left && item) left.textContent = timeLeft(item.expires_at);
+  noteStarted();
   for (const asker of document.querySelectorAll('.asker b:first-child')) asker.className = 'agent-' + colorOf(access.agents, asker.textContent);
 }
 narrow.addEventListener('change', updateMap); addEventListener('resize', updateMap);
@@ -302,11 +310,25 @@ function eventTime(value, ending) {
     ...(at.getSeconds() ? {second: '2-digit'} : {}), ...(zone ? {timeZone: value.timeZone} : {})};
   try { return at.toLocaleString(undefined, parts) + zone; } catch (_) { return String(value.dateTime) + zone; }  // a zone this browser does not know
 }
+// A request can wait for hours, and its event does not. Looked at again with every status check, as the card may stay open that long.
+let noteStarted = () => {};
+function whenStarted(card, start) {
+  detail(card, 'Note', 'It has already begun, or is over.');
+  const note = [...card.children].slice(-2);
+  noteStarted = () => { const begun = hasBegun(start); for (const part of note) part.hidden = !begun; };
+  noteStarted();
+}
+function hasBegun(start) {
+  if (!start?.date) return new Date(start?.dateTime) < Date.now();  // false if there is no time, or none that can be read
+  const today = timeZone => { const now = {}; for (const {type, value} of new Intl.DateTimeFormat('en-US', {timeZone, year: 'numeric', month: '2-digit', day: '2-digit'}).formatToParts()) now[type] = value; return `${now.year}-${now.month}-${now.day}`; };
+  try { return start.date <= today(start.timeZone || undefined); } catch (_) { return start.date <= today(); }  // a zone this browser does not know
+}
 // Everything about the event that is there now and, beside it, everything that would be sent.
 const ANSWERS = {accepted: 'Yes', declined: 'No', tentative: 'Maybe'};
 function eventReview(card, preview) {
   const answers = preview.answer_event, now = preview.cancel_event || (answers || preview.change_event).now, change = preview.change_event?.change || {};
   detail(card, 'Account', preview.account); detail(card, 'Calendar', shown(preview.calendar_id)); detail(card, 'Event ID', preview.event_id);
+  whenStarted(card, change.start || now.start);
   if (now.one_of_a_series) detail(card, 'Applies to', 'This date only. The rest of the series stays.');
   const read = (key, value) => key === 'start' || key === 'end' ? eventTime(value, key === 'end') : shown(value);
   for (const [key, label] of [['summary', 'Title'], ['start', 'Starts'], ['end', 'Ends'], ['location', 'Location'], ['description', 'Description']]) {
@@ -336,7 +358,7 @@ function eventReview(card, preview) {
 // Everything about the event that would be added, and everyone who would be invited to it.
 function newEvent(card, {account, calendar_id, event}) {
   detail(card, 'Account', account); detail(card, 'Calendar', shown(calendar_id)); detail(card, 'Title', shown(event.summary));
-  detail(card, 'Starts', eventTime(event.start)); detail(card, 'Ends', eventTime(event.end, true));
+  detail(card, 'Starts', eventTime(event.start)); detail(card, 'Ends', eventTime(event.end, true)); whenStarted(card, event.start);
   if (event.location) detail(card, 'Location', shown(event.location));
   if (event.description) detail(card, 'Description', shown(event.description));
   detail(card, 'Reminders', 'None');
@@ -360,7 +382,7 @@ function renderApproval(pending, waiting = []) {
   redraw = false;
   const replaced = pendingId && pending && waiting.length && pending.id !== selectedApproval, other = (pending?.id || null) !== pendingId;
   pendingId = pending?.id || null;
-  const target = $('approval-card'); target.replaceChildren();
+  const target = $('approval-card'); target.replaceChildren(); noteStarted = () => {};
   if (!pending) { empty(target, 'All clear. A request that needs your OK will appear here.'); return; }
   const base = parse(pending.credential).base, isSend = base === 'gmail:send';
   const isPolicyChange = typeof pending.credential === 'string' && isRule(pending.credential);

@@ -65,13 +65,16 @@ export async function renderJobs(container, api, {notice, colorOf}) {
     }
     field.placeholder = 'owner/name'; field.required = true; field.maxLength = 200; field.autocapitalize = 'none'; field.spellcheck = false; field.value = newProject;
     const add = node('button', 'Add'); label.append(field); form.append(label, add); section.append(form);
-    form.addEventListener('submit', event => { event.preventDefault(); const repo = field.value; change(add, 'job-project-add', {repo}, 'Added.', () => clear(repo)); });
+    form.addEventListener('submit', event => { event.preventDefault(); const repo = field.value; change(add, 'job-project-add', {repo}, 'Added.', () => clear(repo, !projects.length)); });
     return section;
   }
   // The form may have been drawn again since, and something else typed in it.
-  function clear(repo) {
+  function clear(repo, first) {
     const now = container.querySelector('.job-projects input');
-    if (now?.value === repo) now.value = '';
+    if (now?.value !== repo) return;
+    now.value = '';
+    // The list folds away once it has a project, also when a refresh has shown that one already.
+    if (first) container.querySelector('.job-projects:has(.job-project)')?.removeAttribute('open');
   }
   async function change(button, action, data, done, saved) {
     button.disabled = true;

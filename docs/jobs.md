@@ -47,7 +47,7 @@ At the end call jobs.finish with what you did, the pull request for each result,
 | `jobs.start` | Starts a job with a title and a goal, and returns its `job_id` |
 | `jobs.ask` | Leaves a question for you. It returns at once, so the agent can go on |
 | `jobs.request` | Asks for a change that needs your approval. It [waits for you](#requests-that-wait), and the agent goes on |
-| `jobs.list` | Shows the agent its own jobs, or one of them, with your answers and what became of its requests |
+| `jobs.list` | Shows the agent its own jobs, or one of them, with its report, your answers and what became of its requests, but not what AgentGate found about its pull requests |
 | `jobs.finish` | Reports the job as `done` or `stuck`, with results and what was not checked |
 
 The same is available from the [command line](../README.md#json-command-line-client):
@@ -86,7 +86,7 @@ answer 3fa9c1 Keep the old name
 An ordinary request runs out after a few minutes, so one made at night is refused before you wake up. An agent can hand a change to its job instead, with `jobs.request`. AgentGate keeps it for you and makes the change only after you approve it in **Approvals**, where the card names the job. The agent can stop in the meantime, and the **Jobs** page shows what came of it.
 
 - It works for sending a Gmail draft, creating a GitHub issue or comment, creating, changing or cancelling a calendar event, and answering an invitation. The agent needs the same permissions as without a job, and they are checked again just before the change is made.
-- A request waits for up to 24 hours. After that it is refused.
+- A request waits for up to 24 hours. After that it is refused. A calendar event can begin before that, and then its card says so.
 - What waits is lost when AgentGate stops or the computer restarts, and the job then says so. Sleep does not end it, but the 24 hours go on.
 - Switching between AUTO and MANUAL, revoking the agent, giving it a new credential or removing the job refuses what waits.
 - If a reply was lost after the change went out, the page says **Uncertain** and what to check. It is not tried again.

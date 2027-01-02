@@ -14,8 +14,10 @@ from broker.approval import ApprovalQueue
 from broker.imessage_agent import FALLBACK_MESSAGE, _clean_reply
 from broker.imessage_bridge import _normalize_message
 from broker.imessage_jobs import NOT_SEEN, TextedJobs, is_cancel, is_go, is_stop
+from broker.imessage_commands import parse_answer
 from broker.imessage_state import MessageLedger
 from broker.imessage_understand import APPROVAL_REPLY
+from broker.jobs import TEXT_LIMIT, JobError, _text
 from tests.test_imessage_jobs import ROOMS, FakeBuilder
 from tests.test_imessage_service import Clock, FakeModel, FakeWorld, event, make_service, pair, registry, submit, wait_until  # noqa: F401
 
@@ -276,6 +278,29 @@ async def test_what_arrives_late_while_a_draft_is_open_leaves_no_trace(tmp_path,
         world.queue.put_nowait({**event(clock, 9200, 'stop the job'), 'date': clock.now})
         await wait_until(lambda: len(world.sent) == 2)
         assert world.sent[1][1] == 'Stopped.' and builder.count == 0
+
+
+@pytest.mark.parametrize('text, asked', [
+    ('Open Search: fix the typo', True), ('in open search, please fix the typo', True), ('fix the typo in Open Search', True),
+    ('Open Search: fix the typo?', False), ('Open Search: what is new', False), ('open search results for shoes', False),
+    ('open the search: fix it', False), ('Open Search: search for typos', False)])
+async def test_a_project_can_be_called_like_a_lookup(text, asked):
+    builder, clock = FakeBuilder(), Clock()
+    builder.named_in = lambda words: ['owner/open-search'] if 'open search' in words.lower() else []
+    jobs = TextedJobs(builder, clock)
+    assert jobs.plainly_asked(text) is asked
+    if asked:
+        assert (await jobs.reply(text, clock(), drafting=False, texts_on=True)).startswith('New job for owner/open-search')
+
+
+def test_an_answer_that_was_cut_is_too_long_to_save():
+    raw = {'id': 1, 'chat_id': 7, 'guid': 'a', 'chat_guid': 'b', 'is_from_me': True, 'is_group': False, 'created_at': '2027-01-01T00:00:00Z'}
+    for start in 'answer abc123', '/agent answer abc123: yes':
+        cut = _normalize_message({**raw, 'text': start + ' ' * 4000 + 'Use the old name'}, 7)
+        *_, code, words = parse_answer(cut, 7)
+        assert code == 'abc123' and len(words) == 4000
+        with pytest.raises(JobError, match='long|characters'):
+            _text(words, 'The answer', TEXT_LIMIT)
 
 
 @pytest.mark.parametrize('start', ['go', 'cancel', 'stop the job', 'approve abc123'])

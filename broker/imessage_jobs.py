@@ -137,17 +137,25 @@ class TextedJobs:
         """Whether this is a go while AgentGate's question is still on its way into the chat."""
         return is_go(text) and self.asking() and self._arrived(self._asked.question) is None
 
+    def _named_first(self, text: str) -> str | None:
+        """What a short text says after the project it begins with, if that is work: 'Open Search: fix …' is no search."""
+        if len(text) > PLAIN_JOB_LIMIT:
+            return None
+        first = _FIRST.fullmatch(_tidy(text))
+        if first is None or _WORK.match(first['work']) is None or _not_work(first['work']):
+            return None
+        named = _letters(first['project'])
+        return first['work'] if any(named in (_letters(repo), _letters(repo.partition('/')[2])) for repo in self._builder.named_in(first['project'])) else None
+
+    def _for_others(self, text: str) -> bool:
+        return _not_work(text) and self._named_first(text) is None
+
     def plainly_asked(self, text: str) -> bool:
         """Whether a text without "/agent" is clearly a job for a project."""
-        if len(text) > PLAIN_JOB_LIMIT or _not_work(text):
+        if len(text) > PLAIN_JOB_LIMIT or self._for_others(text):
             return False
-        text = _tidy(text)
-        first = _FIRST.fullmatch(text)
-        if first and any(_letters(first['project']) in (_letters(repo), _letters(repo.partition('/')[2])) for repo in self._builder.named_in(first['project'])):
-            text_of_work = first['work']
-        else:
-            text_of_work = text
-        return _WORK.match(text_of_work) is not None and bool(self._builder.named_in(text))
+        work = self._named_first(text) is not None or _WORK.match(_tidy(text)) is not None
+        return work and bool(self._builder.named_in(text))
 
     def about_something_older(self, words: str, sent: dt.datetime) -> bool:
         """A go from before the open question, or a cancel from before its job, says nothing about it, and it stays open."""
@@ -196,7 +204,7 @@ class TextedJobs:
             if not count and self._builder.going():
                 return OLD_STOP
             return ('No job was going.' if not count else 'Stopped.' if count == 1 else f'Stopped {count} jobs.')
-        if drafting or _not_work(request):
+        if drafting or self._for_others(request):
             return None
         repos = self._builder.named_in(request)
         if not repos:

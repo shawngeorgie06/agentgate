@@ -1,3 +1,4 @@
+import asyncio
 import datetime as dt
 import itertools
 
@@ -188,6 +189,18 @@ async def test_stop_is_for_the_open_draft_only_when_nothing_is_going(texted, clo
     assert await reply(texted, clock, 'stop the job', drafting=True) == 'Stopped.'
 
 
+async def test_a_stop_after_a_go_that_waits_counts_for_that_job_too(texted, clock):
+    await reply(texted, clock, 'Fix Room Finder')
+    clock.advance(1)
+    go = clock()
+    texted.seen('go', go, 'go')
+    clock.advance(1)
+    texted._builder.count = 1
+    assert await say(texted, 'stop the job', clock()) == 'Stopped.'
+    await texted.reply('go', go, drafting=False, texts_on=True)
+    assert texted._builder.started == []
+
+
 async def test_a_late_go_for_the_first_of_two_equal_questions_is_not_taken(texted, clock):
     await reply(texted, clock, 'Fix Room Finder')
     clock.advance(1)
@@ -337,6 +350,35 @@ async def test_a_late_word_from_before_the_question_leaves_it_open(tmp_path, reg
         await wait_until(lambda: len(world.sent) == 2)
         assert world.sent[1][1].startswith('Started') and builder.started == [(ROOMS, 'Fix Room Finder')]
     finally:
+        await service.stop()
+
+
+@pytest.mark.parametrize('why', ['limit', 'busy'])
+async def test_a_stop_waits_for_nothing(tmp_path, registry, why):  # noqa: F811
+    free = asyncio.Event()
+
+    class Model(FakeModel):
+        async def answer(self, prompt, context, history='', style=''):
+            if why == 'busy':
+                await free.wait()
+            return 'Hello.'
+    world, clock, builder = FakeWorld(), Clock(), FakeBuilder()
+    service = make_service(tmp_path, world, clock, registry=registry, model=Model(), builder=builder)
+    await pair(service, world)
+    await service.enable()
+    world.sent.clear()
+    try:
+        if why == 'limit':
+            while service._limiter.admit(clock()) == 'accept':
+                pass
+        builder.count = 1
+        world.queue.put_nowait(event(clock, 600, '/agent hello'))
+        clock.advance(1)
+        world.queue.put_nowait(event(clock, 601, '/agent stop the job'))
+        await wait_until(lambda: any(text == 'Stopped.' for _, text, *_ in world.sent))
+        assert builder.count == 0
+    finally:
+        free.set()
         await service.stop()
 
 

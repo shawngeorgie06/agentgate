@@ -338,7 +338,7 @@ async def test_an_old_claude_code_is_not_started(place, version):
     assert '2.1.341 or newer' in job['results'][0]['text'] and not (place.home / 'call.json').exists()
 
 
-@pytest.mark.parametrize('name', ['release+next', '开发', 'a/b.c'])
+@pytest.mark.parametrize('name', ['release+next', '开发', 'a/b.c', 'release\u00a0candidate\u00a0', 'n' * 220])
 async def test_the_main_branch_can_have_any_name(place, name):
     git('branch', '-m', 'trunk', name, cwd=place.remote)
     job = await carry_out(place)

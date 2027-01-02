@@ -43,7 +43,7 @@ PROTECTED = ('.github/', '.circleci/', '.gitmodules/')
 KEY = (r'(?:gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{30}'
        r'|xox[a-z]-[A-Za-z0-9-]{10})|-----BEGIN [A-Z ]*PRIVATE KEY-----)')
 SECRET, ADDED_SECRET = re.compile(KEY), re.compile(r'^\+.*' + KEY, re.MULTILINE)
-BRANCH = re.compile(r'(?!-)[^\s\x00-\x1f\x7f]{1,200}')  # git has checked the rest; it must not read as an option
+BRANCH = re.compile(r'(?!-)[^\x00-\x20\x7f]{1,255}')  # git has checked the rest; it must not read as an option
 OLDEST = 2, 1, 341  # Claude Code from before does not know every limit in settings()
 ENDED_EARLY = 'AgentGate stopped before it could save how this job ended. Look on GitHub for a pull request or a branch whose name starts with agentgate/ before you text it again.'
 SIGN_IN = 'Claude Code is not signed in with your Claude subscription on this computer. Open Terminal, type claude, and sign in with /login. Then text the job again.'
@@ -592,7 +592,7 @@ class _Copy:
             code = 1
         if code != 0:
             raise Problem(f'AgentGate could not copy {self._repo} from GitHub. Check its name in AgentGate → Jobs, and that gh is signed in on this computer.')
-        base = (await self._output('symbolic-ref', '--short', 'refs/remotes/origin/HEAD')).strip().removeprefix('origin/')
+        base = (await self._output('symbolic-ref', '--short', 'refs/remotes/origin/HEAD')).removesuffix('\n').removeprefix('origin/')
         if not BRANCH.fullmatch(base):
             raise Problem('AgentGate could not tell which branch the pull request should go into.')
         return base

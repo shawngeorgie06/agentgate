@@ -45,6 +45,10 @@ def is_cancel(text: str) -> bool:
     return CANCEL.fullmatch(_plain(text)) is not None
 
 
+def is_stop(text: str) -> bool:
+    return STOP_ALL.fullmatch(_plain(text)) is not None
+
+
 class _Asked(NamedTuple):
     repo: str
     task: str
@@ -77,6 +81,10 @@ class TextedJobs:
     def asking(self) -> bool:
         return self._asked is not None and self._clock() < self._asked.when + ASKED_FOR
 
+    def stops(self, request: str) -> bool:
+        """A stop for work that is going waits for nothing: not for its turn, and not for the hourly limit."""
+        return is_stop(request) and self._builder.going()
+
     def about_something_older(self, words: str, sent: dt.datetime) -> bool:
         """A go from before the open question, or a cancel from before its job, says nothing about it, and it stays open."""
         if not self.asking():
@@ -87,7 +95,7 @@ class TextedJobs:
 
     def _cancelled_since(self, sent: dt.datetime) -> bool:
         """The owner can think better of it while a job or a go waits for its turn."""
-        return any(when > sent and is_cancel(text) for when, text, _ in self._texts)
+        return any(when > sent and (is_cancel(text) or is_stop(text)) for when, text, _ in self._texts)
 
     def _follows(self, question: str, sent: dt.datetime) -> bool:
         """Whether nothing but the question and this answer was sent since the question first came, not even a copy of it."""
@@ -112,7 +120,7 @@ class TextedJobs:
         if asked is not None and is_cancel(request):
             return CANCELLED
         # With an email draft open, these words can be meant for it. A job that is going must be easy to stop, so that comes first.
-        if STOP_ALL.fullmatch(request) and not (drafting and not self._builder.going()):
+        if is_stop(request) and not (drafting and not self._builder.going()):
             count = await self._builder.stop()
             return ('No job was going.' if not count else 'Stopped.' if count == 1 else f'Stopped {count} jobs.')
         if request.rstrip().endswith('?') and not _WORK_ASKED.match(request):

@@ -749,11 +749,12 @@ class IMessageService:
         Commands queue behind the worker so a command waiting on an approval cannot block the reader, which must
         keep reading so an 'approve' reply can arrive.
         """
-        jobs, answers = asyncio.Queue(), asyncio.Queue()
+        jobs, answers, stops = asyncio.Queue(), asyncio.Queue(), asyncio.Queue()
         self._announcing, self._deciding = asyncio.Lock(), asyncio.Lock()
         tasks = {
-            asyncio.create_task(self._read(bridge, chat_id, agent_id, identity, jobs, answers)),
+            asyncio.create_task(self._read(bridge, chat_id, agent_id, identity, jobs, answers, stops)),
             asyncio.create_task(self._work(bridge, agent_id, jobs)),
+            asyncio.create_task(self._work(bridge, agent_id, stops)),
             asyncio.create_task(self._announce(bridge)),
             asyncio.create_task(self._summarize(bridge)),
             asyncio.create_task(self._save_answers(bridge, agent_id, answers)),
@@ -767,11 +768,11 @@ class IMessageService:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             # Commands claimed but never started are skipped, not replayed, so a torn-down loop cannot answer late.
-            for queue in (jobs, answers):
+            for queue in (jobs, answers, stops):
                 while not queue.empty():
                     self._ledger.mark_result(queue.get_nowait()[0], 'skipped')
 
-    async def _read(self, bridge, chat_id, agent_id, identity, jobs, answers):
+    async def _read(self, bridge, chat_id, agent_id, identity, jobs, answers, stops):
         async for event in bridge.messages():
             self._cursor = max(self._cursor, event['rowid'])
             if self._texted is not None and event.get('chat_id') == chat_id and event.get('is_from_me') is True:
@@ -786,7 +787,8 @@ class IMessageService:
                     raise _Halt(ERR_REVOKED)
                 message_id, rowid, date, request = command
                 if self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
-                    jobs.put_nowait((message_id, date, request, False))
+                    stop = self._texted is not None and self._texted.stops(request)
+                    (stops if stop else jobs).put_nowait((message_id, date, request, stop))
                 continue
             # Only these words, and only while AgentGate has asked. Its own texts never consist of them.
             if (plain is not None and self._texted is not None and (is_go(plain[3]) or is_cancel(plain[3]))
@@ -873,8 +875,8 @@ class IMessageService:
         while True:
             await self._command(bridge, agent_id, *await jobs.get())
 
-    async def _command(self, bridge, agent_id, message_id, sent, request, bare):
-        verdict = self._limiter.admit(self._clock())
+    async def _command(self, bridge, agent_id, message_id, sent, request, only_jobs):
+        verdict = 'accept' if self._texted is not None and self._texted.stops(request) else self._limiter.admit(self._clock())
         if verdict != 'accept':
             if verdict == 'notify':
                 await self._notify(bridge, RATE_NOTICE)
@@ -886,7 +888,7 @@ class IMessageService:
             if reply is not None:
                 await self._answer_command(bridge, message_id, reply)
                 return
-        if bare:  # a second "go", or one that came too late: a text without /agent is nothing else for the assistant
+        if only_jobs:  # a second "go", one that came too late, or a stop for a job that just ended: nothing for the assistant
             self._ledger.mark_result(message_id, 'skipped')
             return
         self._style.observe(request)

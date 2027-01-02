@@ -68,7 +68,7 @@ Questions are answered one after another, so you can send the next one without w
 
 A text that names a project you added in **Jobs** starts [a job](jobs.md#text-a-job), after AgentGate has repeated it back and you replied `go`.
 
-AgentGate answers at most 30 questions and 120 approval replies per hour, counted separately. When you go over, it sends one notice and drops the rest until there is room again.
+AgentGate answers at most 30 questions and 120 approval replies per hour, counted separately. When you go over, it sends one notice and drops the rest until there is room again. `/agent stop the job` always works while a job is going.
 
 ## Drafting email replies
 

@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import datetime as dt
 import json
 import os
 import sqlite3
@@ -492,6 +493,30 @@ async def test_a_job_stopped_before_its_first_step_cannot_be_removed_before_its_
     assert await stopping[0] == 2 and {item['status'] for item in place.jobs.all()} == {'stuck'} and place.builder.unsaved() == []
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
+
+
+async def test_a_stop_is_for_the_jobs_from_before_it(place):
+    early, sent, late = (dt.datetime(2027, 1, 1, 12, minute, tzinfo=dt.timezone.utc) for minute in range(3))
+    await place.builder.start(REPO, 'early', early)
+    await place.builder.start(REPO, 'late', late)
+    assert await place.builder.stop(sent=sent) == 1 and len(place.builder.busy()) == 1
+    assert {job['title'][-5:]: job['status'] for job in place.jobs.all()} == {'early': 'stuck', ' late': 'working'}
+    assert await place.builder.stop(sent=late + dt.timedelta(seconds=1)) == 1
+
+
+async def test_any_trouble_with_saving_is_tried_again(place, monkeypatch):
+    monkeypatch.setattr(module, 'SAVE_AGAIN', 0.05)
+    finish, tries = place.jobs.finish, []
+
+    def odd(*arguments):
+        tries.append(arguments)
+        if len(tries) < 3:
+            raise RuntimeError('odd')
+        return finish(*arguments)
+    monkeypatch.setattr(place.jobs, 'finish', odd)
+    await place.builder.start(REPO, 'x')
+    assert await place.builder.stop() == 1
+    await until(lambda: place.jobs.all()[0]['status'] == 'stuck', 5)
 
 
 async def test_a_folder_that_cannot_be_reached_does_not_end_the_work(place, capsys):

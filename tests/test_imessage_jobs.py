@@ -5,7 +5,7 @@ import itertools
 import pytest
 
 from broker.approval import ApprovalQueue
-from broker.imessage_jobs import BETWEEN, CANCELLED, TextedJobs
+from broker.imessage_jobs import BETWEEN, CANCELLED, OLD_STOP, TextedJobs
 from broker.jobs import JobError
 from tests.test_imessage_service import SELF_CHAT, Clock, FakeModel, FakeWorld, event, make_service, pair, wait_until
 from tests.test_imessage_service import fast_timers, registry  # noqa: F401
@@ -18,12 +18,12 @@ IDS = itertools.count()
 
 class FakeBuilder:
     def __init__(self, error=None):
-        self.started, self.error, self.count = [], error, 0
+        self.started, self.error, self.count, self.since = [], error, 0, Clock()()
 
     def named_in(self, text):
         return [repo for repo, name in ((ROOMS, 'room finder'), (PILL, 'notchpill')) if name in text.lower()]
 
-    async def start(self, repo, task):
+    async def start(self, repo, task, said_go):
         if self.error:
             raise self.error
         self.started.append((repo, task))
@@ -32,7 +32,9 @@ class FakeBuilder:
     def going(self):
         return self.count > 0
 
-    async def stop(self):
+    async def stop(self, sent):
+        if sent < self.since:
+            return 0
         going, self.count = self.count, 0
         return going
 
@@ -199,6 +201,13 @@ async def test_a_stop_after_a_go_that_waits_counts_for_that_job_too(texted, cloc
     assert await say(texted, 'stop the job', clock()) == 'Stopped.'
     await texted.reply('go', go, drafting=False, texts_on=True)
     assert texted._builder.started == []
+
+
+async def test_a_stop_from_before_the_job_that_is_going_says_so(texted, clock):
+    earlier = clock()
+    clock.advance(60)
+    texted._builder.count, texted._builder.since = 1, clock()
+    assert await say(texted, 'stop the job', earlier) == OLD_STOP and texted._builder.count == 1
 
 
 async def test_a_late_go_for_the_first_of_two_equal_questions_is_not_taken(texted, clock):

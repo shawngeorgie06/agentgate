@@ -27,6 +27,7 @@ TEXTS_KEPT = 1000
 TASK_LIMIT = 1000  # shown in full before the go
 
 BETWEEN = 'Something else came in between, so nothing was started. Please text the job again.'
+OLD_STOP = 'That stop was sent before the job that is going now, so it goes on. To stop it, text “/agent stop the job” again.'
 CANCELLED = 'Okay, nothing was started.'
 NOT_SAVED = 'The job could not be saved, so nothing was started. Please text it again in a moment.'
 TOO_LONG = f'That job is too long for a text. Please describe it in at most {TASK_LIMIT} characters.'
@@ -116,12 +117,14 @@ class TextedJobs:
                 return CANCELLED
             if not self._follows(asked.question, sent):
                 return BETWEEN
-            return await self._start(asked.repo, asked.task, texts_on)
+            return await self._start(asked.repo, asked.task, sent, texts_on)
         if asked is not None and is_cancel(request):
             return CANCELLED
         # With an email draft open, these words can be meant for it. A job that is going must be easy to stop, so that comes first.
         if is_stop(request) and not (drafting and not self._builder.going()):
-            count = await self._builder.stop()
+            count = await self._builder.stop(sent=sent)
+            if not count and self._builder.going():
+                return OLD_STOP
             return ('No job was going.' if not count else 'Stopped.' if count == 1 else f'Stopped {count} jobs.')
         if request.rstrip().endswith('?') and not _WORK_ASKED.match(request):
             return None
@@ -149,9 +152,9 @@ class TextedJobs:
         self._asked = _Asked(repo, task, self._clock(), _plain(question), sent)
         return question
 
-    async def _start(self, repo, task, texts_on):
+    async def _start(self, repo, task, sent, texts_on):
         try:
-            before = await self._builder.start(repo, task)
+            before = await self._builder.start(repo, task, sent)
         except JobError as error:
             return f'{error} Nothing was started.'
         except Exception:  # a busy or damaged file must not end the connection, which approvals use as well

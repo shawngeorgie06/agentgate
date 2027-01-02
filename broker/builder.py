@@ -168,6 +168,10 @@ class Builder:
     def busy(self) -> list[str]:
         return [*([self._working[0]] if self._working else []), *(job_id for job_id, _, _ in self._waiting)]
 
+    def starting(self) -> bool:
+        """A job may be saved already and not be in line yet."""
+        return self._starting > 0
+
     async def stop(self, job_id: str | None = None) -> int:
         """Stop one job, or all of them. What is already on GitHub stays there. Returns how many were stopped."""
         chosen = [item for item in self._waiting if job_id in (None, item[0])]

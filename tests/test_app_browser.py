@@ -1346,6 +1346,9 @@ async def test_projects_for_texted_jobs_are_chosen_and_a_job_can_be_stopped(tmp_
         def busy(self):
             return [] if self.stopped else [job_id]
 
+        def starting(self):
+            return False
+
         async def stop(self, job):
             self.stopped.append(job)
             jobs.finish('Claude Code', job, 'stuck', [{'text': 'This job was stopped.'}], '')
@@ -1360,9 +1363,25 @@ async def test_projects_for_texted_jobs_are_chosen_and_a_job_can_be_stopped(tmp_
         await projects.get_by_role('button', name='Add').click()
         await expect(page.locator('#notice')).to_contain_text('OWNER/NAME')
         await expect(projects.get_by_label('Add a project')).to_have_value('not a project')
+        # A reload of the list while the answer is on its way keeps what was typed.
+        answer = asyncio.Event()
+
+        async def later(route):
+            await answer.wait()
+            await route.continue_()
+        await page.route('**/api/job-project-add', later)
+        await page.evaluate("document.querySelector('#notice').textContent = ''")
+        await projects.get_by_role('button', name='Add').click()
+        await page.click('#jobs-view >> text=Refresh')
+        await expect(projects.get_by_role('button', name='Add')).to_be_enabled()
+        answer.set()
+        await expect(page.locator('#notice')).to_contain_text('OWNER/NAME')
+        await expect(projects.get_by_label('Add a project')).to_have_value('not a project')
+        await page.unroute('**/api/job-project-add')
         await projects.get_by_label('Add a project').fill('https://github.com/owner/Room-Finder')
         await projects.get_by_role('button', name='Add').click()
         await expect(projects.locator('.job-project')).to_contain_text('owner/Room-Finder')
+        await expect(projects.get_by_label('Add a project')).to_have_value('')
         assert jobs.projects == ['owner/Room-Finder']
         job_id = jobs.start('Claude Code', 'Room-Finder: fix the search', 'fix the search in room finder')['job_id']
         app.broker.builder = Going()
@@ -1377,6 +1396,7 @@ async def test_projects_for_texted_jobs_are_chosen_and_a_job_can_be_stopped(tmp_
         assert Going.stopped == [job_id]
         await projects.get_by_role('button', name='Remove owner/Room-Finder').click()
         await expect(projects.locator('.job-project')).to_have_count(0)
+        await expect(page.locator('#notice')).to_contain_text('sends nothing more to GitHub')
         assert jobs.projects == []
 
 

@@ -1,8 +1,10 @@
 import asyncio
+import contextlib
 import json
 import sqlite3
 import subprocess
 import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +13,7 @@ from broker import builder as module
 from broker.agent_registry import AgentRegistry, AgentRegistryError
 from broker.builder import MODEL, WORKER, Builder, name_pattern, node_folder, settings, swift_folders
 from broker.jobs import JobError, Jobs
+from broker.operator_api import OperatorApi, Refused
 
 REPO = 'owner/Room-Finder'
 SIGNED_IN = {'loggedIn': True, 'authMethod': 'claude.ai'}
@@ -401,6 +404,47 @@ def test_a_project_can_be_pasted_as_its_address(place, given, kept):
 def test_anything_else_is_not_a_project(place, given):
     with pytest.raises(JobError):
         place.jobs.add_project(given)
+
+
+def test_a_removed_project_does_not_come_back_when_two_changes_meet(place, monkeypatch):
+    saved, removed, opened = threading.Event(), threading.Event(), place.jobs._open
+
+    @contextlib.contextmanager
+    def slow_after_saving():
+        with opened() as conn:
+            yield conn
+        if threading.current_thread() is adding:
+            saved.set()
+            removed.wait(0.5)
+    monkeypatch.setattr(place.jobs, '_open', slow_after_saving)
+    adding = threading.Thread(target=place.jobs.add_project, args=('owner/other',))
+    adding.start()
+    assert saved.wait(5)
+    place.jobs.remove_project(REPO)
+    removed.set(), adding.join()
+    assert place.jobs.projects == ['owner/other']
+
+
+async def test_a_job_that_is_just_starting_cannot_be_removed(place, monkeypatch):
+    saved, go_on, start = threading.Event(), threading.Event(), place.jobs.start
+
+    def slow(*arguments):
+        job = start(*arguments)
+        saved.set(), go_on.wait(5)
+        return job
+    monkeypatch.setattr(place.jobs, 'start', slow)
+    api = OperatorApi.__new__(OperatorApi)
+    api.broker = SimpleNamespace(jobs=place.jobs, builder=place.builder)
+    starting = asyncio.create_task(place.builder.start(REPO, 'fix it'))
+    assert await asyncio.to_thread(saved.wait, 5)
+    job_id, = place.jobs.unfinished(WORKER)
+    with pytest.raises(Refused, match='just starting'):
+        await api.remove_job({'job_id': job_id})
+    go_on.set()
+    await starting
+    with pytest.raises(Refused, match='Stop this job first'):
+        await api.remove_job({'job_id': job_id})
+    assert place.jobs.unfinished(WORKER) == place.builder.busy() == [job_id]
 
 
 async def test_node_from_nvm_can_be_read_and_found(place):

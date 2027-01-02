@@ -60,17 +60,22 @@ export async function renderJobs(container, api, {notice, colorOf}) {
     for (const repo of projects) {
       const line = node('div', undefined, 'job-project'), remove = node('button', 'Remove', 'quiet');
       remove.type = 'button'; remove.setAttribute('aria-label', `Remove ${repo}`);
-      remove.addEventListener('click', () => change(remove, 'job-project-remove', {repo}, 'Removed. A job that is already going goes on.'));
+      remove.addEventListener('click', () => change(remove, 'job-project-remove', {repo}, 'Removed. A job for it that is still going sends nothing more to GitHub.'));
       line.append(node('span', repo), remove); section.append(line);
     }
     field.placeholder = 'owner/name'; field.required = true; field.maxLength = 200; field.autocapitalize = 'none'; field.spellcheck = false; field.value = newProject;
     const add = node('button', 'Add'); label.append(field); form.append(label, add); section.append(form);
-    form.addEventListener('submit', event => { event.preventDefault(); const repo = field.value; field.value = ''; change(add, 'job-project-add', {repo}, 'Added.').then(ok => { if (!ok) field.value = repo; }); });
+    form.addEventListener('submit', event => { event.preventDefault(); const repo = field.value; change(add, 'job-project-add', {repo}, 'Added.', () => clear(repo)); });
     return section;
   }
-  async function change(button, action, data, done) {
+  // The form may have been drawn again since, and something else typed in it.
+  function clear(repo) {
+    const now = container.querySelector('.job-projects input');
+    if (now?.value === repo) now.value = '';
+  }
+  async function change(button, action, data, done, saved) {
     button.disabled = true;
-    try { await post(action, data); await load(); notice(done); return true; }
+    try { await post(action, data); saved?.(); await load(); notice(done); return true; }
     catch (e) { notice(e.message, true); button.disabled = false; return false; }
   }
 

@@ -136,7 +136,7 @@ class Jobs:
             self.projects = self._projects(conn)  # GitHub repositories that a texted job may be about
             # Kept in memory, because the app asks every second or two and may never wait for the file.
             self.open_questions = self._count(conn)
-        self._asking = threading.Lock()
+        self._asking, self._choosing = threading.Lock(), threading.Lock()
         # Which chat gets the summaries. Not in the iMessage settings, which an older AgentGate must be able to read.
         self.text_chat = row['chat_id'] if row else None
         self.texts_since = _when(row['since']) if row else None  # when that was last turned on or off
@@ -311,22 +311,27 @@ class Jobs:
     def now(self) -> str:
         return _stamp(self.clock())
 
+    @contextlib.contextmanager
+    def _change_projects(self):
+        """The list in memory follows the saved one in the same order, or a removed project could come back."""
+        with self._choosing:
+            with self._open() as conn:
+                yield conn
+                projects = self._projects(conn)
+            self.projects = projects
+
     def add_project(self, repo) -> None:
         found = REPOSITORY.fullmatch(repo.strip()) if isinstance(repo, str) else None
         if found is None or found[2] in ('.', '..'):
             raise JobError('Write the project as OWNER/NAME, as GitHub shows it.')
-        with self._open() as conn:
+        with self._change_projects() as conn:
             if len(self._projects(conn)) >= MAX_PROJECTS:
                 raise JobError('The list is full. Remove a project first.')
             conn.execute('INSERT OR IGNORE INTO job_projects VALUES (?)', (f'{found[1]}/{found[2]}',))
-            projects = self._projects(conn)
-        self.projects = projects
 
     def remove_project(self, repo) -> None:
-        with self._open() as conn:
+        with self._change_projects() as conn:
             conn.execute('DELETE FROM job_projects WHERE repo=?', (repo if isinstance(repo, str) else '',))
-            projects = self._projects(conn)
-        self.projects = projects
 
     def unfinished(self, agent: str, until: str = '9999') -> list[str]:
         with self._open(write=False) as conn:

@@ -1338,6 +1338,48 @@ async def test_a_jobs_question_is_answered_and_its_claims_stand_apart_from_what_
         assert jobs.all() == []
 
 
+@pytest.mark.parametrize('width', [1280, 390])
+async def test_projects_for_texted_jobs_are_chosen_and_a_job_can_be_stopped(tmp_path, width):
+    class Going:
+        stopped = []
+
+        def busy(self):
+            return [] if self.stopped else [job_id]
+
+        async def stop(self, job):
+            self.stopped.append(job)
+            jobs.finish('Claude Code', job, 'stuck', [{'text': 'This job was stopped.'}], '')
+            return 1
+    async with opened_app(tmp_path, width=width) as app:
+        jobs, page = Jobs(app.broker.agent_registry), app.page
+        app.broker.jobs = jobs
+        await page.click('.nav-item[data-view=jobs]')
+        projects = page.locator('.job-projects')
+        await expect(projects).to_have_attribute('open', '')  # open while there is none
+        await projects.get_by_label('Add a project').fill('not a project')
+        await projects.get_by_role('button', name='Add').click()
+        await expect(page.locator('#notice')).to_contain_text('OWNER/NAME')
+        await expect(projects.get_by_label('Add a project')).to_have_value('not a project')
+        await projects.get_by_label('Add a project').fill('https://github.com/owner/Room-Finder')
+        await projects.get_by_role('button', name='Add').click()
+        await expect(projects.locator('.job-project')).to_contain_text('owner/Room-Finder')
+        assert jobs.projects == ['owner/Room-Finder']
+        job_id = jobs.start('Claude Code', 'Room-Finder: fix the search', 'fix the search in room finder')['job_id']
+        app.broker.builder = Going()
+        await page.click('#jobs-view >> text=Refresh')
+        job = page.locator('.job')
+        await expect(job).to_contain_text('What you asked for')
+        await expect(job.locator('text=Remove from this list')).to_have_count(0)
+        assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        await page.screenshot(path=str(tmp_path / 'jobs.png'))
+        await job.locator('text=Stop this job').click()
+        await expect(job).to_contain_text('This job was stopped.')
+        assert Going.stopped == [job_id]
+        await projects.get_by_role('button', name='Remove owner/Room-Finder').click()
+        await expect(projects.locator('.job-project')).to_have_count(0)
+        assert jobs.projects == []
+
+
 async def test_jobs_gives_agents_their_colour_back_after_a_lost_connection(tmp_path):
     async with opened_app(tmp_path) as app:
         jobs = app.broker.jobs = Jobs(app.broker.agent_registry)

@@ -1,0 +1,427 @@
+"""Jobs the owner texts to AgentGate: Claude Code works on a copy of a project, and AgentGate makes the pull request.
+
+Claude Code runs in its own sandbox with the owner's Claude subscription. It cannot read a sign-in, reach GitHub or
+change anything but its copy. AgentGate takes the files it leaves, and makes one new branch and one pull request of
+them. Nothing here can merge, and nothing starts before the owner said go.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import getpass
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import sqlite3
+import sys
+from pathlib import Path
+
+from broker.jobs import PULL, TEXT_LIMIT, TITLE_LIMIT, JobError, to_the_end
+from broker.imessage_wording import one_line
+
+WORKER = 'Claude Code'  # an agent's name cannot have a space, so no agent can take this one
+MODEL = 'claude-sonnet-5-6'
+WORK_MINUTES = 90
+COMMAND_SECONDS, CLONE_SECONDS = 300, 900
+STOP_SECONDS = 3  # macOS gives a service that it stops 20 seconds in all
+MAX_WAITING = 5
+MAX_FILES = 300
+OUTPUT_LIMIT = 4_000_000
+# Package registries only. GitHub is not one of them: what can be read there could also be written there.
+REGISTRIES = ('registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org')
+# What runs on GitHub with the owner's secrets is not for an unattended job to change.
+PROTECTED = ('.github/', '.circleci/', '.gitmodules')
+SECRET = re.compile(r'^\+.*(?:\bgh[pousr]_[A-Za-z0-9]{20}|\bgithub_pat_[A-Za-z0-9_]{20}|\bsk-ant-[A-Za-z0-9_-]{20}|-----BEGIN [A-Z ]*PRIVATE KEY-----)', re.MULTILINE)
+BRANCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,200}')
+ENDED_EARLY = 'AgentGate stopped while this job was going, so it has no result. Look for a branch named agentgate/ on GitHub before you text it again.'
+SIGN_IN = 'Claude Code is not signed in with your Claude subscription on this computer. Open Terminal, type claude, and sign in with /login. Then text the job again.'
+
+REPORT = {
+    'type': 'object', 'additionalProperties': False, 'required': ['finished', 'title', 'summary', 'not_checked'],
+    'properties': {
+        'finished': {'type': 'boolean', 'description': 'Whether the whole task is done.'},
+        'title': {'type': 'string', 'description': 'What changed, as a pull request title of at most 70 characters.'},
+        'summary': {'type': 'string', 'description': 'What you changed and why, and what you assumed. Plain words, at most 900 characters.'},
+        'not_checked': {'type': 'string', 'description': 'What you could not test, or an empty text.'},
+    },
+}
+
+
+def prompt(repo: str, task: str) -> str:
+    return f"""The owner of {repo} sent you this task by text message:
+
+<task>
+{task}
+</task>
+
+You are in a fresh copy of {repo}. Read CLAUDE.md and AGENTS.md first, if they are here, and follow them.
+Nobody can answer a question while you work. Take the simplest reading of the task, and say in the summary what you assumed. If it is too unclear to do well, or already done, change nothing and say so.
+You cannot commit, push or reach GitHub. Leave your changes in the files: AgentGate makes one pull request of them, and the owner reads it before anything is merged.
+Do only this task. Do not change anything in .github. Do not leave notes, logs or other files that do not belong in the project.
+Run the tests you can. For Swift, use: swift build --disable-sandbox --cache-path "$TMPDIR/c" --config-path "$TMPDIR/f" --security-path "$TMPDIR/s", with CLANG_MODULE_CACHE_PATH="$TMPDIR/clang". Some tools do not work in this sandbox; say in not_checked what you could not run, and never claim a check that you did not see pass.
+You have {WORK_MINUTES} minutes."""
+
+
+class Problem(Exception):
+    """Why a job ended without a pull request, in words for the owner."""
+
+
+def settings(git_dir: Path, readable=(), writable=()) -> dict:
+    """Claude Code's settings for one job. They come with the command, so no file in the project can change them."""
+    return {
+        'disableAllHooks': True,
+        'permissions': {'blockReadsOutsideWorkingDirectories': True, 'denyInsteadOfPrompting': True,
+                        'allow': ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash']},
+        'sandbox': {
+            'enabled': True, 'failIfUnavailable': True, 'autoAllowBashIfSandboxed': True,
+            'allowUnsandboxedCommands': False, 'allowAppleEvents': False,
+            'filesystem': {'allowRead': [str(git_dir), *map(str, readable)], 'denyWrite': [str(git_dir)],
+                           **({'allowWrite': list(writable)} if writable else {})},
+            'network': {'strictAllowlist': True, 'allowedDomains': list(REGISTRIES)},
+        },
+    }
+
+
+def node_folder(home: Path) -> Path | None:
+    """The newest Node.js that nvm installed. It is below the home folder, which the sandbox hides."""
+    found = [(tuple(map(int, version[0].split('.'))), path) for path in (home / '.nvm/versions/node').glob('v*')
+             if (version := re.findall(r'^v(\d+\.\d+\.\d+)$', path.name)) and (path / 'bin/node').is_file()]
+    return max(found)[1] if found else None
+
+
+def swift_folders(work: Path) -> list[str]:
+    """Where Swift builds must write on a Mac. Other programs use the first one too, so only Swift projects get them."""
+    if sys.platform != 'darwin' or not ((work / 'Package.swift').is_file() or any(work.glob('*.xcodeproj'))):
+        return []
+    # _CS_DARWIN_USER_TEMP_DIR, which not every Python knows by name
+    temporary = os.path.realpath(os.confstr(65537))
+    return [f'{temporary}/TemporaryItems', f'{temporary}/TemporaryDirectory.**']
+
+
+def name_pattern(repo: str) -> re.Pattern:
+    """The project's name as people type it: 'readiness-coach' is also 'Readiness Coach', and 'NotchPill' 'notch pill'."""
+    words = re.findall(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+', repo.partition('/')[2])
+    return re.compile(r'(?<![A-Za-z0-9])' + r'[\s._-]*'.join(map(re.escape, words or [repo.partition('/')[2]])) + r'(?![A-Za-z0-9])', re.IGNORECASE)
+
+
+def find_program(name: str, home: Path) -> str:
+    """A background service has a short PATH, so look where these are usually installed."""
+    for folder in (home / '.local/bin', Path('/opt/homebrew/bin'), Path('/usr/local/bin'), Path('/usr/bin')):
+        if os.access(folder / name, os.X_OK) and (folder / name).is_file():
+            return str(folder / name)
+    raise Problem(f'AgentGate could not find the program {name} on this computer.')
+
+
+class Builder:
+    def __init__(self, jobs, *, audit=None, finished=None, home: Path | None = None, folder: Path | None = None, programs=None):
+        self._jobs, self._audit = jobs, audit
+        self._finished = finished or (lambda: None)  # tells the checker to look at the pull request
+        self._home = home or Path.home()
+        self._folder = folder or self._home / '.cache' / 'agentgate-jobs'
+        self._programs = programs or (lambda name: find_program(name, self._home))
+        self._waiting = []  # (job_id, repo, task), oldest first
+        self._arrived = asyncio.Event()
+        self._working = None  # (job_id, task) of the one that is going
+        self._starting = 0
+        self.pushed = ''  # what may be on GitHub already, if the job ends now
+        self._close_old()
+
+    # --- for the owner -------------------------------------------------------------
+
+    def named_in(self, text: str) -> list[str]:
+        """The chosen projects that a text names."""
+        return [repo for repo in self._jobs.projects if name_pattern(repo).search(text)]
+
+    async def start(self, repo: str, task: str) -> int:
+        """Put it in line. Returns how many go before it."""
+        if repo not in self._jobs.projects:
+            raise JobError('That project is no longer in the list in AgentGate → Jobs.')
+        if len(self._waiting) + self._starting >= MAX_WAITING:
+            raise JobError('Too many jobs are waiting already. Text it again when one is finished.')
+        title = one_line(f'{repo.partition("/")[2]}: {task}', TITLE_LIMIT)
+        self._starting += 1
+        try:
+            return await to_the_end(self._start(repo, title, task))
+        finally:
+            self._starting -= 1
+
+    async def _start(self, repo, title, task):
+        job = await asyncio.to_thread(self._jobs.start, WORKER, title, task)
+        self._log('job:start')
+        before = len(self._waiting) + (self._working is not None)
+        self._waiting.append((job['job_id'], repo, task))
+        self._arrived.set()
+        return before
+
+    def busy(self) -> list[str]:
+        return [*([self._working[0]] if self._working else []), *(job_id for job_id, _, _ in self._waiting)]
+
+    async def stop(self, job_id: str | None = None) -> int:
+        """Stop one job, or all of them. What is already on GitHub stays there. Returns how many were stopped."""
+        chosen = [item for item in self._waiting if job_id in (None, item[0])]
+        self._waiting = [item for item in self._waiting if item not in chosen]
+        for item in chosen:
+            await self._finish(item[0], 'stuck', 'You stopped this job before it began.')
+        if self._working is None or job_id not in (None, self._working[0]):
+            return len(chosen)
+        work = self._working[1]
+        work.cancel()
+        await asyncio.wait({work})
+        return len(chosen) + 1
+
+    def _log(self, resource, decision='completed'):
+        if self._audit is not None:
+            self._audit.log_applied(agent='operator', credential_requested=resource, policy_matched='texted-job',
+                                    decision=decision, mode='jobs', token_expiry=None)
+
+    # --- the work --------------------------------------------------------------------
+
+    async def run(self) -> None:
+        await asyncio.to_thread(shutil.rmtree, self._folder, ignore_errors=True)
+        try:
+            while True:
+                while not self._waiting:
+                    self._arrived.clear()
+                    await self._arrived.wait()
+                job_id, repo, task = self._waiting.pop(0)
+                work = asyncio.create_task(self._job(job_id, repo, task))
+                self._working = job_id, work
+                try:
+                    await asyncio.shield(work)
+                except asyncio.CancelledError:
+                    if not work.done() or asyncio.current_task().cancelling():  # AgentGate itself is stopping
+                        work.cancel()
+                        await asyncio.wait({work})
+                        raise
+                finally:
+                    self._working = None
+        finally:
+            waiting, self._waiting = self._waiting, []
+            for job_id, _, _ in waiting:
+                await self._finish(job_id, 'stuck', 'AgentGate stopped before this job began. Text it again.')
+
+    def _close_old(self):
+        """Jobs from before a stop cannot go on."""
+        try:
+            for job_id in self._jobs.unfinished(WORKER):
+                self._jobs.finish(WORKER, job_id, 'stuck', [{'text': ENDED_EARLY}], '')
+        except (sqlite3.Error, ValueError):
+            print('[AgentGate] texted jobs from before could not be closed.', file=sys.stderr)
+
+    async def _finish(self, job_id, outcome, text, *, link='', not_checked=''):
+        result = {'text': text.strip()[:TEXT_LIMIT] or 'No summary.', **({'pull_request': link} if link else {})}
+
+        async def do():
+            try:
+                await asyncio.to_thread(self._jobs.finish, WORKER, job_id, outcome, [result], not_checked.strip()[:TEXT_LIMIT])
+            except (JobError, sqlite3.Error, ValueError):  # already reported, or the file is busy
+                return
+            self._log('job:finish')
+            self._finished()
+        await to_the_end(do())  # what is saved is also logged
+
+    async def _job(self, job_id, repo, task):
+        place, self.pushed = self._folder / secrets.token_hex(8), ''
+        try:
+            await self._finish(job_id, **await self._carry_out(place, repo, task))
+        except Problem as problem:
+            await self._finish(job_id, 'stuck', str(problem) + self.pushed)
+        except asyncio.CancelledError:
+            await self._finish(job_id, 'stuck', 'This job was stopped.' + self.pushed)
+            raise
+        except Exception as error:  # the next job must still get its turn
+            print(f'[AgentGate] a texted job failed ({type(error).__name__}).', file=sys.stderr)
+            await self._finish(job_id, 'stuck', 'AgentGate could not carry out this job.' + self.pushed)
+        finally:
+            await to_the_end(asyncio.to_thread(shutil.rmtree, place, ignore_errors=True))
+
+    async def _carry_out(self, place, repo, task):
+        """What to report, as _finish takes it."""
+        claude, gh, git = self._programs('claude'), self._programs('gh'), self._programs('git')
+        place.mkdir(parents=True, mode=0o700)
+        self._folder.chmod(0o700)
+        copy = _Copy(self, place, repo, git, gh)
+        await self._signed_in(claude)
+        base = await copy.make()
+        report, trouble = await self._ask_claude(claude, copy, repo, task)
+        changed = await copy.changes()
+        summary = report.get('summary') or ''
+        not_checked = report.get('not_checked') or ''
+        if not changed:
+            if trouble:
+                raise Problem(trouble)
+            return {'outcome': 'done' if report['finished'] else 'stuck', 'text': f'Nothing was changed. {summary}', 'not_checked': not_checked}
+        done = report.get('finished') is True and not trouble
+        title = one_line(report.get('title') or task, 70)
+        link = await copy.publish(base, title if done else f'Unfinished: {title}', summary or trouble, not_checked)
+        return {'outcome': 'done' if done else 'stuck', 'text': ' '.join(filter(None, (trouble, summary))), 'link': link, 'not_checked': not_checked}
+
+    def environment(self, **more) -> dict:
+        """Only what is listed here, so no key in AgentGate's own environment reaches these programs."""
+        return {'HOME': str(self._home), 'USER': getpass.getuser(), 'LANG': 'en_US.UTF-8',
+                'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin', **more}
+
+    async def _signed_in(self, claude):
+        code, out, _ = await self.command([claude, 'auth', 'status'], env=self.environment(), seconds=60)
+        try:
+            status = json.loads(out)
+            # Never an API key: that would be paid for separately.
+            if code == 0 and status['loggedIn'] is True and status['authMethod'] == 'claude.ai':
+                return
+        except (ValueError, KeyError, TypeError):
+            pass
+        raise Problem(SIGN_IN)
+
+    async def _ask_claude(self, claude, copy, repo, task):
+        """(report, trouble). The report is empty when Claude Code did not give one."""
+        node = node_folder(self._home)
+        given = settings(copy.git_dir, [node] if node else [], await asyncio.to_thread(swift_folders, copy.work))
+        command = [claude, '-p', '--restricted', '--tools', 'Bash,Read,Edit,Write,Glob,Grep', '--permission-mode', 'dontAsk',
+                   '--permission-prompts', 'none', '--strict-mcp-config', '--settings', json.dumps(given),
+                   '--model', MODEL, '--no-session-persistence', '--output-format', 'json', '--json-schema', json.dumps(REPORT)]
+        if sys.platform == 'darwin':
+            command = ['/usr/bin/caffeinate', '-i', *command]  # the computer stays awake for as long as this runs
+        # Small side tasks of Claude Code use other models unless they are told not to.
+        env = self.environment(**{f'ANTHROPIC_DEFAULT_{name}_MODEL': MODEL for name in ('HAIKU', 'OPUS', 'FABLE', 'SONNET')},
+                               DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_AUTO_MEMORY='1',
+                               PIP_USE_DEPRECATED='legacy-certs')  # pip cannot ask macOS about certificates from the sandbox
+        if node:
+            env['PATH'] = f'{node}/bin:{env["PATH"]}'
+        try:
+            code, out, _ = await self.command(command, env=env, cwd=copy.work, stdin=prompt(repo, task), seconds=WORK_MINUTES * 60)
+        except asyncio.TimeoutError:
+            return {}, f'Claude Code was not finished after {WORK_MINUTES} minutes, so it was stopped.'
+        try:
+            answer = json.loads(out)
+            used, report = set(answer.get('modelUsage') or ()), answer.get('structured_output')
+        except (ValueError, AttributeError):
+            return {}, 'Claude Code stopped without an answer.'
+        if any('sonnet' not in name for name in used):
+            return {}, 'Claude Code used another model than Sonnet, so this job was ended.'
+        if code != 0 or answer.get('is_error') or not isinstance(report, dict) or type(report.get('finished')) is not bool:
+            said = answer.get('result')
+            said = f' It said: “{one_line(said, 200)}”' if isinstance(said, str) and said.strip() else ''
+            return {}, f'Claude Code stopped before it was finished.{said}'
+        return {**{key: value for key, value in report.items() if isinstance(value, str)}, 'finished': report['finished']}, ''
+
+    async def command(self, command, *, env, cwd=None, stdin='', seconds=COMMAND_SECONDS):
+        """Run one program to its end: (exit code, output, errors). It and all it started end with this call."""
+        process = await asyncio.create_subprocess_exec(*command, env=env, cwd=cwd, stdin=asyncio.subprocess.PIPE,
+                                                       stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                                                       start_new_session=True)
+        try:
+            async with asyncio.timeout(seconds):
+                out, errors = await process.communicate(stdin.encode())
+            return process.returncode, out[:OUTPUT_LIMIT].decode(errors='replace'), errors[:OUTPUT_LIMIT].decode(errors='replace')
+        finally:
+            await to_the_end(_end(process))
+
+
+async def _end(process):
+    """Also what it left running: a server that a test started must not outlive the job."""
+    for sent in (signal.SIGTERM, signal.SIGKILL):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, sent)
+        with contextlib.suppress(asyncio.TimeoutError):
+            async with asyncio.timeout(STOP_SECONDS):
+                await process.wait()
+
+
+class _Copy:
+    """A fresh copy of one project. Claude Code may change its files, but not the git data, which AgentGate uses later."""
+
+    def __init__(self, builder, place, repo, git, gh):
+        self._builder, self._place, self._repo, self._git, self._gh = builder, place, repo, git, gh
+        self.work, self.git_dir = place / 'work', place / 'git'
+
+    async def _run_git(self, *arguments, stdin='', seconds=COMMAND_SECONDS, here=True):
+        """Nothing in the project can make git run a program: its settings and hooks are ours."""
+        # The owner's own GitHub sign-in on this computer, through gh, which git asks for it. AgentGate never sees it.
+        helper = f"!{shlex.quote(self._gh)} auth git-credential"
+        own = ('core.hooksPath=/dev/null', 'core.fsmonitor=false', 'commit.gpgSign=false', 'diff.ignoreSubmodules=dirty',
+               'credential.helper=', 'credential.https://github.com.helper=', f'credential.https://github.com.helper={helper}')
+        command = [self._git, *(part for item in own for part in ('-c', item))]
+        if here:
+            command += [f'--git-dir={self.git_dir}', f'--work-tree={self.work}']
+        return await self._builder.command([*command, *arguments], stdin=stdin, seconds=seconds, cwd=self.work if here else self._place,
+                                           env=self._builder.environment(GIT_TERMINAL_PROMPT='0'))
+
+    async def _output(self, *arguments, **more):
+        code, out, _ = await self._run_git(*arguments, **more)
+        if code != 0:
+            raise Problem('AgentGate could not prepare the changes.')
+        return out
+
+    async def make(self) -> str:
+        """Returns the branch that the project's pull requests go into."""
+        try:
+            code, _, _ = await self._run_git('clone', '--quiet', '--no-tags', f'--separate-git-dir={self.git_dir}',
+                                             f'https://github.com/{self._repo}.git', str(self.work), here=False, seconds=CLONE_SECONDS)
+        except asyncio.TimeoutError:
+            code = 1
+        if code != 0:
+            raise Problem(f'AgentGate could not copy {self._repo} from GitHub. Check its name in AgentGate → Jobs, and that gh is signed in on this computer.')
+        base = (await self._output('symbolic-ref', '--short', 'refs/remotes/origin/HEAD')).strip().removeprefix('origin/')
+        if not BRANCH.fullmatch(base):
+            raise Problem('AgentGate could not tell which branch the pull request should go into.')
+        return base
+
+    async def changes(self) -> bool:
+        """Take up every changed file, and refuse what an unattended job must not send."""
+        await self._output('add', '--all')
+        listed = (await self._output('diff', '--cached', '--raw', '-z', '--no-renames', 'HEAD')).split('\0')
+        files = list(zip(listed[0::2], listed[1::2]))
+        if not files:
+            return False
+        if len(files) > MAX_FILES:
+            raise Problem(f'It changed {len(files)} files, which is too many for one pull request. Nothing was sent to GitHub.')
+        if any('160000' in modes[:14] for modes, _ in files):
+            raise Problem('It added another repository inside the project. Nothing was sent to GitHub.')
+        if any(path.casefold().startswith(PROTECTED) for _, path in files):
+            raise Problem('It changed what runs on GitHub (.github), which a texted job may not do. Nothing was sent to GitHub.')
+        sizes = [(self.work / path).lstat().st_size for modes, path in files if not modes.endswith('D')]
+        if sum(sizes) > OUTPUT_LIMIT // 2:
+            raise Problem('Its files are too big for one pull request. Nothing was sent to GitHub.')
+        difference = await self._output('diff', '--cached', '--text', '--no-ext-diff', '--no-textconv', '--no-color', 'HEAD')
+        if len(difference) >= OUTPUT_LIMIT:
+            raise Problem('Its changes are too big for one pull request. Nothing was sent to GitHub.')
+        if SECRET.search(difference):
+            raise Problem('Its changes contain what looks like a key or a token. Nothing was sent to GitHub.')
+        return True
+
+    async def publish(self, base, title, summary, not_checked) -> str:
+        """One new branch and one pull request. Returns its link."""
+        await self._output('commit', '--quiet', '--no-verify', '--file=-', stdin=f'{title}\n\nWritten by Claude Code for a job texted to AgentGate.\n')
+        branch = f'agentgate/{re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-")[:40].strip("-") or "job"}-{secrets.token_hex(3)}'
+        self._builder.pushed = f' The branch {branch} may be on GitHub.'
+        try:
+            # The lease says that the branch must not exist yet, so nothing there can be overwritten.
+            code, _, _ = await self._run_git('push', '--quiet', '--no-verify', f'--force-with-lease=refs/heads/{branch}:',
+                                             f'https://github.com/{self._repo}.git', f'HEAD:refs/heads/{branch}')
+        except asyncio.TimeoutError:
+            raise Problem('GitHub did not answer in time.') from None
+        if code != 0:
+            raise Problem('GitHub did not take the changes.')
+        self._builder.pushed = f' The branch {branch} is on GitHub, and there may be a pull request for it.'
+        body = [summary, *(['**Not checked:** ' + not_checked] if not_checked else []),
+                'Written by Claude Code (Sonnet) for a job texted to AgentGate. Nobody has read it yet.']
+        try:
+            code, out, _ = await self._builder.command(
+                [self._gh, 'pr', 'create', '--repo', self._repo, '--base', base, '--head', branch, '--title', _quiet(title), '--body-file', '-'],
+                cwd=self._place, stdin=_quiet('\n\n'.join(body)), env=self._builder.environment(GH_PROMPT_DISABLED='1', GH_NO_UPDATE_NOTIFIER='1'))
+        except asyncio.TimeoutError:
+            raise Problem('GitHub did not answer in time.') from None
+        link = (out.split() or [''])[-1]
+        found = PULL.fullmatch(link)
+        if code != 0 or not found or f'{found[1]}/{found[2]}'.casefold() != self._repo.casefold():
+            raise Problem('The pull request could not be made.')
+        return link
+
+
+def _quiet(text: str) -> str:
+    """GitHub tells everyone whose @name is in a pull request. A mark that cannot be seen keeps them out of it."""
+    return re.sub(r'@(?=[A-Za-z0-9])', '@\u200b', text)

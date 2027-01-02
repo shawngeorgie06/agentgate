@@ -146,6 +146,9 @@ class MessageAgent:
         # The action being carried out for the current text, or None while that is not known.
         self.doing = None
 
+    def drafting(self) -> bool:
+        return self._draft is not None and self._clock() < self._draft.expires
+
     def forget(self):
         """Drop a draft request that is still being gathered."""
         self._draft = None

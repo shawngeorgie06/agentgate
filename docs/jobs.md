@@ -2,7 +2,34 @@
 
 Hand a piece of work to an agent, go to sleep, and get one text that says what was finished, what AgentGate could confirm and what still needs you.
 
-AgentGate does not start agents or run anything on a schedule. Start the agent wherever you usually do and tell it to report here. A job gives it no extra access: its [permissions](permissions.md) and every approval stay as they are.
+There are two ways. [Text a job](#text-a-job) and AgentGate has Claude Code do it, or start an agent wherever you usually do and tell it to report here. AgentGate runs nothing on a schedule. A job gives an agent no extra access: its [permissions](permissions.md) and every approval stay as they are.
+
+## Text a job
+
+```text
+/agent fix the search in Room Finder
+```
+
+AgentGate repeats the job back and asks. Reply `go` or `cancel`; those need no `/agent`. Nothing starts without a yes to the text just before it, within 15 minutes. Claude Code then does the work on this computer and AgentGate makes one pull request of it. The result comes in the [usual text](#one-text), with what AgentGate found on GitHub. `/agent stop the job` stops everything that is going, and **Jobs** has a button for one.
+
+To set it up:
+
+1. Set up [iMessage](imessage.md).
+2. Have Claude Code 2.1.341 or newer, signed in with a Claude subscription, and [gh](https://cli.github.com) signed in to GitHub. AgentGate looks for both in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
+3. In **Jobs**, add the projects you want to text about, as `owner/name`. A job is possible for no other.
+
+A text is a job when it names one of those projects and is not a question, a lookup or part of an email draft. "Room Finder", "room-finder" and "RoomFinder" are the same project.
+
+What holds for every texted job:
+
+- **It uses your Claude subscription and Sonnet.** No API key is passed on, so nothing is billed separately by way of one. If you are not signed in, the job says so and does not start. If your plan's limit is reached, it stops. If Claude Code reports that it used another model, the job counts as unfinished.
+- **It works on a fresh copy of the project,** not in your own folder, for up to 90 minutes. The copy is deleted at the end. Jobs run one after another, and at most 5 wait.
+- **Claude Code runs in its own [sandbox](https://code.claude.com/docs/en/sandboxing.md).** It is set to change only the copy, to read nothing else in your home folder and to reach only the npm and PyPI package registries. Node.js from nvm can be read too. A Swift project may also write to two temporary folders of macOS, one of which other programs share, because Swift cannot build without them. Settings, hooks and MCP servers in the project or your home folder are not used. Its makers say that this sandbox is no protection against a project that means harm, so add only projects you trust.
+- **AgentGate sends the result, not Claude Code.** It makes one new branch whose name starts with `agentgate/` and one pull request, with the GitHub sign-in that gh has on this computer. It never merges, and never changes a branch that exists.
+- **Some changes are not sent:** anything in `.github` or `.circleci`, submodules, more than 300 files or about 2 MB, and anything that looks like a GitHub or Claude key or a private key.
+- **Work that was not finished is sent too,** as a pull request whose title starts with "Unfinished:", unless you stopped it.
+
+Services connected to your repository may react to a new branch, for example with a preview of a website. Your checks on GitHub run as for any branch of yours. If AgentGate or the computer stops, a job that was going ends, and the list says so. On a Mac, the computer stays awake while a job runs, but not with its lid closed.
 
 ## Hand off a job
 
@@ -81,4 +108,4 @@ Requests that need your approval still come one by one. Those made without `jobs
 
 ## What is kept
 
-Jobs, questions, answers and the results of requests are in `jobs.sqlite3`, a private file next to your agent identities. The last 200 finished jobs are kept, and older ones that still have an open question or a request that waits. Removing one from the list deletes it, and does not stop the agent. The audit log records that a job started, asked, left a request or finished, never the text. The change itself is recorded as usual.
+Jobs, questions, answers, the results of requests and your list of projects are in `jobs.sqlite3`, a private file next to your agent identities. The last 200 finished jobs are kept, and older ones that still have an open question or a request that waits. Removing one from the list deletes it, and does not stop the agent. The audit log records that a job started, asked, left a request or finished, never the text. The change itself is recorded as usual.

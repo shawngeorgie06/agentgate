@@ -17,6 +17,7 @@ The operator app is where someone decides whether an agent may act. It should be
 - An agent's words stand in a shaded box, and the title it gave a job in quotes. What AgentGate found stands outside it, and starts with Confirmed, Look at this or Not confirmed.
 - A result without anything to look up says so.
 - A change the agent asked for is listed in AgentGate's own words with how it ended. It is approved only in Approvals, where the card says which job it is from.
+- The projects that may be texted about stand below the jobs, folded away once there is one.
 
 ## Look
 

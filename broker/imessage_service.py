@@ -20,7 +20,8 @@ from broker.apple_model import AppleModel
 from broker.imessage_agent import MessageAgent
 from broker.imessage_approval_text import announcement
 from broker.imessage_bridge import MessagesBridge, MessagesBridgeError, is_self_chat, verify_helper
-from broker.imessage_commands import HOURLY_APPROVALS, CommandLimiter, Conversation, RecentIds, parse_answer, parse_approval, parse_command, visible_text
+from broker.imessage_commands import HOURLY_APPROVALS, CommandLimiter, Conversation, RecentIds, parse_answer, parse_approval, parse_command, parse_plain, visible_text
+from broker.imessage_jobs import CANCEL, GO, TextedJobs
 from broker.imessage_settings import (
     CONNECT_CODES, ERR_ACCESS, ERR_EXPIRED, ERR_JOBS, ERR_LOOP, ERR_MODEL, ERR_NOT_PAIRED, ERR_REVOKED, ERR_SAVE,
     ERR_STALE, ERR_STYLE_RESET, ERR_UNAVAILABLE, ERR_UNREADABLE, RESTART_CODES, SETTINGS_FILE, read_settings,
@@ -203,7 +204,7 @@ class _Halt(Exception):
 class IMessageService:
     def __init__(self, config_dir, registry, gmail_tools, github_tools, *, imsg_path, model_helper_path,
                  audit=None, bridge_factory=None, model=None, clock=None, approvals=None,
-                 calendar_tools=None, jobs=None):
+                 calendar_tools=None, jobs=None, builder=None):
         self._config_dir = Path(config_dir).expanduser().absolute()
         self._settings_path = self._config_dir / SETTINGS_FILE
         self._registry = registry
@@ -226,6 +227,7 @@ class IMessageService:
         self._forget_requests()
         self._cursor = 0
         self._clock = clock or _utcnow
+        self._texted = TextedJobs(builder, self._clock) if builder is not None else None
         self._limiter = CommandLimiter()
         self._answer_limiter = CommandLimiter()
         self._approval_limiter = CommandLimiter(HOURLY_APPROVALS)  # so that questions never use up an approval
@@ -671,6 +673,8 @@ class IMessageService:
     async def _stop_loop(self):
         self._conversation.clear()
         self._agent.forget()
+        if self._texted is not None:
+            self._texted.forget()
         task, self._loop_task = self._loop_task, None
         if task is not None:
             if not task.done():
@@ -680,6 +684,8 @@ class IMessageService:
     def _halt(self, code):
         self._conversation.clear()
         self._agent.forget()
+        if self._texted is not None:
+            self._texted.forget()
         if not self._unreadable:
             self._save(self._settings_with(enabled=False, halted=code))
         self._error = code
@@ -774,7 +780,17 @@ class IMessageService:
                     raise _Halt(ERR_REVOKED)
                 message_id, rowid, date, request = command
                 if self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
-                    jobs.put_nowait((message_id, request))
+                    jobs.put_nowait((message_id, date, request, False))
+                continue
+            plain = parse_plain(event, chat_id)
+            # Only these words, and only just after AgentGate asked. Its own texts never consist of them.
+            if (plain is not None and self._texted is not None and (GO.fullmatch(plain[3]) or CANCEL.fullmatch(plain[3]))
+                    and self._texted.waiting(plain[2])):
+                if not self._agent_active(agent_id):
+                    raise _Halt(ERR_REVOKED)
+                message_id, rowid, date, words = plain
+                if self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
+                    jobs.put_nowait((message_id, date, words, True))
                 continue
             approval = parse_approval(event, chat_id)
             if approval is not None and self._approvals_on():
@@ -850,10 +866,9 @@ class IMessageService:
 
     async def _work(self, bridge, agent_id, jobs):
         while True:
-            message_id, request = await jobs.get()
-            await self._command(bridge, agent_id, message_id, request)
+            await self._command(bridge, agent_id, *await jobs.get())
 
-    async def _command(self, bridge, agent_id, message_id, request):
+    async def _command(self, bridge, agent_id, message_id, date, request, bare):
         verdict = self._limiter.admit(self._clock())
         if verdict != 'accept':
             if verdict == 'notify':
@@ -861,6 +876,14 @@ class IMessageService:
             self._ledger.mark_result(message_id, 'skipped')
             return
         self._ledger.mark_attempted(message_id)
+        if self._texted is not None and self._agent_active(agent_id):
+            reply = await self._texted.reply(request, date, drafting=self._agent.drafting(), texts_on=self._summaries_on())
+            if reply is not None:
+                await self._answer_command(bridge, message_id, reply)
+                return
+        if bare:  # a second "go", or one that came too late: a text without /agent is nothing else for the assistant
+            self._ledger.mark_result(message_id, 'skipped')
+            return
         self._style.observe(request)
         history = self._conversation.text(self._clock())
         command_task = asyncio.current_task()
@@ -875,6 +898,10 @@ class IMessageService:
             raise
         ready.set()
         await working  # one that is being sent goes out before the answer
+        if await self._answer_command(bridge, message_id, reply):
+            self._conversation.add(request, self._agent.history_note or reply, self._clock())
+
+    async def _answer_command(self, bridge, message_id, reply) -> bool:
         try:
             await bridge.send_text(reply)
         except MessagesBridgeError as error:
@@ -883,9 +910,9 @@ class IMessageService:
             if error.code in RESTART_CODES:
                 # The helper's send lane may now be blocked; a fresh helper resumes after this message.
                 raise _Restart()
-            return
+            return False
         self._ledger.mark_result(message_id, 'sent')
-        self._conversation.add(request, self._agent.history_note or reply, self._clock())
+        return True
 
     async def _say_working(self, bridge, ready):
         """Say once that the answer takes a moment, unless it is ready before that."""

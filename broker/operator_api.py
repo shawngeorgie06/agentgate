@@ -167,6 +167,9 @@ class OperatorApi:
             'mode': self.change_mode,
             'job-answer': self.answer_job_question,
             'job-remove': self.remove_job,
+            'job-stop': self.stop_job,
+            'job-project-add': self.add_job_project,
+            'job-project-remove': self.remove_job_project,
             'draft': self.save_draft,
             'send': self.send_draft,
         }
@@ -260,15 +263,35 @@ class OperatorApi:
         return jobs
 
     async def list_jobs(self, query):
-        return {'jobs': await asyncio.to_thread(self._jobs().all)}
+        jobs, builder = self._jobs(), getattr(self.broker, 'builder', None)
+        return {'jobs': await asyncio.to_thread(jobs.all), 'projects': jobs.projects,
+                'texted': builder.busy() if builder is not None else []}
 
     async def answer_job_question(self, payload):
         await self._change_jobs(409, 'answer', payload.get('question_id'), payload.get('answer'))
         return {'answered': True}
 
     async def remove_job(self, payload):
+        builder = getattr(self.broker, 'builder', None)
+        if builder is not None and payload.get('job_id') in builder.busy():
+            raise Refused(409, 'Stop this job first.')
         await self._change_jobs(404, 'remove', payload.get('job_id'))
         return {'removed': True}
+
+    async def stop_job(self, payload):
+        builder, job_id = getattr(self.broker, 'builder', None), payload.get('job_id')
+        if builder is None or not isinstance(job_id, str) or not await builder.stop(job_id):
+            raise Refused(409, 'That job is not going any more. Press Refresh.')
+        self.audit_applied('job:stop', 'operator-jobs', 'completed')
+        return {'stopped': True}
+
+    async def add_job_project(self, payload):
+        await self._change_jobs(400, 'add_project', payload.get('repo'))
+        return {'projects': self._jobs().projects}
+
+    async def remove_job_project(self, payload):
+        await self._change_jobs(400, 'remove_project', payload.get('repo'))
+        return {'projects': self._jobs().projects}
 
     async def _change_jobs(self, refusal, method, *arguments):
         change = getattr(self._jobs(), method)

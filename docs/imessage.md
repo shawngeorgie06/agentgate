@@ -1,6 +1,6 @@
 # iMessage assistant
 
-AgentGate can answer questions over iMessage and ask you to approve agent requests by text. You talk to it in a Messages conversation with yourself. The assistant can check and read Gmail and GitHub, list Google Calendar events, and create reply drafts in Gmail when explicitly requested. It cannot send email from an assistant command, create issues or comments, add, change or cancel calendar events, read pull requests, edit existing drafts, or delete data. Sending email, creating GitHub issues or comments, and adding, changing or cancelling calendar events still require approval in AgentGate. Eligible requests can be approved by text; sending a threaded reply draft requires dashboard approval.
+AgentGate can answer questions over iMessage and ask you to approve agent requests by text. You talk to it in a Messages conversation with yourself. The assistant can check and read Gmail and GitHub, list Google Calendar events, and create reply drafts in Gmail when explicitly requested. It can also start [a job for Claude Code](jobs.md#text-a-job) in a project you chose, after you said go. It cannot send email from an assistant command, create issues or comments, add, change or cancel calendar events, read pull requests, edit existing drafts, or delete data. Sending email, creating GitHub issues or comments, and adding, changing or cancelling calendar events still require approval in AgentGate. Eligible requests can be approved by text; sending a threaded reply draft requires dashboard approval.
 
 ## Requirements
 
@@ -65,6 +65,8 @@ Specific questions use the email to answer the requested detail instead of produ
 Learned texting style applies to casual conversation. Email reviews use normal capitalization and keep names and useful details instead of copying shorthand.
 
 Questions are answered one after another, so you can send the next one without waiting. If an answer takes more than about 4 seconds, AgentGate first texts what it is doing, such as “Checking your email…”.
+
+A text that names a project you added in **Jobs** starts [a job](jobs.md#text-a-job), after AgentGate has repeated it back and you replied `go`.
 
 AgentGate answers at most 30 questions and 120 approval replies per hour, counted separately. When you go over, it sends one notice and drops the rest until there is room again.
 
@@ -193,4 +195,4 @@ These are the iMessage view controls:
 - The texting style keeps counts such as message length and capitalization, never message text.
 - Conversation memory is kept only in memory. Disabling or stopping iMessage clears it.
 - The settings file, `imessage.json` in your configuration directory, is owner-only.
-- Replies never start with `/agent`, so a reply cannot be read back as a command.
+- Replies never start with `/agent` and never consist of `go` or `cancel` alone, so a reply cannot be read back as a command.

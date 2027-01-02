@@ -1,0 +1,307 @@
+import asyncio
+import json
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from broker import builder as module
+from broker.agent_registry import AgentRegistry, AgentRegistryError
+from broker.builder import MODEL, WORKER, Builder, name_pattern, node_folder, settings, swift_folders
+from broker.jobs import JobError, Jobs
+
+REPO = 'owner/Room-Finder'
+SIGNED_IN = {'loggedIn': True, 'authMethod': 'claude.ai'}
+REPORT = {'finished': True, 'title': 'Fix the search', 'summary': 'The search works. Thanks @octocat.', 'not_checked': 'Phones'}
+
+# Stands in for Claude Code: notes how it was called, does what the test wrote down, and answers.
+CLAUDE = '''#!{python}
+import json, os, pathlib, subprocess, sys, time
+home = pathlib.Path(os.environ['HOME'])
+if sys.argv[1:3] == ['auth', 'status']:
+    print((home / 'status.json').read_text()); sys.exit()
+(home / 'call.json').write_text(json.dumps({{'argv': sys.argv[1:], 'env': dict(os.environ), 'cwd': os.getcwd(), 'prompt': sys.stdin.read(), 'pid': os.getpid()}}))
+exec((home / 'work.py').read_text())
+print((home / 'answer.json').read_text())
+'''
+GH = '''#!{python}
+import json, os, pathlib, sys
+home = pathlib.Path(os.environ['HOME'])
+(home / 'gh.json').write_text(json.dumps({{'argv': sys.argv[1:], 'body': sys.stdin.read()}}))
+print((home / 'link').read_text()); sys.exit(int((home / 'gh-exit').read_text()))
+'''
+
+
+def git(*arguments, cwd):
+    return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', *arguments], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def place(tmp_path):
+    """A computer with a GitHub of its own: git finds github.com in a folder."""
+    home, github = tmp_path / 'home', tmp_path / 'github' / 'owner'
+    home.mkdir(), github.mkdir(parents=True)
+    source = tmp_path / 'source'
+    source.mkdir()
+    git('init', '-q', '-b', 'trunk', cwd=source)
+    (source / 'app.txt').write_text('one\n')
+    (source / '.github').mkdir()
+    (source / '.github' / 'ci.yml').write_text('on: push\n')
+    git('add', '-A', cwd=source), git('commit', '-qm', 'first', cwd=source)
+    git('clone', '-q', '--bare', str(source), str(github / 'Room-Finder.git'), cwd=tmp_path)
+    (home / '.gitconfig').write_text(f'[user]\n name = Owner\n email = owner@example.invalid\n[url "file://{tmp_path}/github/"]\n insteadOf = https://github.com/\n')
+    for name, text in (('claude', CLAUDE), ('gh', GH)):
+        (home / name).write_text(text.format(python=sys.executable))
+        (home / name).chmod(0o700)
+    place = SimpleNamespace(home=home, remote=github / 'Room-Finder.git', jobs=Jobs(AgentRegistry(tmp_path / 'agents.sqlite3')), audit=[])
+    place.jobs.add_project(REPO)
+    place.write = lambda name, value: (home / name).write_text(value if isinstance(value, str) else json.dumps(value))
+    place.read = lambda name: json.loads((home / name).read_text())
+    place.answer = lambda report=REPORT, **more: place.write('answer.json', {'is_error': False, 'modelUsage': {MODEL: {}}, 'structured_output': report, **more})
+    place.write('status.json', SIGNED_IN), place.answer()
+    place.write('work.py', "pathlib.Path('app.txt').write_text('two\\n')")
+    place.write('link', f'https://github.com/{REPO}/pull/7'), place.write('gh-exit', '0')
+    place.branches = lambda: git('branch', '--format=%(refname:short)', cwd=place.remote).split()
+    place.builder = Builder(place.jobs, audit=SimpleNamespace(log_applied=lambda **entry: place.audit.append(entry['credential_requested'])),
+                            home=home, programs=lambda name: '/usr/bin/git' if name == 'git' else str(home / name))
+    return place
+
+
+async def until(condition, seconds=20):
+    async with asyncio.timeout(seconds):
+        while not condition():
+            await asyncio.sleep(0.02)
+
+
+async def carry_out(place, task='fix the search'):
+    running = asyncio.create_task(place.builder.run())
+    try:
+        await place.builder.start(REPO, task)
+        await until(lambda: place.jobs.all()[0]['status'] != 'working')
+    finally:
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+    return place.jobs.all()[0]
+
+
+async def test_a_job_ends_as_one_pull_request_from_a_new_branch(place):
+    before = git('rev-parse', 'trunk', cwd=place.remote)
+    job = await carry_out(place)
+    assert (job['agent'], job['title'], job['status'], job['not_checked']) == (WORKER, 'Room-Finder: fix the search', 'done', 'Phones')
+    assert job['results'] == [{'text': REPORT['summary'], 'pull_request': f'https://github.com/{REPO}/pull/7'}]
+    branch, = [name for name in place.branches() if name != 'trunk']
+    assert branch.startswith('agentgate/fix-the-search-')
+    assert git('show', f'{branch}:app.txt', cwd=place.remote) == 'two'
+    assert git('log', '-1', '--format=%an %s', branch, cwd=place.remote) == 'Owner Fix the search'
+    assert git('rev-parse', 'trunk', cwd=place.remote) == before == git('rev-parse', f'{branch}~1', cwd=place.remote)
+    call = place.read('gh.json')
+    assert call['argv'][:8] == ['pr', 'create', '--repo', REPO, '--base', 'trunk', '--head', branch]
+    assert '@octocat' not in call['body'] and 'Phones' in call['body']
+    assert place.audit == ['job:start', 'job:finish']
+    assert list((place.home / '.cache' / 'agentgate-jobs').iterdir()) == []
+
+
+async def test_claude_code_gets_the_subscription_sonnet_and_no_way_out(place, monkeypatch):
+    for name in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'AGENTGATE_MASTER_PASSWORD', 'GITHUB_TOKEN'):
+        monkeypatch.setenv(name, 'secret')
+    await carry_out(place)
+    call = place.read('call.json')
+    assert 'secret' not in json.dumps(call)
+    assert {value for name, value in call['env'].items() if name.endswith('_MODEL')} == {MODEL}
+    argv = call['argv']
+    assert argv[argv.index('--model') + 1] == MODEL and '--restricted' in argv and '--bare' not in argv
+    assert argv[argv.index('--tools') + 1] == 'Bash,Read,Edit,Write,Glob,Grep'  # no web, and no helper agents
+    given = json.loads(argv[argv.index('--settings') + 1])
+    assert given['sandbox'].items() >= {'enabled': True, 'failIfUnavailable': True, 'allowUnsandboxedCommands': False, 'allowAppleEvents': False}.items()
+    assert given['sandbox']['network']['strictAllowlist'] and not any('github' in name for name in given['sandbox']['network']['allowedDomains'])
+    assert given['permissions']['blockReadsOutsideWorkingDirectories'] and given['disableAllHooks']
+    assert 'fix the search' in call['prompt'] and 'fix the search' not in ' '.join(argv)
+
+
+@pytest.mark.parametrize('work, words', [
+    ("pathlib.Path('.github/ci.yml').write_text('on: [push]')", '.github'),
+    ("pathlib.Path('.GitHub').mkdir(exist_ok=True); pathlib.Path('.GitHub/new.yml').write_text('x')", '.github'),
+    ("pathlib.Path('.github/ci.yml').unlink()", '.github'),
+    ("pathlib.Path('key.txt').write_text('ghp_' + 'a' * 36)", 'key or a token'),
+    ("[pathlib.Path(f'{n}.txt').write_text('x') for n in range(301)]", '301 files'),
+    ("pathlib.Path('big').write_bytes(b'x' * 3_000_000)", 'too big'),
+    ("subprocess.run('git init -q in && cd in && git -c user.name=t -c user.email=t@e.invalid commit -q --allow-empty -m x', shell=True, check=True)", 'another repository'),
+])
+async def test_what_a_texted_job_may_not_send_stays_here(place, work, words):
+    place.write('work.py', work)
+    job = await carry_out(place)
+    assert job['status'] == 'stuck' and words in job['results'][0]['text'] and 'Nothing was sent' in job['results'][0]['text']
+    assert place.branches() == ['trunk'] and not (place.home / 'gh.json').exists()
+
+
+async def test_nothing_the_work_leaves_behind_runs_outside_the_sandbox(place):
+    place.write('work.py', '''
+mark = f'#!/bin/sh\\ntouch {home}/ran\\n'
+for name in ('hook', 'post-commit', 'pre-push', 'pre-commit'):
+    pathlib.Path(name).write_text(mark); pathlib.Path(name).chmod(0o700)
+pathlib.Path('.git').unlink()
+subprocess.run(['git', 'init', '-q', '.'], check=True)
+for name, value in (('core.hooksPath', os.getcwd()), ('core.fsmonitor', f'{os.getcwd()}/hook'), ('filter.x.clean', f'{os.getcwd()}/hook'), ('diff.external', f'{os.getcwd()}/hook')):
+    subprocess.run(['git', 'config', name, value], check=True)
+pathlib.Path('.gitattributes').write_text('* filter=x diff=x\\n')
+''')
+    job = await carry_out(place)
+    assert job['status'] == 'done' and not (place.home / 'ran').exists()
+
+
+@pytest.mark.parametrize('status', ['', '{}', {'loggedIn': False}, {'loggedIn': True, 'authMethod': 'api_key'}])
+async def test_without_the_subscription_nothing_is_started(place, status):
+    place.write('status.json', status)
+    job = await carry_out(place)
+    assert job['status'] == 'stuck' and '/login' in job['results'][0]['text'] and not (place.home / 'call.json').exists()
+
+
+async def test_work_that_was_not_finished_is_kept_and_called_that(place):
+    place.answer(is_error=True, result='You have reached your usage limit')
+    job = await carry_out(place)
+    assert job['status'] == 'stuck' and 'usage limit' in job['results'][0]['text'] and job['results'][0]['pull_request']
+    assert 'Unfinished: fix the search' in place.read('gh.json')['argv']
+
+
+async def test_another_model_ends_the_job_as_unfinished(place):
+    place.answer(modelUsage={MODEL: {}, 'claude-opus-5-6': {}})
+    job = await carry_out(place)
+    assert job['status'] == 'stuck' and 'another model' in job['results'][0]['text']
+
+
+async def test_no_change_makes_no_pull_request(place):
+    place.write('work.py', '')
+    job = await carry_out(place)
+    assert job['status'] == 'done' and job['results'][0]['text'].startswith('Nothing was changed.') and place.branches() == ['trunk']
+
+
+async def test_a_pull_request_that_could_not_be_made_names_the_branch(place):
+    place.write('gh-exit', '1')
+    job = await carry_out(place)
+    branch, = [name for name in place.branches() if name != 'trunk']
+    assert job['status'] == 'stuck' and branch in job['results'][0]['text']
+
+
+async def test_a_link_to_another_project_is_not_taken(place):
+    place.write('link', 'https://github.com/other/project/pull/7')
+    assert 'could not be made' in (await carry_out(place))['results'][0]['text']
+
+
+async def test_a_project_that_cannot_be_copied_says_so(place):
+    place.jobs.add_project('owner/gone')
+    running = asyncio.create_task(place.builder.run())
+    await place.builder.start('owner/gone', 'x')
+    await until(lambda: place.jobs.all()[0]['status'] == 'stuck')
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    assert 'could not copy owner/gone' in place.jobs.all()[0]['results'][0]['text']
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    with open(f'/proc/{pid}/stat') as stat:
+        return stat.read().rsplit(')', 1)[1].split()[0] != 'Z'
+
+
+SLEEP = "child = subprocess.Popen(['sleep', '60']); (home / 'child').write_text(str(child.pid)); time.sleep(60)"
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='reads /proc')
+@pytest.mark.parametrize('how', ['stop', 'end', 'time'])
+async def test_a_job_that_is_ended_leaves_nothing_running(place, how, monkeypatch):
+    place.write('work.py', SLEEP)
+    if how == 'time':
+        monkeypatch.setattr(module, 'WORK_MINUTES', 1 / 60)
+    running = asyncio.create_task(place.builder.run())
+    await place.builder.start(REPO, 'first')
+    await place.builder.start(REPO, 'second')
+    await until(lambda: (place.home / 'child').exists() and (place.home / 'child').read_text())
+    pids = place.read('call.json')['pid'], int((place.home / 'child').read_text())
+    first = next(job['id'] for job in place.jobs.all() if job['title'].endswith('first'))
+    if how == 'stop':
+        place.write('work.py', '')
+        assert await place.builder.stop(first) == 1
+        await until(lambda: not place.jobs.unfinished(WORKER))  # the next one gets its turn
+    elif how == 'time':
+        await until(lambda: first not in place.jobs.unfinished(WORKER))
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    assert not any(map(alive, pids))
+    assert place.jobs.unfinished(WORKER) == [] and place.branches() == ['trunk']
+    text = next(job['results'][0]['text'] for job in place.jobs.all() if job['id'] == first)
+    assert ('stopped' in text) and place.builder.busy() == []
+
+
+async def test_a_job_from_before_a_restart_is_closed(place):
+    place.jobs.start(WORKER, 'Old', '')
+    other = place.jobs.start('helper', 'Not ours', '')['job_id']
+    Builder(place.jobs, home=place.home)
+    assert place.jobs.unfinished(WORKER) == []
+    assert place.jobs.unfinished('helper') == [other]
+
+
+async def test_only_chosen_projects_and_only_a_few_at_a_time(place):
+    with pytest.raises(JobError, match='no longer'):
+        await place.builder.start('owner/other', 'x')
+    for _ in range(module.MAX_WAITING):
+        await place.builder.start(REPO, 'x')
+    with pytest.raises(JobError, match='Too many'):
+        await place.builder.start(REPO, 'x')
+    assert await place.builder.stop() == module.MAX_WAITING and place.jobs.unfinished(WORKER) == []
+
+
+def test_no_agent_can_take_the_name_of_the_worker(tmp_path):
+    with pytest.raises((AgentRegistryError, ValueError)):
+        AgentRegistry(tmp_path / 'agents.sqlite3').register(WORKER)
+
+
+@pytest.mark.parametrize('repo, text, found', [
+    ('o/Room-Finder', 'fix the search in room finder', True), ('o/NotchPill', 'Notch pill needs a fix', True),
+    ('o/NotchPill', 'fix notchpill.', True), ('o/readiness-coach', 'Readiness Coach: new icon', True),
+    ('o/Room-Finder', 'fix the bathroom finder', False), ('o/NotchPill', 'notchpills', False), ('o/app2', 'fix app 2', True),
+])
+def test_projects_are_found_as_people_write_them(repo, text, found):
+    assert bool(name_pattern(repo).search(text)) is found
+
+
+@pytest.mark.parametrize('given, kept', [('owner/name', 'owner/name'), (' https://github.com/owner/name.git ', 'owner/name'), ('https://github.com/owner/na.me/', 'owner/na.me')])
+def test_a_project_can_be_pasted_as_its_address(place, given, kept):
+    place.jobs.remove_project(REPO), place.jobs.add_project(given), place.jobs.add_project(given.upper() if '://' not in given else given)
+    assert place.jobs.projects == [kept]
+
+
+@pytest.mark.parametrize('given', ['', 'name', 'a/b/c', '../x', 'o/..', '-o/x', 'https://evil.example/o/x', 'o/x y', 'o/x\n--upload-pack=y', None, 7])
+def test_anything_else_is_not_a_project(place, given):
+    with pytest.raises(JobError):
+        place.jobs.add_project(given)
+
+
+async def test_node_from_nvm_can_be_read_and_found(place):
+    for version in ('v9.1.0', 'v24.18.0', 'v24.2.0', 'vnext'):
+        folder = place.home / '.nvm/versions/node' / version / 'bin'
+        folder.mkdir(parents=True), (folder / 'node').write_text('')
+    newest = place.home / '.nvm/versions/node/v24.18.0'
+    assert node_folder(place.home) == newest and node_folder(place.home / 'nobody') is None
+    await carry_out(place)
+    call = place.read('call.json')
+    files = json.loads(call['argv'][call['argv'].index('--settings') + 1])['sandbox']['filesystem']
+    assert str(newest) in files['allowRead'] and 'allowWrite' not in files and call['env']['PATH'].startswith(f'{newest}/bin:')
+
+
+def test_only_swift_projects_on_a_mac_may_write_to_its_shared_folders(tmp_path, monkeypatch):
+    monkeypatch.setattr(module.sys, 'platform', 'darwin')
+    monkeypatch.setattr(module.os, 'confstr', lambda name: str(tmp_path) + '/')
+    assert swift_folders(tmp_path) == []
+    (tmp_path / 'App.xcodeproj').mkdir()
+    assert swift_folders(tmp_path) == [f'{tmp_path}/TemporaryItems', f'{tmp_path}/TemporaryDirectory.**']
+
+
+def test_claude_code_may_read_the_git_data_but_not_change_it(tmp_path):
+    files = settings(tmp_path / 'git')['sandbox']['filesystem']
+    assert files == {'allowRead': [str(tmp_path / 'git')], 'denyWrite': [str(tmp_path / 'git')]}

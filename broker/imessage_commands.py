@@ -85,6 +85,12 @@ def parse_approval(event, chat_id):
     return message_id, rowid, date, match.group(1).lower(), match.group(2).lower()
 
 
+def parse_plain(event, chat_id):
+    """(message_id, rowid, date, text) for a paired-chat text from me without the prefix, else None."""
+    parsed = _self_chat_text(event, chat_id)
+    return None if parsed is None or parsed[3].startswith(COMMAND_PREFIX) else parsed
+
+
 def parse_answer(event, chat_id):
     """(message_id, rowid, date, code, words) for a paired-chat 'answer <code> <words>' from me, else None."""
     parsed = _self_chat_text(event, chat_id)

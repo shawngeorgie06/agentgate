@@ -299,11 +299,12 @@ def through_the_bridge(text):
 
 
 def test_an_answer_that_was_cut_is_too_long_to_save():
-    for whole in 'Keep the old name⋯', 'x' * 999 + '⋯':  # the owner's own sign
-        assert parse_answer(through_the_bridge('answer abc123 ' + whole), 7)[-1] == whole
+    for whole in 'Keep the old name⋯', 'x' * 999 + '⋯':  # the owner's own sign, also in a text that just fits
+        for text in 'answer abc123 ' + whole, ('answer abc123 ' + whole).rjust(4000):
+            assert parse_answer(through_the_bridge(text), 7)[-1] == whole
     for start in 'answer abc123 ', '/agent answer abc123: yes ', ' ' * 3986 + 'answer abc123 ':
         *_, code, words = parse_answer(through_the_bridge(start + 'word ' * 1000), 7)
-        assert code == 'abc123' and len(words) == 4000
+        assert code == 'abc123' and len(words) == 4001
         with pytest.raises(JobError, match='long|characters'):
             _text(words, 'The answer', TEXT_LIMIT)
 
@@ -331,7 +332,7 @@ def test_a_long_text_is_a_command_only_if_it_was_one(start, padding):
 def test_the_beginning_of_a_cut_text_is_no_command(start):
     for more in ' ' * 4000 + 'after I say so', '!' * 4000, ' word' * 1000:
         cut = through_the_bridge(start + more)['text']
-        assert len(cut) <= 4000 and not (is_go(cut) or is_cancel(cut) or is_stop(cut) or APPROVAL_REPLY.fullmatch(cut))
+        assert len(cut) <= 4001 and not (is_go(cut) or is_cancel(cut) or is_stop(cut) or APPROVAL_REPLY.fullmatch(cut))
 
 
 @pytest.mark.parametrize('filling', ['a', ' '])

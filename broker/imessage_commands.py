@@ -6,7 +6,7 @@ import re
 import unicodedata
 from collections import deque
 
-from broker.imessage_bridge import CUT_MARK, MAX_TEXT_CHARS
+from broker.imessage_bridge import MAX_TEXT_CHARS
 from broker.imessage_understand import APPROVAL_REPLY, JOB_ANSWER
 
 HOURLY_WINDOW = dt.timedelta(hours=1)
@@ -107,7 +107,7 @@ def parse_answer(event, chat_id):
     if match is None:
         return None
     # Of a text that was cut, all of it counts as the answer. That is too long to be saved, and the owner hears so.
-    words = text if len(text) == MAX_TEXT_CHARS and text.endswith(CUT_MARK) else (match.group(2) or '').strip()
+    words = text if len(text) > MAX_TEXT_CHARS else (match.group(2) or '').strip()
     return message_id, rowid, date, match.group(1).lower(), words
 
 

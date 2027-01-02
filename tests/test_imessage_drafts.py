@@ -355,6 +355,17 @@ async def test_a_text_too_long_to_see_whole_is_no_command_it_does_not_hold(start
 
 
 @pytest.mark.asyncio
+async def test_cancel_and_yes_count_with_any_number_of_spaces():
+    tools = DraftTools(lambda query: [] if 'after:' in query else [{'id': 'email-1'}])
+    agent = make_agent(tools, DraftModel())
+    await agent.reply('reader', lambda: True, 'Draft a reply to Taylor from yesterday')
+    await agent.reply('reader', lambda: True, 'yes' + ' ' * 2100 + '!')
+    assert agent._draft.message_id == 'email-1'
+    assert 'Nothing was created' in await agent.reply('reader', lambda: True, 'cancel' + ' ' * 2100 + '!')
+    assert agent._draft is None and not tools.created
+
+
+@pytest.mark.asyncio
 async def test_a_text_too_long_to_see_whole_confirms_nothing():
     tools = DraftTools(lambda query: [] if 'after:' in query else [{'id': 'email-1'}])
     agent = make_agent(tools, DraftModel())

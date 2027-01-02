@@ -785,7 +785,7 @@ async def test_notifications_normalized_and_malformed_dropped(tmp_path):
     assert first['chat_id'] == PAIRED and second['chat_id'] == PAIRED
     assert first['date'].tzinfo is not None
     assert first['date'].isoformat() == '2026-10-12T12:00:00+00:00'
-    assert len(first['text']) == 4000 and first['text'].startswith('hello aaa')
+    assert len(first['text']) == 4001 and first['text'].startswith('hello aaa') and first['text'].endswith('a⋯')
     assert first['is_from_me'] is False and second['is_from_me'] is True
     assert second['text'] == 'reply'
     assert set(first) == {'chat_id', 'chat_guid', 'guid', 'rowid', 'date', 'text',

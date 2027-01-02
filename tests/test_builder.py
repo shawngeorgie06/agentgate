@@ -12,7 +12,7 @@ import pytest
 
 from broker import builder as module
 from broker.agent_registry import AgentRegistry, AgentRegistryError
-from broker.builder import MODEL, WORKER, Builder, name_pattern, node_folder, settings, swift_folders
+from broker.builder import MODEL, WORKER, Builder, names, node_folder, settings, swift_folders
 from broker.jobs import JobError, Jobs
 from broker.operator_api import OperatorApi, Refused
 
@@ -130,6 +130,7 @@ async def test_claude_code_gets_the_subscription_sonnet_and_no_way_out(place, mo
     ("pathlib.Path('.GitHub').mkdir(exist_ok=True); pathlib.Path('.GitHub/new.yml').write_text('x')", '.github'),
     ("pathlib.Path('.github/ci.yml').unlink()", '.github'),
     ("pathlib.Path('key.txt').write_text('ghp_' + 'a' * 36)", 'key or a token'),
+    ("pathlib.Path('.circleci').write_text('x')", '.github'),
     ("[pathlib.Path(f'{n}.txt').write_text('x') for n in range(301)]", '301 files'),
     ("pathlib.Path('big').write_bytes(b'x' * 3_000_000)", 'too big'),
     ("subprocess.run('git init -q in && cd in && git -c user.name=t -c user.email=t@e.invalid commit -q --allow-empty -m x', shell=True, check=True)", 'another repository'),
@@ -563,9 +564,12 @@ def test_no_agent_can_take_the_name_of_the_worker(tmp_path):
     ('o/Room-Finder', 'fix the bathroom finder', False), ('o/NotchPill', 'notchpills', False), ('o/app2', 'fix app 2', True),
     ('alice/room-finder', 'fix search in bob/room-finder', False), ('alice/room-finder', 'fix search in Alice/Room-Finder', True),
     ('alice/room-finder', 'fix search in malice/room-finder', False), ('alice/room-finder', 'see https://github.com/alice/room-finder', True),
+    ('alice/room-finder', 'fix bob/some-room-finder', False), ('alice/room-finder', 'fix some-room-finder', False), ('alice/room-finder', 'fix room-finder-old', False),
+    ('alice/room-finder', 'fix alice/room-finder.', True), ('alice/room-finder', 'see github.com/alice/room-finder/issues/3', True),
+    ('alice/room-finder', 'fix web/app.py in Room Finder. Thanks', True), ('alice/room-finder', 'fix alice/room-finder.git', True),
 ])
 def test_projects_are_found_as_people_write_them(repo, text, found):
-    assert bool(name_pattern(repo).search(text)) is found
+    assert names(text, repo) is found
 
 
 @pytest.mark.parametrize('given, kept', [('owner/name', 'owner/name'), (' https://github.com/owner/name.git ', 'owner/name'), ('https://github.com/owner/na.me/', 'owner/na.me')])

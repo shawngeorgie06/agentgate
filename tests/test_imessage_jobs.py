@@ -117,14 +117,16 @@ async def test_a_go_sent_before_the_question_arrived_is_not_taken(texted, clock)
     texted.seen('go', early)  # written while the question was still on its way
     clock.advance(1)
     texted.seen(question, clock())
-    assert await texted.reply('go', early, drafting=False, texts_on=True) == BETWEEN and texted._builder.started == []
+    assert await texted.reply('go', early, drafting=False, texts_on=True) is None and texted._builder.started == []
+    clock.advance(1)
+    assert (await say(texted, 'hm', clock())) is None and await reply(texted, clock, 'go') is None  # the question is not open for ever
 
 
 async def test_a_go_from_another_device_that_was_sent_before_the_question_is_not_taken(texted, clock):
     earlier = clock()
     await reply(texted, clock, 'Fix Room Finder')
     assert texted.about_something_older('go', earlier)  # it reaches this computer after the question
-    assert await say(texted, 'go', earlier) == BETWEEN and texted._builder.started == []
+    assert await say(texted, 'go', earlier) is None and texted._builder.started == [] and texted.asking()
 
 
 async def test_a_question_that_arrives_after_a_later_note_does_not_hide_it(texted, clock):
@@ -152,7 +154,26 @@ async def test_a_late_go_for_the_first_of_two_equal_questions_is_not_taken(texte
     clock.advance(1)
     first = clock()
     await reply(texted, clock, 'Fix Room Finder', arrives=False)
-    assert await say(texted, 'go', first) == BETWEEN and texted._builder.started == []
+    assert await say(texted, 'go', first) is None and texted._builder.started == [] and texted.asking()
+
+
+@pytest.mark.parametrize('cancel', ['cancel', '/agent cancel'])
+async def test_a_cancel_after_the_go_counts_while_both_wait(texted, clock, cancel):
+    await reply(texted, clock, 'Fix Room Finder')
+    clock.advance(1)
+    go = clock()
+    texted.seen('go', go)
+    clock.advance(1)
+    texted.seen(cancel, clock())
+    assert await texted.reply('go', go, drafting=False, texts_on=True) == CANCELLED and texted._builder.started == []
+
+
+async def test_a_cancel_with_agent_in_front_counts_while_the_job_waits(texted, clock):
+    asked = clock()
+    texted.seen('/agent Fix Room Finder', asked)
+    clock.advance(1)
+    texted.seen('/agent cancel', clock())
+    assert await texted.reply('Fix Room Finder', asked, drafting=False, texts_on=True) == CANCELLED
 
 
 async def test_a_cancel_after_the_job_counts_whenever_it_arrives(texted, clock):

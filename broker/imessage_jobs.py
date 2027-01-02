@@ -7,6 +7,7 @@ from collections import deque
 from typing import NamedTuple
 
 from broker.builder import WORK_MINUTES
+from broker.imessage_commands import COMMAND_PREFIX
 from broker.imessage_understand import DRAFT_COMMAND, calendar_plan, plain_plan
 from broker.imessage_wording import one_line
 from broker.jobs import JobError
@@ -55,7 +56,7 @@ class TextedJobs:
 
     def seen(self, text, sent: dt.datetime) -> None:
         """Every text from the owner's side of the chat passes here as soon as it arrives."""
-        item = sent, _plain(text)
+        item = sent, _plain(text).removeprefix(COMMAND_PREFIX)
         if item not in self._texts:
             self._texts.append(item)
 
@@ -66,9 +67,13 @@ class TextedJobs:
         """A go from before the open question, or a cancel from before its job, says nothing about it, and it stays open."""
         if not self.asking():
             return False
-        if CANCEL.fullmatch(words):
-            return sent <= self._asked.requested
-        return GO.fullmatch(words) is not None and any(text == self._asked.question and sent <= when for when, text in self._texts)
+        if not (CANCEL.fullmatch(words) or GO.fullmatch(words)):
+            return False
+        return sent <= self._asked.requested or GO.fullmatch(words) is not None and any(text == self._asked.question and sent <= when for when, text in self._texts)
+
+    def _cancelled_since(self, sent: dt.datetime) -> bool:
+        """The owner can think better of it while a job or a go waits for its turn."""
+        return any(when > sent and CANCEL.fullmatch(text) for when, text in self._texts)
 
     def _follows(self, question: str, sent: dt.datetime) -> bool:
         """Whether the question is the last text that was sent before this one. If two share a moment, nobody can tell."""
@@ -83,10 +88,13 @@ class TextedJobs:
         A yes counts only right after the question itself. So the question arrived, the yes was sent after it, and nothing
         else that the yes could be meant for was sent in between, as far as it is known here by now.
         """
+        if self.about_something_older(request, sent):
+            return None
         asked, self._asked = self._asked if self.asking() else None, None  # a yes is only for the text just before it
         if asked is not None and GO.fullmatch(request):
-            # The same job can be texted twice, and a go for the first question is none for the second.
-            if sent <= asked.requested or not self._follows(asked.question, sent):
+            if self._cancelled_since(asked.requested):
+                return CANCELLED
+            if not self._follows(asked.question, sent):
                 return BETWEEN
             return await self._start(asked.repo, asked.task, texts_on)
         if asked is not None and CANCEL.fullmatch(request):
@@ -106,8 +114,8 @@ class TextedJobs:
         task = one_line(request, len(request) + 1)  # what is shown is exactly what Claude Code gets
         if len(task) > TASK_LIMIT:
             return TOO_LONG
-        if any(when > sent and CANCEL.fullmatch(text) for when, text in self._texts):
-            return CANCELLED  # the owner thought better of it while this waited for its turn
+        if self._cancelled_since(sent):
+            return CANCELLED
         return self._ask(repos[0], task, sent)
 
     def _ask(self, repo, task, sent):

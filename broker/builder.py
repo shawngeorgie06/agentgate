@@ -38,7 +38,7 @@ OUTPUT_LIMIT = 4_000_000
 # Package registries only. GitHub is not one of them: what can be read there could also be written there.
 REGISTRIES = ('registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org')
 # What runs on GitHub with the owner's secrets is not for an unattended job to change.
-PROTECTED = ('.github/', '.circleci/', '.gitmodules')
+PROTECTED = ('.github/', '.circleci/', '.gitmodules/')
 # An underscore may stand before a key, as in backup_sk-…, but 'task-…' is none.
 KEY = (r'(?:gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{30}'
        r'|xox[a-z]-[A-Za-z0-9-]{10})|-----BEGIN [A-Z ]*PRIVATE KEY-----)')
@@ -109,15 +109,23 @@ def swift_folders(work: Path) -> list[str]:
     return [f'{temporary}/TemporaryItems', f'{temporary}/TemporaryDirectory.**']
 
 
-def name_pattern(repo: str) -> re.Pattern:
-    """The project's name as people type it: 'readiness-coach' is also 'Readiness Coach', and 'NotchPill' 'notch pill'.
+_WITH_SLASH = re.compile(r'[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+')
 
-    After a slash it is the name of somebody else's project, unless the owner before the slash is right.
+
+def names(text: str, repo: str) -> bool:
+    """Whether a text names this project, as people type it: 'readiness-coach' is also 'Readiness Coach', and 'NotchPill' 'notch pill'.
+
+    What has a slash in it, such as OWNER/NAME or an address, counts only when the owner is right too.
     """
-    owner, _, name = repo.partition('/')
+    owner, _, name = repo.casefold().partition('/')
+    for written in _WITH_SLASH.findall(text.casefold()):
+        parts = [part.rstrip('.').removesuffix('.git') for part in written.split('/')]
+        if (owner, name) in zip(parts, parts[1:]):
+            return True
+    name = repo.partition('/')[2]
     words = re.findall(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+', name)
-    return re.compile(r'(?:(?<![A-Za-z0-9/])|(?<![A-Za-z0-9-])' + re.escape(owner) + '/)' + r'[\s._-]*'.join(map(re.escape, words or [name]))
-                      + r'(?![A-Za-z0-9])', re.IGNORECASE)
+    return re.search(r'(?<![A-Za-z0-9])(?<![A-Za-z0-9][._-])' + r'[\s._-]*'.join(map(re.escape, words or [name])) + r'(?![._-]?[A-Za-z0-9])',
+                     _WITH_SLASH.sub(' / ', text), re.IGNORECASE) is not None
 
 
 def find_program(name: str, home: Path) -> str:
@@ -153,7 +161,7 @@ class Builder:
 
     def named_in(self, text: str) -> list[str]:
         """The chosen projects that a text names."""
-        return [repo for repo in self._jobs.projects if name_pattern(repo).search(text)]
+        return [repo for repo in self._jobs.projects if names(text, repo)]
 
     async def start(self, repo: str, task: str) -> int:
         """Put it in line. Returns how many go before it."""
@@ -584,7 +592,7 @@ class _Copy:
             raise Problem(f'It changed {len(files)} files, which is too many for one pull request. Nothing was sent to GitHub.')
         if any('160000' in modes[:14] for modes, _ in files):
             raise Problem('It added another repository inside the project. Nothing was sent to GitHub.')
-        if any(path.casefold().startswith(PROTECTED) for _, path in files):
+        if any(f'{path}/'.casefold().startswith(PROTECTED) for _, path in files):
             raise Problem('It changed what runs on GitHub (.github), which a texted job may not do. Nothing was sent to GitHub.')
         sizes = [(self.work / path).lstat().st_size for modes, path in files if not modes.endswith('D')]
         if sum(sizes) > OUTPUT_LIMIT // 2:

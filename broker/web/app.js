@@ -36,7 +36,8 @@ const SECTIONS = {inbox:'mail', drafts:'mail', permissions:'agents', connections
 const post = (action, data) => api(action, {method: 'POST', body: JSON.stringify(data)});
 function showView(view) {
   viewController?.destroy?.(); viewController = null;
-  const generation = ++viewGeneration;
+  const panel = $('panel'); panel.getAnimations().forEach(old => old.cancel());  // or the page before would still set the size of this one
+  const generation = ++viewGeneration, before = $('layout').dataset.section === 'mail' ? 0 : panel.offsetHeight;
   activeView = view; $('panel').scrollTop = 0;
   const section = SECTIONS[view] || view;
   document.querySelectorAll('.view').forEach(n => n.hidden = n.id !== view + '-view');
@@ -44,8 +45,12 @@ function showView(view) {
   document.querySelectorAll('.subnav').forEach(n => n.hidden = n.dataset.subnav !== section);
   $('layout').dataset.view = view; $('layout').dataset.section = section;
   $('view-title').textContent = TITLES[view];
+  // The sheet beside the gate grows or shrinks along with it. Growing only uncovers it: what is on it is in its place at once, so a quick
+  // click does not miss.
+  const after = panel.offsetHeight;
+  if (before && after !== before && section !== 'mail' && !narrow.matches && !matchMedia('(prefers-reduced-motion: reduce)').matches) panel.animate(after > before ? [{clipPath: `inset(-90px -90px ${after - before}px)`}, {clipPath: 'inset(-90px -90px 0px)'}] : [{height: before + 'px'}, {height: after + 'px'}], {duration: 450, easing: 'cubic-bezier(.4, 0, .2, 1)'});
   if (view !== 'agents') chosenAgent = null;
-  updateMap(); loadAccess();
+  fromTheTop(); updateMap(); loadAccess();
   if (view === 'connections') renderConnections($('connections-view'), api).then(controller => { if (generation === viewGeneration) viewController = controller; else controller?.destroy?.(); }).catch(e => notice(e.message,true));
   if (view === 'imessage') renderIMessage($('imessage-view'), api).then(controller => { if (generation === viewGeneration) viewController = controller; else controller?.destroy?.(); }).catch(e => notice(e.message,true));
   if (view === 'jobs') renderJobs($('jobs-view'), api, {notice, colorOf: id => colorOf(access.agents, id)}).catch(e => notice(e.message,true));
@@ -148,7 +153,7 @@ function showQueue() {
   const text = !waiting ? '' : waiting === 1 ? '1 request is waiting.' : `${waiting} requests are waiting.`;
   if (count.textContent !== text) count.textContent = text;
   const tabs = new Map([...queue.children].map(tab => [tab.dataset.id, tab]));
-  for (const [id, tab] of tabs) if (!ids.includes(id)) { const had = tab === document.activeElement; tab.remove(); if (had) (queue.querySelector('button') || $('panel')).focus(); }
+  for (const [id, tab] of tabs) if (!ids.includes(id)) tab.remove();
   for (const item of waitingNow) {
     let tab = tabs.get(item.id);
     if (!tab) {
@@ -189,7 +194,7 @@ function forgetAccess() { accessGeneration++; accessLoading = 0; stopWaiting(); 
 function stopWaiting() { clearTimeout(accessTimer); accessTimer = 0; }
 async function loadAccess() {
   // Without a good status check, nothing on the map may look current.
-  if (!token || !reachable || document.hidden || !($('map').clientWidth || activeView === 'jobs')) return;
+  if (!token || !reachable || document.hidden || !($('map').clientWidth || ['agents', 'jobs'].includes(activeView))) return;
   const generation = accessLoading = ++accessGeneration;
   // Counted from the first question without an answer: each page that opens asks again, with a timeout of its own.
   accessTimer ||= setTimeout(forgetAccess, 10000);
@@ -325,12 +330,18 @@ function newEvent(card, {account, calendar_id, event}) {
   if (guests.length) { detail(card, guests.length === 1 ? 'Guest' : `${guests.length} guests`, shown(guests.map(guest => guest.email).join('\n'))); card.lastElementChild.classList.add('changed'); }
   card.append(node('p', guests.length ? 'Google will email an invitation from you to every guest. They see everything above and each other, and can invite more people. If an address is a group, everyone in it may be invited.' : 'Nobody is invited.', 'hint'));
 }
+// A request is read from its start. Without this, one that replaces another would show only its buttons to an operator who had scrolled down.
+function fromTheTop() {
+  if (activeView !== 'approvals') return;
+  $('panel').scrollTop = 0;
+  if ($('panel').getBoundingClientRect().top < 0) $('panel').scrollIntoView({block: 'start'});  // on a small screen the whole page scrolls
+}
 function renderApproval(pending, waiting = []) {
   // A request can be answered or expire while it is on screen.
   if (selectedApproval && !waiting.some(item => item.id === selectedApproval)) selectedApproval = null;
   if ((pending?.id || null) === pendingId && !redraw) return;
   redraw = false;
-  const replaced = pendingId && pending && waiting.length && pending.id !== selectedApproval;
+  const replaced = pendingId && pending && waiting.length && pending.id !== selectedApproval, other = (pending?.id || null) !== pendingId;
   pendingId = pending?.id || null;
   const target = $('approval-card'); target.replaceChildren();
   if (!pending) { empty(target, 'All clear. A request that needs your OK will appear here.'); return; }
@@ -381,6 +392,7 @@ function renderApproval(pending, waiting = []) {
     hold(actions);
   }
   target.append(card, actions);
+  if (other) fromTheTop();
 }
 async function loadActivity() {
   const data = await api('activity'), target = $('activity-list'); target.replaceChildren();

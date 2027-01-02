@@ -92,9 +92,19 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
     shape.absarc(radius - x, radius - z, radius, Math.PI, Math.PI * 1.5); shape.absarc(x - radius, radius - z, radius, Math.PI * 1.5, Math.PI * 2);
     return shape;
   };
-  const dish = new T.LatheGeometry([[0, .2], [1.3, .22], [1.75, .42], [1.95, .72], [2.05, .76], [2.12, .68], [1.9, .3], [1.5, 0], [0, 0]].map(point => new T.Vector2(...point)), 72);
+  const BOWL = [[0, .2], [1.3, .22], [1.75, .42], [1.95, .72], [2.05, .76]];
+  const dish = new T.LatheGeometry([...BOWL, [2.12, .68], [1.9, .3], [1.5, 0], [0, 0]].map(point => new T.Vector2(...point)), 72);
   const slab = new T.ExtrudeGeometry(arch(.79, .84, 2.72, 0, T.Shape), {depth: .14, bevelEnabled: true, bevelSize: .02, bevelThickness: .03, curveSegments: 28}); slab.rotateY(Math.PI / 2);
-  const SPOTS = [[0, 0], [.95, .1], [.3, .92], [-.72, .66], [-.78, -.5], [.15, -.98], [.95, -.75]];
+  // How high the middle of a marble is at each distance from the middle of a dish, where it touches the bowl.
+  const REST = Array.from({length: 111}, (_, i) => {
+    const at = i / 50; let high = 0;
+    for (let j = 1; j < BOWL.length; j++) for (let k = 0; k <= 20; k++) {
+      const x = BOWL[j - 1][0] + (BOWL[j][0] - BOWL[j - 1][0]) * k / 20, y = BOWL[j - 1][1] + (BOWL[j][1] - BOWL[j - 1][1]) * k / 20;
+      if (Math.abs(x - at) < R) high = Math.max(high, y + Math.sqrt(R * R - (x - at) ** 2));
+    }
+    return high;
+  });
+  const restAt = far => { const i = clamp(far * 50, 0, 109.99), low = Math.floor(i); return REST[low] + (REST[low + 1] - REST[low]) * (i - low); };
 
   let built = [], lanes = [], agents = [], ends = [], rolling = [], parked = {}, extent = [], drawn = '', waitingPlan = null, first = true;
   const add = (geometry, own, x = 0, y = 0, z = 0, keep = false) => {
@@ -161,7 +171,7 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
       return {key: lane.key, z, points, ways: {}, door, open, want: lane.open ? 1 : 0};
     });
     // What went through stays in its dish until the page is closed.
-    for (const [id, list] of Object.entries(parked)) { const end = ends.find(item => item.id === id); for (const item of list) { item.marble.visible = !!end; if (end) settle(item, end); } }
+    for (const [id, list] of Object.entries(parked)) { const end = ends.find(item => item.id === id); for (const item of list) { item.marble.visible = !!end; if (end) lie(item, end); } }
     extent = [];
     for (const {z} of agents) for (const y of [0, 4.3]) for (const x of [-1.5, 1.5]) extent.push(V(AGENT_X - .35 + x, y, z));
     for (const {z} of ends) for (const x of [-2.2, 2.2]) extent.push(V(SERVICE_X + x, .5, z), V(SERVICE_X, .5, z + x));
@@ -170,8 +180,7 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
     sun.position.set(-9, 17, -5).multiplyScalar(reach / 15); sun.shadow.camera.near = 1; sun.shadow.camera.far = reach * 4;
     Object.assign(sun.shadow.camera, {left: -reach, right: reach, top: reach, bottom: -reach}); sun.shadow.camera.updateProjectionMatrix();
   }
-  const spot = (i, end) => V(SERVICE_X + SPOTS[i % 7][0], .22 + R, end.z + SPOTS[i % 7][1]);
-  const settle = (item, end) => item.marble.position.copy(spot(item.spot, end));
+  const lie = (item, end) => item.marble.position.set(SERVICE_X + item.x, item.y, end.z + item.z);
 
   const laneOf = item => lanes.find(lane => lane.key === item.lane);
   // The whole way of a marble: its track, a smooth bend across the tray, and the chute of its service.
@@ -194,13 +203,9 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
   function apply(plan) {
     waitingPlan = null;
     const shape = JSON.stringify([plan.rows.map(row => [row.id, row.color]), plan.ends.map(end => end.id), plan.lanes.map(lane => lane.key)]);
-    for (const item of rolling) if (item.state !== 'wait' && item.state !== 'land') drop(item.marble);
-    rolling = rolling.filter(item => item.state === 'wait' || item.state === 'land');
-    if (shape !== drawn) {
-      for (const item of rolling) if (item.state === 'land') finish(item);
-      rolling = rolling.filter(item => item.state === 'wait');
-      build(plan); drawn = shape; fit();
-    }
+    for (const item of rolling) if (item.state !== 'wait') drop(item.marble);
+    rolling = rolling.filter(item => item.state === 'wait');
+    if (shape !== drawn) { build(plan); drawn = shape; fit(); }
     for (const lane of lanes) lane.want = plan.lanes.find(other => other.key === lane.key).open ? 1 : 0;
     const wanted = new Map(plan.waiting.map(item => [item.id, item]));
     rolling = rolling.filter(item => { if (item.state !== 'wait' || (wanted.has(item.id) && wanted.get(item.id).lane === item.lane && wanted.get(item.id).end === item.end && wanted.get(item.id).color === item.color)) return true; drop(item.marble); return false; });
@@ -212,29 +217,26 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
     if (still()) for (const lane of lanes) lane.open = lane.want;
     first = false; wake();
   }
-  function finish(item) {
-    if (item.rest) { item.rest.marble.visible = true; item.rest.marble.userData.body.quaternion.copy(item.marble.userData.body.quaternion); }
-    drop(item.marble);
-  }
   // On the tray, where ways meet, the marble with more of its way ahead lets the other one go first.
   const ahead = item => (1 - item.t) * wayOf(item).length;
   const givesWay = item => rolling.some(other => other !== item && other.state === 'through' && other.pause <= 0 && other.marble.position.distanceTo(item.marble.position) < 2.6 * R && ahead(other) < ahead(item));
   const leaving = () => rolling.some(item => item.state === 'through' || item.state === 'back');
 
   let raf = 0, last = 0, awake = 0;
-  function wake(seconds = 1.5) { awake = Math.max(awake, seconds); if (!raf && !document.hidden) { last = performance.now(); raf = requestAnimationFrame(frame); } }
+  // Nobody sees a canvas that is hidden or was replaced by the flat map.
+  const seeable = () => !document.hidden && canvas.clientWidth > 0;
+  function wake(seconds = 1.5) { awake = Math.max(awake, seconds); if (!raf && seeable()) { last = performance.now(); raf = requestAnimationFrame(frame); } }
   function frame(now) {
-    raf = 0; const passed = Math.max(0, now - last) / 1000, dt = Math.min(passed, .05); last = now; awake -= passed;
+    raf = 0; if (!seeable()) return;
+    const passed = Math.max(0, now - last) / 1000, dt = Math.min(passed, .05); last = now; awake -= passed;
     if (step(dt)) awake = Math.max(awake, .3);
     renderer.render(scene, camera); onFrame();
-    if (awake > 0 && !document.hidden) raf = requestAnimationFrame(frame);
+    if (awake > 0) raf = requestAnimationFrame(frame);
   }
   // One step in time. Returns whether anything still moves.
   function step(dt) {
     let busy = false;
-    if (box && goal && ['x', 'y', 'w', 'h'].some(key => Math.abs(goal[key] - box[key]) > .5)) {
-      for (const key in box) box[key] += (goal[key] - box[key]) * (1 - Math.exp(-dt * 5)); frameBox(); busy = true;
-    }
+    if (view && glide(dt)) busy = true;
     for (const lane of lanes) {
       const passing = rolling.some(item => item.lane === lane.key && item.state === 'through' && item.t < wayOf(item).gate + .13);
       const want = passing ? 1 : lane.want;
@@ -243,17 +245,11 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
     }
     for (const item of [...rolling]) {
       const way = wayOf(item), own = item.marble.userData; let moved = 0;
-      if (item.state === 'land') {
-        item.k += dt / .5; const k = clamp(item.k), at = item.marble.position;
-        at.lerpVectors(item.from, item.to, k); at.y = item.from.y + (item.to.y - item.from.y) * k * k + Math.sin(k * Math.PI) * .5; own.body.rotation.z -= dt * 5; busy = true;
-        if (item.k >= 1) { finish(item); rolling.splice(rolling.indexOf(item), 1); }
-        continue;
-      }
       if (item.state === 'wait') {
         const left = (stopAt(item) - item.t) * way.length;
         if (Math.abs(left) > .02) { const top = Math.min(5.2, Math.sqrt(Math.abs(left) * 9) + .02); item.v += (top - item.v) * Math.min(1, dt * 8); moved = Math.sign(left) * Math.min(item.v * dt, Math.abs(left)); busy = true; } else item.v = 0;
       } else if (item.state === 'through') {
-        if (item.pause > 0) item.pause -= dt; else { item.v = Math.min(givesWay(item) ? 1.4 : 6.8, item.v + dt * 6); moved = item.v * dt; }
+        if (item.pause > 0) item.pause -= dt; else { item.v = Math.min(givesWay(item) ? 1.4 : 6.8, Math.sqrt(5 + 9 * ahead(item)), item.v + dt * 6); moved = item.v * dt; }
         busy = true;
       } else { item.v = Math.min(6.5, item.v + dt * 7); moved = -item.v * dt; busy = true; }
       item.t += moved / way.length; put(item);
@@ -265,42 +261,129 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
       if (item.state === 'back' && item.t <= 0) { drop(item.marble); rolling.splice(rolling.indexOf(item), 1); }
       if (item.state === 'through' && item.t >= 1) land(item);
     }
+    if (stepDishes(dt)) busy = true;
     for (const agent of agents) if (look(agent.marble, toCamera(agent.marble.position) - .25, 1 - Math.exp(-dt * 3)) > .02) busy = true;
     if (waitingPlan && !leaving()) { apply(waitingPlan); busy = true; }
     return busy;
   }
+  // From here on the marble rolls freely in the dish, among the ones that are there.
   function land(item) {
-    const list = parked[item.end] ||= [], at = (list.at(-1)?.spot ?? -1) + 1, end = ends.find(other => other.id === item.end);
-    if (list.length > 6) drop(list.shift().marble);
-    const resting = {spot: at % 7, marble: marble(item.color, R, false)}; resting.marble.visible = false; settle(resting, end); list.push(resting);
-    item.state = 'land'; item.k = 0; item.from = item.marble.position.clone(); item.to = spot(at, end); item.rest = resting;
+    const list = parked[item.end] ||= [], end = ends.find(other => other.id === item.end), {x, y, z} = item.marble.position;
+    rolling.splice(rolling.indexOf(item), 1);
+    // The dish holds seven. The oldest makes room.
+    const staying = list.filter(other => !other.gone); if (staying.length > 6) staying[0].gone = .001;
+    list.push({marble: item.marble, x: x - SERVICE_X, y, z: z - end.z, vx: item.v, vy: 0, vz: [.5, -.7, .3, -.4][list.length % 4], still: false});
+    for (const other of list) other.age = 0;
+  }
+  // One step in time for what lies in the dishes: gravity along the bowl, a little friction, and marbles that bump into each other.
+  function stepDishes(dt) {
+    let busy = false;
+    for (const end of ends) {
+      const list = parked[end.id]; if (!list?.length) continue;
+      for (const item of [...list]) if (item.gone) {
+        item.gone += dt / .35; item.marble.scale.setScalar(Math.max(.001, 1 - item.gone)); busy = true;
+        if (item.gone >= 1) { drop(item.marble); list.splice(list.indexOf(item), 1); }
+      }
+      const all = list.filter(item => !item.gone); if (all.every(item => item.still)) { for (const item of all) if (look(item.marble, toCamera(item.marble.position), 1 - Math.exp(-dt * 3)) > .02) busy = true; continue; }
+      busy = true;
+      for (const item of all) item.age += dt;
+      for (let part = 0, h = dt / 6; part < 6; part++) {
+        for (const item of all) {
+          if (item.still) continue;
+          const far = Math.hypot(item.x, item.z) || .001, nx = item.x / far, nz = item.z / far, slope = (restAt(far + .02) - restAt(Math.max(0, far - .02))) / .04;
+          item.vy -= 16 * h; item.y += item.vy * h;
+          const floor = restAt(far), on = item.y <= floor + .004;
+          if (on) {
+            // Down the side of the bowl, and a little towards the middle, so that the next one finds room.
+            item.y = floor; const pull = (11 * slope / (1 + slope * slope) + far * Math.max(0, 1.2 - item.age * .5)) * h; item.vx -= nx * pull; item.vz -= nz * pull;
+            item.vy = slope * (item.vx * nx + item.vz * nz);
+            const speed = Math.hypot(item.vx, item.vz), kept = speed ? Math.max(0, speed * Math.exp(-h * (.75 + Math.max(0, item.age - 2) * 3)) - .3 * h) / speed : 0; item.vx *= kept; item.vz *= kept;
+          }
+          // The side of the dish turns a fast one back.
+          const out = item.vx * nx + item.vz * nz; if (far > 1.55 && out > 0) { item.vx -= nx * out * 1.35; item.vz -= nz * out * 1.35; }
+          item.x += item.vx * h; item.z += item.vz * h;
+          const speed = Math.hypot(item.vx, item.vz);
+          if (speed > .001) item.marble.userData.body.rotateOnWorldAxis(V(item.vz / speed, 0, -item.vx / speed), speed * h / R);
+          item.slow = on && speed < .05 ? (item.slow || 0) + h : 0; if ((item.slow > .2 && slope < .2) || item.age > 5) { item.still = true; item.vx = item.vz = item.vy = 0; }
+        }
+        for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
+          const a = all[i], b = all[j]; if (a.still && b.still) continue;
+          const dx = b.x - a.x, dz = b.z - a.z || .001, apart = Math.hypot(dx, dz); if (apart >= 2 * R) continue;
+          const nx = dx / apart, nz = dz / apart, push = Math.min((2 * R - apart) / 2, 3 * h), hit = (a.vx - b.vx) * nx + (a.vz - b.vz) * nz;
+          a.x -= nx * push; a.z -= nz * push; b.x += nx * push; b.z += nz * push;
+          if (hit > 0) { const share = hit * .72; a.vx -= nx * share; a.vz -= nz * share; b.vx += nx * share; b.vz += nz * share; }
+          if (hit > .04) for (const item of [a, b]) { item.still = false; item.slow = 0; }
+        }
+        // None is pushed out over the edge.
+        for (const item of all) { const far = Math.hypot(item.x, item.z), most = item.inside ? 1.6 : 1.95; if (far < 1.5) item.inside = true; if (far > most) { item.x *= most / far; item.z *= most / far; } }
+      }
+      for (const item of all) { lie(item, end); look(item.marble, toCamera(item.marble.position), 1 - Math.exp(-dt * 3)); }
+    }
+    return busy;
   }
 
-
-
-  let width = 1, height = 1, box = null, goal = null;
-  function size(w, h, next, now = false) {
-    const resized = w !== width || h !== height; width = w; height = h; goal = next;
+  // The camera: how far away it is (as a logarithm, so that zooming looks even) and how far the picture is shifted.
+  let width = 1, height = 1, box = null, view = null, goal = null, speed = {far: 0, x: 0, y: 0};
+  const CENTER = V(.8, .7, .5), SIDE = Math.atan2(-.86, 1), HEIGHT = Math.atan2(1.02, Math.hypot(.86, 1));
+  // What the operator added by hand: a turn, a tilt, a zoom (as a logarithm) and a shift in pixels.
+  const HOME = {turn: 0, tilt: 0, zoom: 0, x: 0, y: 0}, hand = {...HOME}, handSpeed = {...HOME}; let handGoal = {...HOME};
+  function size(w, h, next) {
+    const resized = w !== width || h !== height; width = w; height = h;
     if (resized) { renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(w, h, false); }
-    if (resized || now || !box || still()) { box = {...next}; fit(); }
+    if (resized || JSON.stringify(next) !== JSON.stringify(box)) { box = next; fit(resized); }
     wake();
   }
-  const fit = () => { if (box) frameBox(); };
-  // Moves the camera back until everything is inside the box, then shifts the picture so that it is in the middle of it.
-  function frameBox() {
-    if (!extent.length) return;
-    const center = V(.8, .7, .5), direction = V(-.86, 1.02, 1).normalize(); let distance = 22, x0, x1, y0, y1;
-    camera.aspect = width / height; camera.clearViewOffset();
-    for (let i = 0; i < 220; i++) {
-      camera.position.copy(center).addScaledVector(direction, distance); camera.lookAt(center); camera.updateMatrixWorld(); camera.updateProjectionMatrix();
-      x0 = y0 = 9; x1 = y1 = -9;
-      for (const point of extent) { const at = point.clone().project(camera); x0 = Math.min(x0, at.x); x1 = Math.max(x1, at.x); y0 = Math.min(y0, at.y); y1 = Math.max(y1, at.y); }
-      if ((x1 - x0) / 2 <= box.w / width && (y1 - y0) / 2 <= box.h / height) break;
-      distance *= 1.015;
-    }
-    camera.setViewOffset(width, height, (x0 + x1) / 4 * width + width / 2 - (box.x + box.w / 2), -(y0 + y1) / 4 * height + height / 2 - (box.y + box.h / 2), width, height);
-    camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+  function aim({far, x, y}, own = hand) {
+    const side = SIDE + own.turn, tilt = HEIGHT + own.tilt, distance = Math.exp(far - own.zoom);
+    camera.aspect = width / height; camera.position.set(Math.sin(side) * Math.cos(tilt), Math.sin(tilt), Math.cos(side) * Math.cos(tilt)).multiplyScalar(distance).add(CENTER); camera.lookAt(CENTER);
+    camera.setViewOffset(width, height, x - own.x, y - own.y, width, height); camera.updateMatrixWorld();
   }
+  // Finds the nearest place from which everything is inside the box, and the shift that puts it in the middle. Then glides there.
+  function fit(now = false) {
+    if (!box || !extent.length) return;
+    const look = far => {
+      aim({far, x: 0, y: 0}, HOME); const all = extent.map(point => point.clone().project(camera)), x = all.map(at => at.x), y = all.map(at => at.y);
+      return [Math.min(...x), Math.max(...x), Math.min(...y), Math.max(...y)];
+    };
+    let near = Math.log(22), far = Math.log(600);
+    for (let i = 0; i < 26; i++) {
+      const middle = (near + far) / 2, [x0, x1, y0, y1] = look(middle);
+      if ((x1 - x0) / 2 <= box.w / width && (y1 - y0) / 2 <= box.h / height) far = middle; else near = middle;
+    }
+    const [x0, x1, y0, y1] = look(far);
+    goal = {far, x: (x0 + x1) / 4 * width + width / 2 - (box.x + box.w / 2), y: -(y0 + y1) / 4 * height + height / 2 - (box.y + box.h / 2)};
+    if (now || !view || still()) { view = {...goal}; speed = {far: 0, x: 0, y: 0}; }
+    aim(view);
+  }
+  // A spring without a bounce: it starts and ends gently, and keeps its speed when the goal changes on the way.
+  function spring(now, goal, speed, k, dt) {
+    const fade = Math.exp(-k * dt); let moving = false;
+    for (const key in now) {
+      const off = now[key] - goal[key], push = speed[key] + k * off; if (!off && !speed[key]) continue;
+      now[key] = goal[key] + (off + push * dt) * fade; speed[key] = (speed[key] - push * k * dt) * fade; moving = true;
+      const least = key === 'x' || key === 'y' ? .05 : .0002; if (Math.abs(now[key] - goal[key]) < least && Math.abs(speed[key]) < least * k) { now[key] = goal[key]; speed[key] = 0; }
+    }
+    return moving;
+  }
+  function glide(dt) {
+    const moving = [spring(view, goal, speed, 9, dt), spring(hand, handGoal, handSpeed, handGoal.turn || handGoal.tilt || handGoal.zoom ? 24 : 9, dt)].some(Boolean);
+    if (moving) aim(view);
+    return moving;
+  }
+  function byHand(next) {
+    const most = Math.max(width, height) * Math.exp(next.zoom) * .6;
+    handGoal = {turn: next.turn, tilt: clamp(next.tilt, .3 - HEIGHT, 1.4 - HEIGHT), zoom: clamp(next.zoom, -.5, 1.8), x: clamp(next.x, -most, most), y: clamp(next.y, -most, most)};
+    if (still() && view) { Object.assign(hand, handGoal); Object.assign(handSpeed, HOME); aim(view); }
+    wake();
+  }
+  // Brings what is at this point nearer, and keeps it at this point.
+  function zoomAt(amount, px, py) {
+    if (!goal) return;
+    const zoom = clamp(handGoal.zoom + amount, -.5, 1.8), grow = Math.exp(zoom - handGoal.zoom), cx = width / 2 - goal.x, cy = height / 2 - goal.y;
+    byHand({...handGoal, zoom, x: px - cx - (px - cx - handGoal.x) * grow, y: py - cy - (py - cy - handGoal.y) * grow});
+  }
+  // A place beside something, as seen from where the camera is now.
+  function beside(x, y, z, away) { const right = V(1, 0, 0).applyQuaternion(camera.quaternion); return project(x + right.x * away, y, z + right.z * away); }
   function project(x, y, z) { const at = V(x, y, z).project(camera); return [(at.x + 1) / 2 * width, (1 - at.y) / 2 * height]; }
 
   function theme(night) {
@@ -313,19 +396,29 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
   }
   theme(dark);
   // Now and then the marble whose request is open hops, as long as it waits.
-  const hopping = setInterval(() => { const item = rolling.find(other => other.current && other.state === 'wait' && !other.v); if (item && !still() && !document.hidden) { item.hop = .7; wake(); } }, 6000);
+  const hopping = setInterval(() => { const item = rolling.find(other => other.current && other.state === 'wait' && !other.v); if (item && !still() && seeable()) { item.hop = .7; wake(); } }, 6000);
   const seen = () => wake(); document.addEventListener('visibilitychange', seen);
   canvas.addEventListener('webglcontextlost', () => { clearInterval(hopping); document.removeEventListener('visibilitychange', seen); cancelAnimationFrame(raf); raf = -1; onLost(); });
 
   return {
-    size, theme, wake,
+    size, theme, wake, zoomAt,
+    turnBy(x, y) { byHand({...handGoal, turn: handGoal.turn - x * .006, tilt: handGoal.tilt + y * .005}); },
+    moveBy(x, y) { byHand({...handGoal, x: handGoal.x + x, y: handGoal.y + y}); },
+    // Turned all the way round, it goes back the short way.
+    home() { const round = Math.round(hand.turn / (2 * Math.PI)) * 2 * Math.PI; hand.turn -= round; byHand(HOME); },
+    get away() { return Object.values(handGoal).some(value => Math.abs(value) > .001); },
     // Access that changed is shown at once. Anything else waits until what is moving has arrived.
     set(plan, now) { if (leaving() && !now) waitingPlan = plan; else apply(plan); },
     answer(id, approved) { const item = rolling.find(other => other.id === id); if (item) { item.state = approved ? 'through' : 'back'; item.v = 0; item.pause = approved ? .35 : 0; item.hop = approved ? 0 : .35; wake(); } },
     use(key, end, color) { const item = roll(null, key, end, color); item.state = 'through'; wake(); },
     get moving() { return leaving(); },
-    agentAt: id => { const item = agents.find(other => other.id === id); return item && project(AGENT_X - 2.2 - item.wide, 1.05, item.z - item.wide); },
-    serviceAt: id => { const item = ends.find(other => other.id === id); return item && project(SERVICE_X + 1.75, .45, item.z + 1.5); },
+    // A name stands beside its tower, and moves to above its marble as the gate is turned. Also returns how much of its width is to the left.
+    agentAt: id => {
+      const item = agents.find(other => other.id === id); if (!item) return item;
+      const side = beside(AGENT_X - .35, 1.05, item.z, -1.75 - item.wide * 1.25), above = project(AGENT_X - .35, 4.9, item.z), share = clamp((Math.abs(Math.sin(hand.turn / 2)) - .05) * 6);
+      return [side[0] + (above[0] - side[0]) * share, side[1] + (above[1] - side[1]) * share, 100 - 50 * share];
+    },
+    serviceAt: id => { const item = ends.find(other => other.id === id); return item && beside(SERVICE_X, .45, item.z, 2.3); },
     doorAt: key => { const item = lanes.find(other => other.key === key); return item && project(-.55, 3.95, item.z); },
   };
 }

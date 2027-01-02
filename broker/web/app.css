@@ -6,7 +6,7 @@
   color-scheme: light dark;
   --ink: #14162e; --soft: #555a78; --sheet: #fff; --well: #f1f3f9; --press: #e4e7f2; --rule: #e0e3ee; --field: #7d82a0;
   --act: #14162e; --on: #fff; --ok: #0a6b41; --no: #b3202a; --ask: #8a4300; --shadow: 0 24px 60px #14162e30;
-  --back: #7cbcf2; --ahead: #14162e80; --chip: #ffffffe6; --hover: #ffffff47;
+  --back: #8ec7fa; --ahead: #14162e80; --chip: #ffffffe6; --hover: #ffffff47;
   --agent-0: #0a9a5c; --agent-1: #ff3b3f; --agent-2: #ffd21a; --agent-3: #2a35e8; --agent-4: #8b3dff; --agent-5: #ff7a1a; --agent-own: #9aa0bd;
   --pane: min(470px, 40vw);
 }
@@ -14,7 +14,7 @@
   :root {
     --ink: #f1f2fb; --soft: #b6bada; --sheet: #20234a; --well: #2a2e5c; --press: #353a6e; --rule: #3a3f72; --field: #888dba;
     --act: #ffb648; --on: #1d1206; --ok: #7fe0b4; --no: #ffaaa6; --ask: #ffc97d; --shadow: 0 24px 60px #0006;
-    --back: #12153a; --ahead: #f1f2fb80; --chip: #2a2e5cf2; --hover: #ffffff17;
+    --back: #141c55; --ahead: #f1f2fb80; --chip: #2a2e5cf2; --hover: #ffffff17;
   }
 }
 .agent-0 { --agent: var(--agent-0); } .agent-1 { --agent: var(--agent-1); } .agent-2 { --agent: var(--agent-2); } .agent-3 { --agent: var(--agent-3); }
@@ -29,7 +29,7 @@ h2, h3, .brand, .map-caption, .map-agent, .map-service, .card-head .pill { font-
 h2 { font-size: 30px; line-height: 33px; font-weight: 700; letter-spacing: -.015em; margin: 0; overflow-wrap: anywhere; text-wrap: balance; }
 h3 { font-size: 21px; line-height: 26px; font-weight: 650; letter-spacing: -.01em; margin: 0; overflow-wrap: anywhere; }
 h4 { font-size: 16px; line-height: 23px; font-weight: 700; margin: 0 0 4px; }
-:is(h1, h2, h3, #panel):focus { outline: none; }
+:is(h1, h2, h3, #panel):focus:not(:focus-visible) { outline: none; }
 p { margin: 10px 0; overflow-wrap: anywhere; }
 a { color: inherit; text-underline-offset: 3px; }
 
@@ -81,7 +81,6 @@ footer { position: relative; padding: 0 28px 20px; font-size: 14.5px; font-weigh
   #panel { position: fixed; z-index: 1; top: 20px; right: 20px; bottom: 20px; width: var(--pane); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--rule) transparent; }
   #map { margin-right: calc(var(--pane) + 32px); }
   .top { margin-right: calc(var(--pane) + 24px); }
-  #layout[data-view=jobs] { --pane: min(600px, 46vw); }
   /* With nothing waiting, the gate takes the page. */
   #layout[data-view=approvals]:has(#approval-card > .empty) #panel { bottom: auto; max-height: calc(100vh - 40px); }
   #layout[data-view=approvals] #panel { display: flex; flex-direction: column; }
@@ -103,7 +102,7 @@ footer { position: relative; padding: 0 28px 20px; font-size: 14.5px; font-weigh
 #map canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 #map > svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 #map > :not(svg, canvas) { position: absolute; margin: 0; }
-#map.deep > :not(canvas, .map-caption, .map-more, .map-empty) { left: 0; top: 0; }
+#map.deep > :not(canvas, .map-caption, .map-more, .map-home, .map-empty) { left: 0; top: 0; }
 .map-line { fill: var(--agent); }
 .map-ahead { fill: none; stroke: var(--ahead); stroke-width: 1.5; }
 .map-gate { fill: none; stroke: var(--ink); stroke-width: 5; }
@@ -140,6 +139,8 @@ button.map-agent:hover { text-decoration: underline; text-underline-offset: 3px;
 .small .map-service small { font-size: 13px; } .small .map-account { max-width: 60px; }
 .map-more, .map-more:hover { left: 28px; bottom: 0; min-height: 32px; padding: 0; background: none; text-decoration: underline; text-underline-offset: 3px; }
 .deep .map-more { bottom: 52px; }
+#map canvas { cursor: grab; touch-action: none; } #map canvas:active { cursor: grabbing; }
+.map-home, .map-home:hover { left: 28px; top: 142px; min-height: 34px; padding: 0 14px; border-radius: 99px; background: var(--chip); font-size: 14px; }
 .map-empty { left: 28px; top: 90px; max-width: 45%; } .deep .map-empty { top: 142px; font-size: 18px; max-width: 420px; }
 
 /* What is inside a sheet */
@@ -265,7 +266,7 @@ dialog::backdrop { background: #0b0d2a99; }
   #layout:is([data-section=agents], [data-view=jobs]) #map { display: none; }
   .top { padding: 12px 20px 0; justify-content: space-between; } main { padding: 12px 14px 20px; } footer { padding: 0 24px 16px; }
   #map { margin: 0 -14px 10px; } #map.deep { position: relative; inset: auto; height: min(38vh, 340px); } .deep .map-caption { left: 20px; top: 8px; font-size: 24px; }
-  .deep .map-more { bottom: 0; } .deep .map-empty { top: 46px; }
+  .deep .map-more { bottom: 0; } .deep .map-empty { top: 46px; } .map-home, .map-home:hover { left: 20px; top: 40px; } #map canvas { touch-action: pan-y; }
   #panel { border-radius: 26px; }
 }
 @media (max-width: 560px) {

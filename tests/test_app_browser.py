@@ -232,6 +232,23 @@ async def test_a_click_cannot_land_on_a_request_that_just_replaced_another(tmp_p
         assert await app.page.evaluate('window.answerableAfter') >= 950
 
 
+@pytest.mark.parametrize('width', [1280, 390])
+async def test_a_request_that_replaces_another_is_shown_from_its_start(tmp_path, width):
+    async with opened_app(tmp_path, width=width) as app:
+        waiting = [asyncio.create_task(app.broker.approvals.submit('local-agent', name, 60, json.dumps({'lines': ['text'] * 200}))) for name in ('first-key', 'second-key')]
+        card = app.page.locator('#approval-card')
+        await expect(card).to_contain_text('first-key')
+        await card.get_by_role('button', name='Approve access').scroll_into_view_if_needed()
+        await expect(card.locator('h2')).not_to_be_in_viewport()
+        app.broker.approvals.resolve(app.broker.approvals.get_pending(), False)
+        await expect(card).to_contain_text('second-key')
+        await expect(card.locator('h2')).to_be_in_viewport()
+        await expect(card.get_by_role('button', name='Approve access')).not_to_be_in_viewport()
+        for task in waiting:
+            task.cancel()
+        await asyncio.gather(*waiting, return_exceptions=True)
+
+
 async def test_the_focus_moves_on_when_its_button_goes_away(tmp_path):
     async with opened_app(tmp_path) as app:
         page, card = app.page, app.page.locator('#approval-card')
@@ -351,8 +368,9 @@ async def test_an_agent_is_added_and_described_in_plain_words(tmp_path):
         await expect(page.locator('.past .agent-card').get_by_role('button')).to_have_count(0)
 
 
-async def test_the_agents_page_follows_a_change_of_mode(tmp_path):
-    async with opened_app(tmp_path) as app:
+@pytest.mark.parametrize('width', [1280, 390])  # a phone has no room for the map there
+async def test_the_agents_page_follows_a_change_of_mode(tmp_path, width):
+    async with opened_app(tmp_path, width=width) as app:
         await app.page.click('[data-view=agents]')
         card = app.page.locator('.agent-card')
         await expect(card.locator('.detail-value').first).to_contain_text('Read Gmail')
@@ -530,6 +548,7 @@ async def test_a_notification_opens_the_page_once_without_the_key(tmp_path):
             await app.page.goto('about:blank')
             await app.page.goto(link)
             await expect(app.page.locator('#approvals-view')).to_be_visible()
+            await expect(app.page.locator('#approval-card')).to_contain_text('All clear')  # only loaded with the key
             await expect(app.page.locator('#notice')).to_be_hidden()
             assert app.page.url == f'{base}/app'
             assert await app.page.evaluate("sessionStorage.getItem('agentgate-operator')") == KEY
@@ -827,6 +846,14 @@ async def test_waiting_requests_can_be_reviewed_with_the_keyboard_and_without_th
         await page.get_by_role('group', name='Waiting requests', exact=True).get_by_role('button', name='local-agent: “first-key”').press('Enter')
         await expect(card).to_contain_text('first-key')
         await expect(card.locator('h2')).to_be_focused()
+        assert await card.locator('h2').evaluate('heading => getComputedStyle(heading).outlineStyle') == 'solid'
+        # A marble that had the focus leaves with its request. The focus goes to the heading, not to another button.
+        await tabs.nth(1).focus()
+        waiting[1].cancel()
+        await expect(tabs).to_have_count(1)
+        await expect(card.locator('h2')).to_be_focused()
+        waiting.append(asyncio.create_task(app.broker.approvals.submit('local-agent', 'second-key', 60)))
+        await expect(tabs).to_have_count(2)
         await page.get_by_role('button', name='Reject').click()
         await expect(tabs).to_have_count(1)
         await expect(page.get_by_role('status').filter(has_text='1 request is waiting.')).to_have_count(1)
@@ -1289,12 +1316,76 @@ async def test_in_3d_doors_requests_and_access_follow_what_is_true(tmp_path):
         await page.unroute_all(behavior='wait')
 
 
+async def test_the_gate_stays_in_place_from_one_page_to_the_next(tmp_path):
+    async with opened_in_3d(tmp_path, width=1280) as app:
+        page = app.page
+        where = "() => document.querySelector('.map-agent').style.transform + document.querySelector('#panel').getBoundingClientRect().left"
+        wide = await page.evaluate(where)
+        await page.click('[data-view=activity]')
+        beside = await page.evaluate(where)
+        assert beside != wide  # with nothing waiting, the gate had the whole window
+        for view in ('agents', 'jobs', 'activity'):
+            await page.click(f'nav[aria-label=Main] [data-view={view}]')
+            assert await page.evaluate(where) == beside
+        await page.click('[data-view=approvals]')
+        assert await page.evaluate(where) == wide
+
+
+async def test_looking_around_in_3d_changes_only_the_view(tmp_path):
+    async with opened_in_3d(tmp_path, width=1280) as app:
+        page, home = app.page, app.page.get_by_role('button', name='Reset view')
+        waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'a-key', 90))
+        await expect(page.locator('.map-request')).to_have_count(1, timeout=20000)
+        where = '''async () => {
+          for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);  // labels move with the next picture
+          return [...document.querySelectorAll('.map-agent, .map-service, .map-request')].map(label => label.style.transform).join(); }'''
+        before = await page.evaluate(where)
+        await expect(home).to_be_hidden()
+        await page.mouse.move(120, 560)
+        await page.mouse.down()
+        await page.mouse.move(420, 500, steps=3)
+        await page.mouse.up()
+        turned = await page.evaluate(where)
+        assert turned != before
+        await page.mouse.wheel(0, -200)
+        assert await page.evaluate(where) != turned
+        # The labels work from there, and nothing was answered.
+        await page.click('[data-view=activity]')
+        await page.locator('.map-request').press('Enter')
+        await expect(page.locator('#approval-card')).to_contain_text('a-key')
+        assert not waiting.done()
+        await home.press('Enter')
+        assert await page.evaluate(where) == before
+        await expect(home).to_be_hidden()
+        await page.locator('.map-agent').press('ArrowLeft')
+        assert await page.evaluate(where) != before
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+
+
+async def test_changing_pages_quickly_leaves_the_sheet_at_its_full_size(tmp_path):
+    async with opened_app(tmp_path) as app:
+        # From a page to the small sheet of Approvals, which shrinks it, and on before that has ended.
+        sizes = await app.page.evaluate('''() => ['activity', 'approvals', 'connections'].map(view => {
+          document.querySelector(`[data-view=${view}]`).click(); return document.getElementById('panel').offsetHeight; })''')
+        assert sizes[2] == 860
+
+
 async def test_too_much_for_3d_is_drawn_flat(tmp_path):
     async with opened_in_3d(tmp_path) as app:
-        waiting = [asyncio.create_task(app.broker.approvals.submit('local-agent', f'key-{number}', 90)) for number in range(5)]
+        waiting = [asyncio.create_task(app.broker.approvals.submit('local-agent', 'key-0', 90))]
+        await expect(app.page.locator('.deep .map-request[aria-pressed=true]')).to_have_count(1, timeout=20000)
+        waiting += [asyncio.create_task(app.broker.approvals.submit('local-agent', f'key-{number}', 90)) for number in range(1, 5)]
         await expect(app.page.locator('.map-request')).to_have_count(5, timeout=20000)
         await expect(app.page.locator('.map-gate').first).to_be_attached(timeout=20000)
         await expect(app.page.locator('#map canvas')).to_have_count(0)
+        # The 3D scene, which is gone, draws nothing more, not even the hop of a request that waits.
+        await app.page.evaluate('''() => { window.draws = 0; const draw = WebGL2RenderingContext.prototype.drawElements;
+          WebGL2RenderingContext.prototype.drawElements = function (...all) { window.draws++; return draw.apply(this, all); }; }''')
+        await app.page.emulate_media(reduced_motion='no-preference')
+        await app.page.wait_for_timeout(7000)
+        assert await app.page.evaluate('window.draws') == 0
+        await app.page.emulate_media(reduced_motion='reduce')
         for task in waiting:
             task.cancel()
         await asyncio.gather(*waiting, return_exceptions=True)
@@ -1315,7 +1406,7 @@ async def test_in_3d_a_movement_ends_and_never_delays_access_that_went_away(tmp_
             for (const name of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced']) WebGL2RenderingContext.prototype[name] = () => {};
             const real = HTMLCanvasElement.prototype.getContext;
             HTMLCanvasElement.prototype.getContext = function (kind, options) { return real.call(this, kind, {...options, failIfMajorPerformanceCaveat: false}); };
-            const {createWorld} = await import('/app/world.js'), canvas = document.createElement('canvas');
+            const {createWorld} = await import('/app/world.js'), canvas = document.createElement('canvas'); document.body.append(canvas);
             const world = createWorld(canvas, {colors: {0: '#0a9a5c'}, dark: false, still: () => false, onFrame() {}, onLost() {}});
             const plan = (open, ids) => ({rows: [{id: 'a', color: '0'}], ends: [{id: 'gmail'}],
                 lanes: [...(open ? [{key: 'open', agent: 'a', ends: ['gmail'], open: true}] : []), ...(ids.length ? [{key: 'ask', agent: 'a', ends: ['gmail'], open: false}] : [])],

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import contextlib
 import datetime
 import json
 import sys
@@ -98,7 +99,8 @@ def start_tour(api):
     async def ask(wait, agent, credential, details):
         await asyncio.sleep(wait)
         while True:
-            await broker.approvals.submit(agent, credential, 280, json.dumps(details) if details else None)
+            with contextlib.suppress(TimeoutError):
+                await broker.approvals.submit(agent, credential, 280, json.dumps(details) if details else None)
             await asyncio.sleep(15)
 
     async def use():

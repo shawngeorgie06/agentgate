@@ -20,7 +20,7 @@ const WAITING = {
 const waitingFor = credential => { const {base, account} = parse(credential); return WAITING[base] && WAITING[base] + (account ? ` (${account})` : ''); };
 export const requestName = credential => shown(waitingFor(credential) || (isRule(credential) ? 'Change your rules' : quoted(credential)));
 const COLORS = 6, MOST_AGENTS = 6, FULL = 40, THIN = 6, SWELL = 110;
-const MOST_DOORS = 14, MOST_IN_LINE = 4;  // in 3D
+const MOST_DOORS = 14, MOST_ON_A_PHONE = 6, MOST_IN_LINE = 4;  // in 3D
 const MARBLES = {0: '#0a9a5c', 1: '#ff3b3f', 2: '#ffd21a', 3: '#2a35e8', 4: '#8b3dff', 5: '#ff7a1a', own: '#9aa0bd'};
 const still = matchMedia('(prefers-reduced-motion: reduce)'), night = matchMedia('(prefers-color-scheme: dark)');
 // Drawing 3D without a graphics chip would keep the processor busy. Not every browser refuses by itself, so look at the name too.
@@ -79,7 +79,36 @@ export function createMap(target, {onRequest, onAgent}) {
       canvas = document.createElement('canvas'); canvas.setAttribute('aria-hidden', 'true');
       world = createWorld(canvas, {colors: MARBLES, dark: night.matches, still: () => still.matches, onFrame: place, onLost: () => { world = null; draw(); }});
       night.addEventListener('change', () => world?.theme(night.matches));
+      lookAround();
     }).catch(e => { console.error(e); world = null; }).finally(draw);
+  }
+
+  // Drag to turn the gate, scroll or pinch to zoom in on a part, and drag with the right button, Shift or two fingers to move it. It only
+  // changes where you look from. The labels stay upright and keep working.
+  function lookAround() {
+    const held = new Map(), at = event => { const box = canvas.getBoundingClientRect(); return [event.clientX - box.left, event.clientY - box.top]; };
+    canvas.addEventListener('contextmenu', event => event.preventDefault());
+    canvas.addEventListener('pointerdown', event => { if (!world) return; held.set(event.pointerId, at(event)); canvas.setPointerCapture(event.pointerId); });
+    canvas.addEventListener('pointermove', event => {
+      const before = held.get(event.pointerId); if (!before || !world) return;
+      const now = at(event), [x, y] = [now[0] - before[0], now[1] - before[1]], other = [...held].find(([id]) => id !== event.pointerId)?.[1];
+      held.set(event.pointerId, now);
+      if (other) { const wide = point => Math.hypot(point[0] - other[0], point[1] - other[1]); world.moveBy(x / 2, y / 2); world.zoomAt(Math.log((wide(now) + 1) / (wide(before) + 1)), (now[0] + other[0]) / 2, (now[1] + other[1]) / 2); }
+      else if (event.shiftKey || event.buttons & 6) world.moveBy(x, y); else world.turnBy(x, y);
+    });
+    for (const end of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(end, event => held.delete(event.pointerId));
+    canvas.addEventListener('dblclick', () => world?.home());
+    target.addEventListener('wheel', event => {
+      // On a small screen the page itself scrolls.
+      if (!deep || !world || (target.clientWidth < 940 && innerWidth < 940 && !event.ctrlKey)) return;
+      event.preventDefault(); world.zoomAt(-Math.max(-60, Math.min(60, event.deltaY * (event.deltaMode ? 20 : 1))) * (event.ctrlKey ? .012 : .0035), ...at(event));
+    }, {passive: false});
+    target.addEventListener('keydown', event => {
+      if (!deep || !world || event.ctrlKey || event.metaKey || event.altKey) return;
+      const step = {ArrowLeft: [-40, 0], ArrowRight: [40, 0], ArrowUp: [0, -30], ArrowDown: [0, 30]}[event.key], zoom = {'+': .25, '=': .25, '-': -.25}[event.key];
+      if (step) world.turnBy(...step); else if (zoom) world.zoomAt(zoom, target.clientWidth / 2, target.clientHeight / 2); else return;
+      event.preventDefault();
+    });
   }
 
   // Which agents to draw, and what each of their lines does.
@@ -142,14 +171,17 @@ export function createMap(target, {onRequest, onAgent}) {
       held.forEach(({item, row}, k) => label(requestLabel(item, row), () => { const at = world.doorAt(lane.key); return at && [at[0], at[1] - k * 32]; }, '-50%'));
     }
     target.append(captionOf()); addMore(hidden); addEmpty(all.rows);
-    world.size(wide, high, small ? {x: 58, y: 62, w: wide - 142, h: high - 78} : data.room ? {x: 152, y: 128, w: data.room - 152 - 140, h: high - 196} : {x: 166, y: 190, w: wide - 340, h: high - 270});
+    const home = node('button', 'Reset view', 'map-home'); home.dataset.key = 'home'; home.hidden = true;
+    home.addEventListener('click', () => { world.home(); target.focus({preventScroll: true}); }); target.append(home);
+    world.size(wide, high, small ? {x: 58, y: 62, w: wide - 142, h: high - 78} : high < 420 ? {x: 160, y: 62, w: wide - 300, h: high - 78} : data.room ? {x: 152, y: 128, w: data.room - 152 - 140, h: high - 196} : {x: 166, y: 190, w: wide - 340, h: high - 270});
     world.set(all, now); place();
     refocus(focused);
   }
   function place() {
+    const home = target.querySelector('.map-home'); if (home) home.hidden = !world.away;
     for (const [item, where, align] of placed) {
       const at = where(); item.hidden = !at;
-      if (at) item.style.transform = `translate(${at[0].toFixed(1)}px,${at[1].toFixed(1)}px) translate(${align},-50%)`;
+      if (at) item.style.transform = `translate(${at[0].toFixed(1)}px,${at[1].toFixed(1)}px) translate(${at[2] === undefined ? align : `-${at[2].toFixed(1)}%`},-50%)`;
     }
   }
   const captionOf = () => node('p', !data.waiting.length ? (data.questions ? `${data.questions} ${data.questions === 1 ? 'question' : 'questions'} for you` : data.mode === 'manual' ? 'Asking you every time' : 'Nothing needs you') : `${data.waiting.length} ${data.waiting.length === 1 ? 'needs' : 'need'} your OK`, 'map-caption');
@@ -192,7 +224,7 @@ export function createMap(target, {onRequest, onAgent}) {
       target.classList.add('deep');
       if (!target.clientWidth) { stale = true; return; }
       const planned = plan(), all = doors(planned), small = target.clientWidth < 520;
-      if (all.lanes.length <= (small ? MOST_DOORS / 2 : MOST_DOORS) && all.ends.length < 8 && all.rows.length < 8 && all.waiting.every(item => item.place < MOST_IN_LINE)) { target.style.height = ''; drawDeep(all, planned, now); return; }
+      if (all.lanes.length <= (small ? MOST_ON_A_PHONE : MOST_DOORS) && all.ends.length < 8 && all.rows.length < 8 && all.waiting.every(item => item.place < MOST_IN_LINE)) { target.style.height = ''; drawDeep(all, planned, now); return; }
     }
     target.classList.remove('deep'); deep = false; placed = [];
     if (moving || !target.clientWidth) { stale = true; return; }

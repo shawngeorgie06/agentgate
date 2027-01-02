@@ -295,6 +295,8 @@ async def test_a_project_can_be_called_like_a_lookup(text, asked):
 
 def test_an_answer_that_was_cut_is_too_long_to_save():
     raw = {'id': 1, 'chat_id': 7, 'guid': 'a', 'chat_guid': 'b', 'is_from_me': True, 'is_group': False, 'created_at': '2027-01-01T00:00:00Z'}
+    for whole in 'Keep the old name⋯', 'x' * 999 + '⋯':  # the owner's own sign
+        assert parse_answer(_normalize_message({**raw, 'text': 'answer abc123 ' + whole}, 7), 7)[-1] == whole
     for start in 'answer abc123', '/agent answer abc123: yes':
         cut = _normalize_message({**raw, 'text': start + ' ' * 4000 + 'Use the old name'}, 7)
         *_, code, words = parse_answer(cut, 7)

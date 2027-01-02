@@ -8,7 +8,7 @@ from collections import Counter
 from typing import NamedTuple
 
 from broker.builder import WORK_MINUTES
-from broker.imessage_commands import COMMAND_PREFIX
+from broker.imessage_commands import words_of
 from broker.imessage_understand import DRAFT_COMMAND, calendar_plan, plain_plan
 from broker.imessage_wording import one_line
 from broker.jobs import JobError
@@ -35,7 +35,7 @@ TOO_LONG = f'That job is too long for a text. Please describe it in at most {TAS
 
 
 def _plain(text) -> str:
-    return ' '.join(text.split()).removeprefix(COMMAND_PREFIX) if isinstance(text, str) else ''
+    return ' '.join(words_of(text).split()) if isinstance(text, str) else ''
 
 
 # The one way to tell, for what the owner sends, for what is kept of the chat and for what AgentGate itself may send.

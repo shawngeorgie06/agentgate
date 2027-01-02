@@ -115,6 +115,16 @@ async def test_the_15_minutes_begin_when_the_question_was_sent(texted, clock):
     assert texted.asking(clock()) and (await say(texted, 'go', clock())).startswith('Started')
 
 
+@pytest.mark.parametrize('words', ['/agent cancel\n/agent ', '/agent cancel \n /agent  ', '/agent stop\n/agent the job'])
+async def test_a_cancel_is_known_in_every_form_that_is_read_as_one(texted, clock, words):
+    await reply(texted, clock, 'Fix Room Finder')
+    clock.advance(1)
+    go = clock()
+    clock.advance(1)
+    texted.seen(words, clock(), str(next(IDS)))
+    assert await say(texted, 'go', go) == CANCELLED and texted._builder.started == []
+
+
 async def test_a_late_go_starts_nothing(texted, clock):
     await reply(texted, clock, 'Fix Room Finder')
     clock.advance(16 * 60)

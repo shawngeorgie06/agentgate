@@ -1409,6 +1409,16 @@ async def test_projects_for_texted_jobs_are_chosen_and_a_job_can_be_stopped(tmp_
         await expect(page.locator('#jobs-view h2')).to_be_focused()
         await expect(page.locator('#notice')).to_contain_text('If a job for it was going, it was stopped.')
         assert jobs.projects == []
+        # Folded in, and then emptied from another window: the form to add one is there again.
+        jobs.add_project('owner/Room-Finder')
+        await page.click('#jobs-view >> text=Refresh')
+        await expect(projects.locator('.job-project')).to_have_count(1)
+        await projects.locator('summary').click()
+        await page.click('#jobs-view >> text=Refresh')
+        await expect(projects).not_to_have_attribute('open', '')
+        jobs.remove_project('owner/Room-Finder')
+        await page.click('#jobs-view >> text=Refresh')
+        await expect(projects.get_by_label('Add a project')).to_be_visible()
 
 
 async def test_jobs_gives_agents_their_colour_back_after_a_lost_connection(tmp_path):

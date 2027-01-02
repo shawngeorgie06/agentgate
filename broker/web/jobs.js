@@ -54,7 +54,7 @@ export async function renderJobs(container, api, {notice, colorOf}) {
   // Which projects a text may start work on. Claude Code is started for no other.
   function projectList() {
     const section = node('details', undefined, 'job-projects'), form = node('form'), label = node('label', 'Add a project'), field = node('input');
-    section.open = wasOpen ?? !projects.length;
+    section.open = !projects.length || Boolean(wasOpen);
     section.append(node('summary', projects.length ? `Projects you can text about (${projects.length})` : 'Projects you can text about'),
       node('p', 'Text “/agent fix the search in Room Finder” and AgentGate asks before it starts. Claude Code then works on a copy, with your Claude subscription, and you get one pull request. It cannot merge.', 'hint'));
     for (const repo of projects) {

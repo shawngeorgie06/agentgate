@@ -56,6 +56,11 @@ def _self_chat_text(event, chat_id):
     return message_id, event.get('rowid'), event.get('date'), text
 
 
+def words_of(text: str) -> str:
+    """What a text asks for, without the '/agent' it may start with."""
+    return _REPEATED_PREFIX.sub('\n', text[len(COMMAND_PREFIX):]).strip() if text.startswith(COMMAND_PREFIX) else text
+
+
 def parse_command(event, chat_id):
     """(message_id, rowid, date, request) for a paired-chat '/agent <request>' from me, else None."""
     parsed = _self_chat_text(event, chat_id)
@@ -64,7 +69,7 @@ def parse_command(event, chat_id):
     message_id, rowid, date, text = parsed
     if not text.startswith(COMMAND_PREFIX):
         return None
-    request = _REPEATED_PREFIX.sub('\n', text[len(COMMAND_PREFIX):]).strip()
+    request = words_of(text)
     if not request or APPROVAL_REPLY.fullmatch(request) or JOB_ANSWER.fullmatch(request):
         return None
     return message_id, rowid, date, request

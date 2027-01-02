@@ -292,7 +292,13 @@ class OperatorApi:
         return {'projects': self._jobs().projects}
 
     async def remove_job_project(self, payload):
-        await self._change_jobs(400, 'remove_project', payload.get('repo'))
+        repo, builder = payload.get('repo'), getattr(self.broker, 'builder', None)
+
+        async def do():
+            await self._change_jobs(400, 'remove_project', repo)
+            if builder is not None and isinstance(repo, str):
+                await builder.removed(repo)
+        await to_the_end(do())  # its jobs end, also when the page is closed meanwhile
         return {'projects': self._jobs().projects}
 
     async def _change_jobs(self, refusal, method, *arguments):

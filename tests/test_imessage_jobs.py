@@ -32,9 +32,10 @@ class FakeBuilder:
 async def reply(texted, clock, text, drafting=False, texts_on=True, arrives=True):
     """One text and its answer, which comes back through the chat like the owner's own texts."""
     clock.advance(2)
-    answer = await texted.reply(text, texted.seen(text), drafting=drafting, texts_on=texts_on)
+    answer = await texted.reply(text, texted.seen(text, clock()), drafting=drafting, texts_on=texts_on)
     if answer is not None and arrives:
-        texted.seen(answer)
+        clock.advance(1)
+        texted.seen(answer, clock())
     return answer
 
 
@@ -105,16 +106,26 @@ async def test_a_question_that_did_not_arrive_cannot_be_answered(texted, clock):
 
 
 async def test_a_go_sent_before_the_question_arrived_is_not_taken(texted, clock):
-    question = await texted.reply('Fix Room Finder', texted.seen('Fix Room Finder'), drafting=False, texts_on=True)
-    before = texted.seen('go')  # written while the question was still on its way
-    texted.seen(question)
+    question = await texted.reply('Fix Room Finder', texted.seen('Fix Room Finder', clock()), drafting=False, texts_on=True)
+    clock.advance(1)
+    before = texted.seen('go', clock())  # written while the question was still on its way
+    clock.advance(1)
+    texted.seen(question, clock())
+    assert await texted.reply('go', before, drafting=False, texts_on=True) == BETWEEN and texted._builder.started == []
+
+
+async def test_a_go_from_another_device_that_was_sent_before_the_question_is_not_taken(texted, clock):
+    earlier = clock()
+    await reply(texted, clock, 'Fix Room Finder')
+    before = texted.seen('go', earlier)  # it reaches this computer after the question
     assert await texted.reply('go', before, drafting=False, texts_on=True) == BETWEEN and texted._builder.started == []
 
 
 @pytest.mark.parametrize('between', ['hold off for now', 'AgentGate approval: helper wants gmail:send.', None])
 async def test_a_go_after_another_text_is_not_taken(texted, clock, between):
     await reply(texted, clock, 'Fix Room Finder')
-    texted.seen(between)
+    clock.advance(1)
+    texted.seen(between, clock())
     assert await reply(texted, clock, 'go') == BETWEEN and texted._builder.started == []
     await reply(texted, clock, 'Fix Room Finder')
     assert (await reply(texted, clock, 'go')).startswith('Started')
@@ -160,6 +171,7 @@ async def test_over_messages_a_bare_go_counts_only_when_it_was_asked_for(tmp_pat
         assert '“go”' in world.sent[0][1]
         clock.advance(5)
         world.queue.put_nowait(event(clock, 6025, world.sent[0][1]))  # its own text comes back
+        clock.advance(5)
         world.queue.put_nowait(event(clock, 603, 'go', from_me=False))
         world.queue.put_nowait(event(clock, 604, 'go', chat_id=SELF_CHAT + 1))
         world.queue.put_nowait(event(clock, 605, 'Go'))

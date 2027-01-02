@@ -14,7 +14,6 @@ import os
 import re
 import secrets
 import shlex
-import shutil
 import signal
 import sqlite3
 import subprocess
@@ -30,6 +29,7 @@ MODEL = 'claude-sonnet-5-6'
 WORK_MINUTES = 90
 COMMAND_SECONDS, CLONE_SECONDS = 300, 900
 SAVE_AGAIN, SAVE_AGAIN_MOST = 5.0, 300.0  # seconds
+DELETE_SECONDS = 120
 STOP_SECONDS = 3  # macOS gives a service that it stops 20 seconds in all
 MAX_WAITING = 5
 MAX_FILES = 300
@@ -133,7 +133,7 @@ class Builder:
         self._unsaved, self._saving = {}, None  # reports that the jobs file did not take yet, and the task that tries again
         self._waiting = []  # (job_id, repo, task), oldest first
         self._arrived = asyncio.Event()
-        self._working = None  # (job_id, task) of the one that is going
+        self._working = None  # (job_id, asyncio task, repo) of the one that is going
         self._starting = 0
         self.pushed = ''  # what may be on GitHub already, if the job ends now
         self._since = jobs.now()  # jobs that are unfinished since before this are from before a stop; None once they are found
@@ -181,16 +181,23 @@ class Builder:
 
     async def stop(self, job_id: str | None = None) -> int:
         """Stop one job, or all of them. What is already on GitHub stays there. Returns how many were stopped."""
-        chosen = [item for item in self._waiting if job_id in (None, item[0])]
-        self._waiting = [item for item in self._waiting if item not in chosen]
-        for item in chosen:
-            await self._finish(item[0], 'stuck', 'You stopped this job before it began.')
-        if self._working is None or job_id not in (None, self._working[0]):
-            return len(chosen)
-        work = self._working[1]
-        work.cancel()
-        await asyncio.wait({work})
-        return len(chosen) + 1
+        return await self._stop(lambda job, _: job_id in (None, job), 'You stopped this job before it began.')
+
+    async def removed(self, repo: str) -> int:
+        """The owner took this project off the list. Its jobs end, also if it is put back on the list later."""
+        return await self._stop(lambda _, project: project.casefold() == repo.casefold(), 'You removed this project from the list, so this job did not begin.')
+
+    async def _stop(self, chosen, text):
+        waiting = [item for item in self._waiting if chosen(*item[:2])]
+        self._waiting = [item for item in self._waiting if item not in waiting]
+        work = self._working[1] if self._working is not None and chosen(self._working[0], self._working[2]) else None
+        if work is not None:  # before anything that may take time
+            work.cancel()
+        for item in waiting:
+            await self._finish(item[0], 'stuck', text)
+        if work is not None:
+            await asyncio.wait({work})
+        return len(waiting) + (work is not None)
 
     def _log(self, resource, decision='completed'):
         if self._audit is not None:
@@ -211,7 +218,7 @@ class Builder:
                     await self._arrived.wait()
                 job_id, repo, task = self._waiting.pop(0)
                 work = asyncio.create_task(self._job(job_id, repo, task))
-                self._working = job_id, work
+                self._working = job_id, work, repo
                 try:
                     await asyncio.shield(work)
                 except asyncio.CancelledError:
@@ -373,7 +380,7 @@ class Builder:
         except (ValueError, AttributeError):
             return {}, 'Claude Code stopped without an answer.'
         if any('sonnet' not in name for name in used):
-            return {}, 'Claude Code used another model than Sonnet, so this job was ended.'
+            raise Problem('Claude Code used another model than Sonnet, so this job ended. Nothing was sent to GitHub.')
         if code != 0 or answer.get('is_error') or not isinstance(report, dict) or type(report.get('finished')) is not bool:
             said = answer.get('result')
             said = f' It said: “{one_line(said, 200)}”' if isinstance(said, str) and said.strip() else ''
@@ -414,17 +421,12 @@ async def _write(stream, text):
 
 
 def _delete(folder: Path) -> None:
-    """Also folders that a build made read-only."""
+    """Also folders that a build made read-only. These programs, unlike Python, take folders of any depth, and follow no links."""
     if not folder.exists():
         return
-    with contextlib.suppress(OSError):
-        folder.chmod(0o700)
-    for top, folders, _ in os.walk(folder):
-        for name in folders:
-            if not os.path.islink(os.path.join(top, name)):
-                with contextlib.suppress(OSError):
-                    os.chmod(os.path.join(top, name), 0o700)
-    shutil.rmtree(folder, ignore_errors=True)
+    for command in (['/bin/chmod', '-R', 'u+rwX', str(folder)], ['/bin/rm', '-rf', str(folder)]):
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=DELETE_SECONDS)
     if folder.exists():
         print(f'[AgentGate] the copy of a texted job could not be deleted: {folder}', file=sys.stderr)
 

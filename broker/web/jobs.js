@@ -60,7 +60,7 @@ export async function renderJobs(container, api, {notice, colorOf}) {
     for (const repo of projects) {
       const line = node('div', undefined, 'job-project'), remove = node('button', 'Remove', 'quiet');
       remove.type = 'button'; remove.setAttribute('aria-label', `Remove ${repo}`);
-      remove.addEventListener('click', () => change(remove, 'job-project-remove', {repo}, 'Removed. A job for it that is still going sends nothing more to GitHub.'));
+      remove.addEventListener('click', () => change(remove, 'job-project-remove', {repo}, 'Removed. If a job for it was going, it was stopped.'));
       line.append(node('span', repo), remove); section.append(line);
     }
     field.placeholder = 'owner/name'; field.required = true; field.maxLength = 200; field.autocapitalize = 'none'; field.spellcheck = false; field.value = newProject;

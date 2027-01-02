@@ -776,7 +776,7 @@ class IMessageService:
             self._cursor = max(self._cursor, event['rowid'])
             before = ''
             if self._texted is not None and event.get('chat_id') == chat_id and event.get('is_from_me') is True:
-                before = self._texted.seen(event.get('text'))
+                before = self._texted.seen(event.get('text'), event['date'])
             command = parse_command(event, chat_id)
             if command is not None:
                 if not self._agent_active(agent_id):

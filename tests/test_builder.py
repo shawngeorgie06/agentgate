@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -172,7 +173,7 @@ async def test_work_that_was_not_finished_is_kept_and_called_that(place):
 async def test_another_model_ends_the_job_as_unfinished(place):
     place.answer(modelUsage={MODEL: {}, 'claude-opus-5-6': {}})
     job = await carry_out(place)
-    assert job['status'] == 'stuck' and 'another model' in job['results'][0]['text']
+    assert job['status'] == 'stuck' and 'another model' in job['results'][0]['text'] and place.branches() == ['trunk']
 
 
 async def test_no_change_makes_no_pull_request(place):
@@ -311,6 +312,60 @@ async def test_a_read_only_folder_in_the_copy_is_deleted_too(place):
     place.write('work.py', "pathlib.Path('a/b').mkdir(parents=True); pathlib.Path('a/b/c').write_text('x'); pathlib.Path('a/b').chmod(0o500); pathlib.Path('a').chmod(0o500)")
     assert (await carry_out(place))['status'] == 'done'
     assert list((place.home / '.cache' / 'agentgate-jobs').iterdir()) == []
+
+
+def test_a_very_deep_folder_is_deleted_too(tmp_path):
+    here = os.open(tmp_path, os.O_RDONLY)
+    for name in ['copy', *['d'] * 3000]:
+        os.mkdir(name, dir_fd=here)
+        inner = os.open(name, os.O_RDONLY, dir_fd=here)
+        os.close(here)
+        here = inner
+    os.close(here)
+    (tmp_path / 'kept').mkdir(), (tmp_path / 'kept').chmod(0o500)
+    (tmp_path / 'copy' / 'link').symlink_to(tmp_path / 'kept')
+    module._delete(tmp_path / 'copy')
+    assert not (tmp_path / 'copy').exists() and (tmp_path / 'kept').stat().st_mode & 0o777 == 0o500
+
+
+async def test_stop_ends_the_work_before_it_saves_anything(place, monkeypatch):
+    place.write('work.py', "(home / 'at-work').write_text(''); time.sleep(60)")
+    running = asyncio.create_task(place.builder.run())
+    await place.builder.start(REPO, 'first')
+    await place.builder.start(REPO, 'second')
+    await until((place.home / 'at-work').exists)
+    work, free, finish = place.builder._working[1], threading.Event(), place.jobs.finish
+
+    def slow(*arguments):
+        free.wait(10)
+        return finish(*arguments)
+    monkeypatch.setattr(place.jobs, 'finish', slow)
+    stopping = asyncio.create_task(place.builder.stop())
+    try:
+        await asyncio.sleep(0)
+        assert work.cancelling()
+    finally:
+        free.set()
+        assert await stopping == 2
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+    assert {job['status'] for job in place.jobs.all()} == {'stuck'} and place.branches() == ['trunk']
+
+
+async def test_removing_a_project_ends_its_jobs_also_when_it_is_put_back(place):
+    place.write('work.py', "pathlib.Path('app.txt').write_text('two'); (home / 'at-work').write_text(''); time.sleep(1)")
+    api = OperatorApi.__new__(OperatorApi)
+    api.broker, api.audit_applied = SimpleNamespace(jobs=place.jobs, builder=place.builder), lambda *_: None
+    running = asyncio.create_task(place.builder.run())
+    await place.builder.start(REPO, 'first')
+    await place.builder.start(REPO, 'second')
+    await until((place.home / 'at-work').exists)
+    await api.remove_job_project({'repo': REPO.upper()})
+    await api.add_job_project({'repo': REPO})
+    assert place.builder.busy() == [] and place.jobs.unfinished(WORKER) == [] and place.jobs.projects == [REPO]
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    assert place.branches() == ['trunk']
 
 
 async def test_old_jobs_are_closed_once_the_file_is_free(place, monkeypatch):

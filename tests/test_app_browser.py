@@ -1349,6 +1349,9 @@ async def test_projects_for_texted_jobs_are_chosen_and_a_job_can_be_stopped(tmp_
         def starting(self):
             return False
 
+        async def removed(self, repo):
+            self.dropped = repo
+
         async def stop(self, job):
             self.stopped.append(job)
             jobs.finish('Claude Code', job, 'stuck', [{'text': 'This job was stopped.'}], '')
@@ -1396,7 +1399,7 @@ async def test_projects_for_texted_jobs_are_chosen_and_a_job_can_be_stopped(tmp_
         assert Going.stopped == [job_id]
         await projects.get_by_role('button', name='Remove owner/Room-Finder').click()
         await expect(projects.locator('.job-project')).to_have_count(0)
-        await expect(page.locator('#notice')).to_contain_text('sends nothing more to GitHub')
+        await expect(page.locator('#notice')).to_contain_text('If a job for it was going, it was stopped.')
         assert jobs.projects == []
 
 

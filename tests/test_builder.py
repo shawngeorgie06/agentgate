@@ -332,6 +332,28 @@ async def test_old_jobs_are_closed_once_the_file_is_free(place, monkeypatch):
     assert place.jobs.all()[0]['id'] == old
 
 
+async def test_a_new_job_is_not_taken_for_an_old_one(place, monkeypatch):
+    now, unfinished, locked = place.jobs.clock(), place.jobs.unfinished, [True]
+    place.jobs.clock = lambda: now  # all in the same second
+    old = place.jobs.start(WORKER, 'Old', '')['job_id']
+
+    def busy(*arguments):
+        if locked:
+            raise sqlite3.OperationalError('locked')
+        return unfinished(*arguments)
+    monkeypatch.setattr(place.jobs, 'unfinished', busy)
+    monkeypatch.setattr(module, 'SAVE_AGAIN', 0.05)
+    builder = Builder(place.jobs, home=place.home)
+    with pytest.raises(JobError, match='busy'):
+        await builder.start(REPO, 'fix it')
+    assert len(place.jobs.all()) == 1
+    locked.clear()
+    await builder.start(REPO, 'fix it')
+    new, = builder.busy()
+    await until(lambda: unfinished(WORKER) == [new] and builder._saving is None)
+    assert {job['id']: job['status'] for job in place.jobs.all()} == {old: 'stuck', new: 'working'}
+
+
 SLEEP = "child = subprocess.Popen(['sleep', '60']); (home / 'child').write_text(str(child.pid)); time.sleep(60)"
 
 

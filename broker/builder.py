@@ -19,6 +19,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 from broker.jobs import PULL, TEXT_LIMIT, TITLE_LIMIT, JobError, to_the_end
@@ -136,6 +137,7 @@ class Builder:
         self._starting = 0
         self.pushed = ''  # what may be on GitHub already, if the job ends now
         self._since = jobs.now()  # jobs that are unfinished since before this are from before a stop; None once they are found
+        self._finding = threading.Lock()
         self._find_old()
 
     # --- for the owner -------------------------------------------------------------
@@ -153,6 +155,11 @@ class Builder:
         title = one_line(f'{repo.partition("/")[2]}: {task}', TITLE_LIMIT)
         self._starting += 1
         try:
+            if self._since:  # first find the old ones, or this job could be taken for one of them
+                await to_the_end(asyncio.to_thread(self._find_old))
+                self._go_on_saving()
+                if self._since:
+                    raise JobError('The list of jobs is busy. Text it again in a minute.')
             return await to_the_end(self._start(repo, title, task))
         finally:
             self._starting -= 1
@@ -222,12 +229,15 @@ class Builder:
 
     def _find_old(self):
         """Jobs from before a stop cannot go on."""
-        try:
-            for job_id in self._jobs.unfinished(WORKER, self._since):
-                self._unsaved.setdefault(job_id, ('stuck', [{'text': ENDED_EARLY}], ''))
-            self._since = None
-        except (OSError, sqlite3.Error, ValueError):  # busy; the next round finds them
-            pass
+        with self._finding:
+            if self._since is None:
+                return
+            try:
+                for job_id in self._jobs.unfinished(WORKER, self._since):
+                    self._unsaved.setdefault(job_id, ('stuck', [{'text': ENDED_EARLY}], ''))
+                self._since = None
+            except (OSError, sqlite3.Error, ValueError):  # busy; the next round finds them
+                pass
 
     async def _finish(self, job_id, outcome, text, *, link='', not_checked=''):
         result = {'text': text.strip()[:TEXT_LIMIT] or 'No summary.', **({'pull_request': link} if link else {})}

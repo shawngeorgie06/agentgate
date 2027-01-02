@@ -107,8 +107,8 @@ def parse_answer(event, chat_id):
     if match is None:
         return None
     # Of a text that was cut, all of it counts as the answer. That is too long to be saved, and the owner hears so.
-    words = text if len(text) == MAX_TEXT_CHARS and text.endswith(CUT_MARK) else match.group(2) or ''
-    return message_id, rowid, date, match.group(1).lower(), words.strip()
+    words = text if len(text) == MAX_TEXT_CHARS and text.endswith(CUT_MARK) else (match.group(2) or '').strip()
+    return message_id, rowid, date, match.group(1).lower(), words
 
 
 def visible_text(text: str) -> str:

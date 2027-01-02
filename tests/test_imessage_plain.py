@@ -297,8 +297,8 @@ def test_an_answer_that_was_cut_is_too_long_to_save():
     raw = {'id': 1, 'chat_id': 7, 'guid': 'a', 'chat_guid': 'b', 'is_from_me': True, 'is_group': False, 'created_at': '2027-01-01T00:00:00Z'}
     for whole in 'Keep the old name⋯', 'x' * 999 + '⋯':  # the owner's own sign
         assert parse_answer(_normalize_message({**raw, 'text': 'answer abc123 ' + whole}, 7), 7)[-1] == whole
-    for start in 'answer abc123', '/agent answer abc123: yes':
-        cut = _normalize_message({**raw, 'text': start + ' ' * 4000 + 'Use the old name'}, 7)
+    for long in 'answer abc123' + ' ' * 4000 + 'Use the old name', '/agent answer abc123: yes' + ' ' * 4000 + 'Use the old name', ' ' * 3980 + 'answer abc123: Keep the old name':
+        cut = _normalize_message({**raw, 'text': long}, 7)
         *_, code, words = parse_answer(cut, 7)
         assert code == 'abc123' and len(words) == 4000
         with pytest.raises(JobError, match='long|characters'):

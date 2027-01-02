@@ -18,7 +18,7 @@ from functools import partial
 from pathlib import Path
 
 from broker.apple_model import AppleModel
-from broker.imessage_agent import MessageAgent
+from broker.imessage_agent import PROMPT_LIMIT, MessageAgent
 from broker.imessage_approval_text import announcement
 from broker.imessage_bridge import MessagesBridge, MessagesBridgeError, is_self_chat, verify_helper
 from broker.imessage_commands import HOURLY_APPROVALS, CommandLimiter, Conversation, RecentIds, parse_answer, parse_approval, parse_command, parse_plain, visible_text
@@ -907,7 +907,8 @@ class IMessageService:
         """Whether a text without "/agent" is clearly a request, or goes on with an open draft. Anything else can be a note to self."""
         if self._agent.drafting() and self._draft_since is not None and sent > self._draft_since:
             return True
-        return bool(DRAFT_COMMAND.match(text.strip()) or len(text) <= PLAIN_LIMIT and (plain_plan(text) or calendar_plan(text)))
+        begins = text[:PROMPT_LIMIT].strip()  # all that the assistant gets to see of a long text
+        return bool(DRAFT_COMMAND.match(begins) or len(text) <= PLAIN_LIMIT and (plain_plan(text) or calendar_plan(text)))
 
     def _plainly_asked(self, text, sent):
         if self._texted is not None and self._texted.may_answer(text, sent):

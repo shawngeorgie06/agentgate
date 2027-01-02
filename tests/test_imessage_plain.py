@@ -241,6 +241,16 @@ def test_trouble_with_the_new_file_leaves_the_rest_working(tmp_path):
     assert ledger.claim('chat', 'message', clock(), 1) and ledger.is_own('hello') and not ledger.surely_owners('fix NotchPill', clock())
 
 
+async def test_a_draft_command_counts_only_where_the_assistant_sees_it(tmp_path, registry):  # noqa: F811
+    async with chatting(tmp_path, registry) as (text, world, _clock, model, _builder, service):
+        text('draft' + ' ' * 2000 + 'a reply')
+        text(' ' * 2000 + 'draft a reply')
+        await asyncio.sleep(0.2)
+        assert not world.sent and not model.prompts and not service._agent.drafting()
+        text('draft a reply to Sam ' + 'x' * 2000)
+        await wait_until(lambda: world.sent)
+
+
 @pytest.mark.parametrize('filling', ['a', ' '])
 def test_a_plain_job_has_at_most_2000_characters(filling):
     jobs, ends = TextedJobs(FakeBuilder(), Clock()), len('fix ' + ' NotchPill')

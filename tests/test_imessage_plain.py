@@ -13,10 +13,10 @@ from broker.agent_registry import AgentRegistry
 from broker.approval import ApprovalQueue
 from broker.imessage_agent import FALLBACK_MESSAGE, _clean_reply, asks_for_draft
 from broker.imessage_bridge import _normalize_message
-from broker.imessage_jobs import NOT_SEEN, TextedJobs, is_cancel, is_go, is_stop
+from broker.imessage_jobs import CANCEL, GO, NOT_SEEN, TextedJobs, is_cancel, is_go, is_stop
 from broker.imessage_commands import parse_answer, parse_command
 from broker.imessage_state import MessageLedger
-from broker.imessage_understand import APPROVAL_REPLY
+from broker.imessage_understand import APPROVAL_REPLY, DRAFT_CANCEL, DRAFT_YES
 from broker.jobs import TEXT_LIMIT, JobError, _text
 from tests.test_imessage_jobs import ROOMS, FakeBuilder
 from tests.test_imessage_service import Clock, FakeModel, FakeWorld, event, make_service, pair, registry, submit, wait_until  # noqa: F401
@@ -328,9 +328,18 @@ def test_a_long_text_is_a_command_only_if_it_was_one(start, padding):
         assert asks_for_draft(fitted['text']) is asks_for_draft(text)
 
 
+@pytest.mark.parametrize('ending', ['!' * 4001, ' ' * 4001, ' \n' * 3000, '.! ' * 2000, ' ' * 4000 + '!', '\n' * 4000 + '!!', ' \t \n \n' * 900 + '.', '! x' * 2000])
+@pytest.mark.parametrize('start', ['go', 'cancel', 'yes', 'never mind', 'stop the job', 'approve abc123', 'deny abc123'])
+def test_a_long_ending_changes_no_command(start, ending):
+    fitted = through_the_bridge(start + ending)['text']
+    for pattern in GO, CANCEL, DRAFT_CANCEL, DRAFT_YES, APPROVAL_REPLY:
+        assert (pattern.fullmatch(fitted) is None) is (pattern.fullmatch(start + ending) is None)
+    assert is_stop(fitted) is is_stop(start + ending)
+
+
 @pytest.mark.parametrize('start', ['go', 'cancel', 'stop the job', 'approve abc123'])
 def test_the_beginning_of_a_cut_text_is_no_command(start):
-    for more in ' ' * 4000 + 'after I say so', '!' * 4000, ' word' * 1000:
+    for more in ' ' * 4000 + 'after I say so', '!' * 4000 + 'not', ' word' * 1000:
         cut = through_the_bridge(start + more)['text']
         assert len(cut) <= 4001 and not (is_go(cut) or is_cancel(cut) or is_stop(cut) or APPROVAL_REPLY.fullmatch(cut))
 

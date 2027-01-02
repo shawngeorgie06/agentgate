@@ -75,7 +75,7 @@ summary { cursor: pointer; font-weight: 600; }
 main { flex: 1; width: 100%; }
 #panel { background: var(--sheet); border-radius: 30px; padding: 26px 28px 28px; box-shadow: var(--shadow); min-width: 0; }
 footer { position: relative; padding: 0 28px 20px; font-size: 14.5px; font-weight: 600; pointer-events: none; }
-.offline #map { opacity: .35; }
+.offline #map > :is(svg, canvas) { opacity: .35; }
 #layout[data-section=mail] #map { display: none; }
 @media (min-width: 940px) {
   #panel { position: fixed; z-index: 1; top: 20px; right: 20px; bottom: 20px; width: var(--pane); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--rule) transparent; }

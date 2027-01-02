@@ -398,8 +398,8 @@ function renderApproval(pending, waiting = []) {
     button.addEventListener('click', async () => {
       if (answering.has(id)) return;
       answering.add(id); actions.querySelectorAll('button').forEach(b => b.disabled = true);
-      try { await post('approval', {id, approved}); setTimeout(() => answering.delete(id), 60000); map.answer(id, approved); notice(approved ? 'Approved. Check activity for the result.' : 'Request rejected.'); }
-      catch (e) { answering.delete(id); notice(e.message, true); }
+      try { await api('approval', {method: 'POST', body: JSON.stringify({id, approved}), signal: AbortSignal.timeout(15000)}); setTimeout(() => answering.delete(id), 60000); map.answer(id, approved); notice(approved ? 'Approved. Check activity for the result.' : 'Request rejected.'); }
+      catch (e) { answering.delete(id); notice(e.name === 'TimeoutError' ? 'AgentGate did not answer. If the request is still here, try again.' : e.message, true); }
       // Draw the card again even if this request is still waiting. Keep pendingId, so the next request counts as a replacement. Another
       // request that the operator has opened meanwhile stays as it is.
       if (pendingId === id) redraw = true;

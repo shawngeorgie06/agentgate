@@ -292,11 +292,13 @@ async def test_a_late_status_does_not_let_a_request_be_answered_again(tmp_path):
         assert len(answers) == 1
 
 
-async def test_an_answer_that_failed_can_be_given_again(tmp_path):
+@pytest.mark.parametrize('failure', ['refused', 'stuck'])
+async def test_an_answer_that_failed_can_be_given_again(tmp_path, failure):
     async with opened_app(tmp_path) as app:
         page, card = app.page, app.page.locator('#approval-card')
+        await page.evaluate('() => { const real = AbortSignal.timeout; AbortSignal.timeout = time => real.call(AbortSignal, time === 15000 ? 1500 : time); }')
         waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'a-key', 60))
-        await page.route('**/api/approval', lambda route: route.abort(), times=1)
+        await page.route('**/api/approval', lambda route: route.abort() if failure == 'refused' else asyncio.sleep(0), times=1)
         await card.get_by_role('button', name='Approve access').click()
         await expect(page.locator('#notice')).to_be_visible()
         await card.get_by_role('button', name='Approve access').click()

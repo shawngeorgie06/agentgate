@@ -822,9 +822,10 @@ async def test_access_is_never_shown_from_before_mail_or_a_sleep(tmp_path):
         # In Mail, where the map is hidden, access is still asked for.
         await page.click('nav[aria-label=Main] [data-view=inbox]')
         app.broker.agent_registry.revoke('local-agent')
-        async with page.expect_response(lambda response: response.url.endswith('/api/access')) as asked:
-            pass
-        await (await asked.value).finished()
+        for _ in range(2):  # the first answer can be to a question from before the change
+            async with page.expect_response(lambda response: response.url.endswith('/api/access')) as asked:
+                pass
+            await (await asked.value).finished()
         await page.wait_for_timeout(100)
         held = asyncio.Event()
 

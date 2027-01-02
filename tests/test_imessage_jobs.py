@@ -382,7 +382,7 @@ async def test_a_stop_waits_for_nothing(tmp_path, registry, why):  # noqa: F811
         await service.stop()
 
 
-@pytest.mark.parametrize('words', ['Go ahead.', 'Never  mind.', 'go\n ahead'])
+@pytest.mark.parametrize('words', ['Go ahead.', 'Never  mind.', 'go\n ahead', 'Stop the job.', 'cancel  all my jobs'])
 async def test_an_answer_never_reads_as_a_go(tmp_path, registry, words):  # noqa: F811
     class Model(FakeModel):
         async def answer(self, prompt, context, history='', style=''):

@@ -105,7 +105,7 @@ async def test_a_job_ends_as_one_pull_request_from_a_new_branch(place):
     assert call['argv'][:8] == ['pr', 'create', '--repo', REPO, '--base', 'trunk', '--head', branch]
     assert '@octocat' not in call['body'] and 'Phones' in call['body']
     assert place.audit == ['job:start', 'job:finish']
-    assert list((place.home / '.cache' / 'agentgate-jobs').iterdir()) == []
+    assert list(place.builder._folder.iterdir()) == []
 
 
 async def test_claude_code_gets_the_subscription_sonnet_and_no_way_out(place, monkeypatch):
@@ -284,8 +284,30 @@ async def test_a_key_in_an_error_is_not_sent(place):
     assert 'key or a token' in job['results'][0]['text'] and place.branches() == ['trunk']
 
 
+@pytest.mark.parametrize('before', ['', 'backup_', 'my-'])
+@pytest.mark.parametrize('key', ['ghp_' + 'a' * 36, 'github_pat_' + 'a' * 30, 'sk-' + 'a' * 30, 'AKIA' + 'A' * 16])
+def test_a_key_is_found_after_other_words(before, key):
+    assert module.SECRET.search(before + key) and module.ADDED_SECRET.search(f'+x = {before}{key}')
+    assert not module.SECRET.search('task-with-a-long-descriptive-name')
+
+
+async def test_another_agentgate_leaves_the_copy_alone(place, tmp_path):
+    place.write('work.py', "pathlib.Path('app.txt').write_text('two'); (home / 'at-work').write_text(''); time.sleep(1)")
+    (tmp_path / 'other').mkdir()
+    other = Builder(Jobs(AgentRegistry(tmp_path / 'other' / 'agents.sqlite3')), home=place.home)
+    running = asyncio.create_task(place.builder.run())
+    await place.builder.start(REPO, 'x')
+    await until((place.home / 'at-work').exists)
+    second = asyncio.create_task(other.run())
+    await until(lambda: place.jobs.all()[0]['status'] != 'working')
+    for task in (running, second):
+        task.cancel()
+    await asyncio.gather(running, second, return_exceptions=True)
+    assert place.jobs.all()[0]['status'] == 'done'
+
+
 async def test_a_key_in_the_name_of_an_empty_file_is_not_sent(place):
-    place.write('work.py', "pathlib.Path('ghp_' + 'a' * 36).write_text('')")
+    place.write('work.py', "pathlib.Path('backup_ghp_' + 'a' * 36).write_text('')")
     job = await carry_out(place)
     assert 'key or a token' in job['results'][0]['text'] and place.branches() == ['trunk']
 
@@ -324,7 +346,7 @@ async def test_a_deleted_big_file_is_fine_and_endless_output_is_not(place, monke
 async def test_a_read_only_folder_in_the_copy_is_deleted_too(place):
     place.write('work.py', "pathlib.Path('a/b').mkdir(parents=True); pathlib.Path('a/b/c').write_text('x'); pathlib.Path('a/b').chmod(0o500); pathlib.Path('a').chmod(0o500)")
     assert (await carry_out(place))['status'] == 'done'
-    assert list((place.home / '.cache' / 'agentgate-jobs').iterdir()) == []
+    assert list(place.builder._folder.iterdir()) == []
 
 
 def test_a_very_deep_folder_is_deleted_too(tmp_path):

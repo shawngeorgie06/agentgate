@@ -111,6 +111,7 @@ class Jobs:
 
     def __init__(self, registry, clock=None):
         self._file = _JobsFile(registry.path.with_name('jobs.sqlite3'))
+        self.path = self._file.path
         self.clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
         self._ended = {}  # results of requests that are not saved yet: id -> (status, result, time)
         self._not_told = set()  # jobs whose text was stopped after it was marked

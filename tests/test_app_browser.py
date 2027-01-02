@@ -1395,11 +1395,15 @@ async def test_projects_for_texted_jobs_are_chosen_and_a_job_can_be_stopped(tmp_
         await expect(job.locator('text=Remove from this list')).to_have_count(0)
         assert await page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         await page.screenshot(path=str(tmp_path / 'jobs.png'))
-        await job.locator('text=Stop this job').click()
+        await job.locator('text=Stop this job').focus()
+        await page.keyboard.press('Enter')
         await expect(job).to_contain_text('This job was stopped.')
+        await expect(page.locator('#jobs-view h2')).to_be_focused()
         assert Going.stopped == [job_id]
-        await projects.get_by_role('button', name='Remove owner/Room-Finder').click()
+        await projects.get_by_role('button', name='Remove owner/Room-Finder').focus()
+        await page.keyboard.press('Enter')
         await expect(projects.locator('.job-project')).to_have_count(0)
+        await expect(page.locator('#jobs-view h2')).to_be_focused()
         await expect(page.locator('#notice')).to_contain_text('If a job for it was going, it was stopped.')
         assert jobs.projects == []
 

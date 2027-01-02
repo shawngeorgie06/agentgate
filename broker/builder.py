@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -38,11 +39,12 @@ OUTPUT_LIMIT = 4_000_000
 REGISTRIES = ('registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org')
 # What runs on GitHub with the owner's secrets is not for an unattended job to change.
 PROTECTED = ('.github/', '.circleci/', '.gitmodules')
-KEY = (r'(?:\bgh[pousr]_[A-Za-z0-9]{20}|\bgithub_pat_[A-Za-z0-9_]{20}|\bsk-[A-Za-z0-9_-]{20}|\bAKIA[A-Z0-9]{16}|\bAIza[A-Za-z0-9_-]{30}'
-       r'|\bxox[a-z]-[A-Za-z0-9-]{10}|-----BEGIN [A-Z ]*PRIVATE KEY-----)')
+# An underscore may stand before a key, as in backup_sk-…, but 'task-…' is none.
+KEY = (r'(?:gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{30}'
+       r'|xox[a-z]-[A-Za-z0-9-]{10})|-----BEGIN [A-Z ]*PRIVATE KEY-----)')
 SECRET, ADDED_SECRET = re.compile(KEY), re.compile(r'^\+.*' + KEY, re.MULTILINE)
 BRANCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,200}')
-ENDED_EARLY = 'AgentGate stopped while this job was going, so it has no result. Look for a branch named agentgate/ on GitHub before you text it again.'
+ENDED_EARLY = 'AgentGate stopped before it could save how this job ended. Look on GitHub for a pull request or a branch whose name starts with agentgate/ before you text it again.'
 SIGN_IN = 'Claude Code is not signed in with your Claude subscription on this computer. Open Terminal, type claude, and sign in with /login. Then text the job again.'
 
 REPORT = {
@@ -127,7 +129,8 @@ class Builder:
         self._jobs, self._audit = jobs, audit
         self._finished = finished or (lambda: None)  # tells the checker to look at the pull request
         self._home = home or Path.home()
-        self._folder = folder or self._home / '.cache' / 'agentgate-jobs'
+        # Its own for every jobs file: another AgentGate on this computer, such as a test, empties its folder when it starts.
+        self._folder = folder or self._home / '.cache' / 'agentgate-jobs' / hashlib.sha256(str(jobs.path).encode()).hexdigest()[:16]
         self._programs = programs or (lambda name: find_program(name, self._home))
         self.github = github
         self._unsaved, self._saving = {}, None  # reports that the jobs file did not take yet, and the task that tries again

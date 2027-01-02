@@ -241,6 +241,20 @@ def test_trouble_with_the_new_file_leaves_the_rest_working(tmp_path):
     assert ledger.claim('chat', 'message', clock(), 1) and ledger.is_own('hello') and not ledger.surely_owners('fix NotchPill', clock())
 
 
+@pytest.mark.parametrize('damaged', ['2027-01-01T00:00:00', 'yesterday', '', 7, b'x'])
+@pytest.mark.parametrize('row', ['since', 'a text'])
+def test_a_damaged_time_in_the_new_file_ends_nothing(tmp_path, damaged, row):
+    clock, registry = Clock(), AgentRegistry(tmp_path / 'agents.sqlite3')  # noqa: F811
+    ledger = MessageLedger(registry, clock)
+    with contextlib.closing(ledger._sent_file._connect()) as conn:
+        conn.execute('INSERT OR REPLACE INTO imessage_sent (text_key, sent_at) VALUES (?, ?)', (row, damaged))
+    again = MessageLedger(registry, clock)
+    clock.advance(1)
+    again.surely_owners('a note', clock())
+    again.save_sent(again.note_sent('hello'))
+    assert again.is_own('hello') and not again.is_own('a note')
+
+
 async def test_go_and_stop_work_when_the_new_file_does_not(tmp_path, registry):  # noqa: F811
     (tmp_path / 'imessage-sent.sqlite3').mkdir()
     async with chatting(tmp_path, registry) as (text, world, _clock, model, builder, _service):

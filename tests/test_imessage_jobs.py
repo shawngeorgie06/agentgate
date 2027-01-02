@@ -29,10 +29,12 @@ class FakeBuilder:
         return going
 
 
-async def reply(texted, clock, text, drafting=False, texts_on=True):
+async def reply(texted, clock, text, drafting=False, texts_on=True, arrives=True):
+    """One text and its answer, which comes back through the chat like the owner's own texts."""
     clock.advance(2)
-    answer = await texted.reply(text, clock.now - dt.timedelta(seconds=1), drafting=drafting, texts_on=texts_on)
-    texted.sent(answer is not None)
+    answer = await texted.reply(text, texted.seen(text), drafting=drafting, texts_on=texts_on)
+    if answer is not None and arrives:
+        texted.seen(answer)
     return answer
 
 
@@ -62,9 +64,7 @@ async def test_go_answers_only_the_text_just_before_it(texted, clock, between):
     assert await reply(texted, clock, 'go') is None and texted._builder.started == []
 
 
-async def test_a_go_that_is_late_or_was_sent_before_the_question_starts_nothing(texted, clock):
-    await reply(texted, clock, 'Fix Room Finder')
-    assert await texted.reply('go', clock.now - dt.timedelta(seconds=5), drafting=False, texts_on=True) is None
+async def test_a_late_go_starts_nothing(texted, clock):
     await reply(texted, clock, 'Fix Room Finder')
     clock.advance(16 * 60)
     assert await reply(texted, clock, 'go') is None and texted._builder.started == []
@@ -100,15 +100,21 @@ async def test_asking_for_work_is_a_job(texted, clock, text):
 
 
 async def test_a_question_that_did_not_arrive_cannot_be_answered(texted, clock):
-    await texted.reply('Fix Room Finder', clock.now, drafting=False, texts_on=True)
-    texted.sent(False)
-    assert await reply(texted, clock, 'go') is None and texted._builder.started == []
+    await reply(texted, clock, 'Fix Room Finder', arrives=False)
+    assert await reply(texted, clock, 'go') == BETWEEN and texted._builder.started == []
 
 
-async def test_a_go_after_another_text_is_not_taken(texted, clock):
+async def test_a_go_sent_before_the_question_arrived_is_not_taken(texted, clock):
+    question = await texted.reply('Fix Room Finder', texted.seen('Fix Room Finder'), drafting=False, texts_on=True)
+    before = texted.seen('go')  # written while the question was still on its way
+    texted.seen(question)
+    assert await texted.reply('go', before, drafting=False, texts_on=True) == BETWEEN and texted._builder.started == []
+
+
+@pytest.mark.parametrize('between', ['hold off for now', 'AgentGate approval: helper wants gmail:send.', None])
+async def test_a_go_after_another_text_is_not_taken(texted, clock, between):
     await reply(texted, clock, 'Fix Room Finder')
-    clock.advance(1)
-    texted.other()
+    texted.seen(between)
     assert await reply(texted, clock, 'go') == BETWEEN and texted._builder.started == []
     await reply(texted, clock, 'Fix Room Finder')
     assert (await reply(texted, clock, 'go')).startswith('Started')
@@ -153,6 +159,7 @@ async def test_over_messages_a_bare_go_counts_only_when_it_was_asked_for(tmp_pat
         await wait_until(lambda: len(world.sent) == 1)
         assert '“go”' in world.sent[0][1]
         clock.advance(5)
+        world.queue.put_nowait(event(clock, 6025, world.sent[0][1]))  # its own text comes back
         world.queue.put_nowait(event(clock, 603, 'go', from_me=False))
         world.queue.put_nowait(event(clock, 604, 'go', chat_id=SELF_CHAT + 1))
         world.queue.put_nowait(event(clock, 605, 'Go'))
@@ -162,5 +169,22 @@ async def test_over_messages_a_bare_go_counts_only_when_it_was_asked_for(tmp_pat
         world.queue.put_nowait(event(clock, 607, '/agent hello'))
         await wait_until(lambda: len(world.sent) == 3)
         assert builder.started == [(ROOMS, 'Fix Room Finder')] and model.prompts == ['hello']
+    finally:
+        await service.stop()
+
+
+async def test_an_answer_never_reads_as_a_go(tmp_path, registry):  # noqa: F811
+    class Model(FakeModel):
+        async def answer(self, prompt, context, history='', style=''):
+            return 'Go ahead.'
+    world, clock = FakeWorld(), Clock()
+    service = make_service(tmp_path, world, clock, registry=registry, model=Model(), builder=FakeBuilder())
+    await pair(service, world)
+    await service.enable()
+    world.sent.clear()
+    try:
+        world.queue.put_nowait(event(clock, 600, '/agent may I?'))
+        await wait_until(lambda: world.sent)
+        assert world.sent[0][1] == 'AgentGate says: Go ahead.'
     finally:
         await service.stop()

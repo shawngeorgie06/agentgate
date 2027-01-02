@@ -30,34 +30,29 @@ TOO_LONG = f'That job is too long for a text. Please describe it in at most {TAS
 class TextedJobs:
     def __init__(self, builder, clock):
         self._builder, self._clock = builder, clock
-        self._asked = None  # (repo, task, when) of the job that the last text asked about
-        self._offered = None  # the same, while that question is being sent
-        self._between = None  # when another text last came in or went out
+        self._asked = None  # (repo, task, when, question) of the job that AgentGate's last answer asked about
+        self._last = ''  # the newest text in the chat, in the order in which Messages keeps them
 
     def forget(self) -> None:
-        self._asked = self._offered = None
+        self._asked, self._last = None, ''
 
-    def sent(self, arrived: bool) -> None:
-        """The answer to the last text went out, or did not. Only a question that arrived can be answered."""
-        if arrived and self._offered is not None:
-            self._asked = self._offered
-        self._offered = None
+    def seen(self, text) -> str:
+        """Every text from the owner's side of the chat passes here, and AgentGate's own too. Returns the one before it."""
+        before, self._last = self._last, ' '.join(text.split()) if isinstance(text, str) else ''
+        return before
 
-    def other(self, date=None) -> None:
-        """A text about something else, such as a request to approve: a later "go" could be meant for that one."""
-        date = date or self._clock()
-        self._between = max(self._between or date, date)
+    def asking(self) -> bool:
+        return self._asked is not None and self._clock() < self._asked[2] + ASKED_FOR
 
-    def waiting(self, date) -> bool:
-        """Whether a "go" sent at this time can be about the job that was asked about."""
-        asked = self._asked or self._offered
-        return asked is not None and date is not None and asked[2] < date and self._clock() < asked[2] + ASKED_FOR
+    async def reply(self, request: str, before: str, *, drafting: bool, texts_on: bool) -> str | None:
+        """The answer to a text about a job, or None when it is about something else.
 
-    async def reply(self, request: str, date, *, drafting: bool, texts_on: bool) -> str | None:
-        """The answer to a text about a job, or None when it is about something else."""
-        asked, self._asked, self._offered = self._asked if self.waiting(date) else None, None, None  # a yes is only for the text just before it
+        ``before`` is the text just before this one. A yes counts only when that is the question itself. So the question
+        arrived, the yes came after it, and nothing else that the yes could be meant for came in between.
+        """
+        asked, self._asked = self._asked if self.asking() else None, None  # a yes is only for the text just before it
         if asked is not None and GO.fullmatch(request):
-            if self._between is not None and asked[2] <= self._between <= date:
+            if before != asked[3]:
                 return BETWEEN
             return await self._start(asked[0], asked[1], texts_on)
         if asked is not None and CANCEL.fullmatch(request):
@@ -80,9 +75,10 @@ class TextedJobs:
         return self._ask(repos[0], task)
 
     def _ask(self, repo, task):
-        self._offered = repo, task, self._clock()
-        return (f'New job for {repo.partition("/")[2]}: “{task}”\n\nClaude Code works on a copy for up to {WORK_MINUTES} minutes. '
+        question = (f'New job for {repo.partition("/")[2]}: “{task}”\n\nClaude Code works on a copy for up to {WORK_MINUTES} minutes. '
                 'You get one pull request to look at. It cannot merge or publish.\n\nReply “go” to start, or “cancel”.')
+        self._asked = repo, task, self._clock(), ' '.join(question.split())
+        return question
 
     async def _start(self, repo, task, texts_on):
         try:

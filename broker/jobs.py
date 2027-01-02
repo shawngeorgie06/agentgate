@@ -308,6 +308,9 @@ class Jobs:
     def _projects(conn) -> list[str]:
         return [row['repo'] for row in conn.execute('SELECT repo FROM job_projects ORDER BY repo')]
 
+    def now(self) -> str:
+        return _stamp(self.clock())
+
     def add_project(self, repo) -> None:
         found = REPOSITORY.fullmatch(repo.strip()) if isinstance(repo, str) else None
         if found is None or found[2] in ('.', '..'):
@@ -325,9 +328,9 @@ class Jobs:
             projects = self._projects(conn)
         self.projects = projects
 
-    def unfinished(self, agent: str) -> list[str]:
+    def unfinished(self, agent: str, until: str = '9999') -> list[str]:
         with self._open(write=False) as conn:
-            return [row['id'] for row in conn.execute("SELECT id FROM jobs WHERE agent_id=? AND status='working'", (agent,))]
+            return [row['id'] for row in conn.execute("SELECT id FROM jobs WHERE agent_id=? AND status='working' AND started_at<=?", (agent, until))]
 
     # --- checking and telling ------------------------------------------------------
 

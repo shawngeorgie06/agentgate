@@ -135,7 +135,8 @@ class Builder:
         self._working = None  # (job_id, task) of the one that is going
         self._starting = 0
         self.pushed = ''  # what may be on GitHub already, if the job ends now
-        self._close_old()
+        self._since = jobs.now()  # jobs that are unfinished since before this are from before a stop; None once they are found
+        self._find_old()
 
     # --- for the owner -------------------------------------------------------------
 
@@ -188,7 +189,10 @@ class Builder:
     # --- the work --------------------------------------------------------------------
 
     async def run(self) -> None:
-        await asyncio.to_thread(shutil.rmtree, self._folder, ignore_errors=True)
+        await asyncio.to_thread(_delete, self._folder)
+        for job_id in list(self._unsaved):
+            await to_the_end(self._save(job_id))
+        self._go_on_saving()
         try:
             while True:
                 while not self._waiting:
@@ -212,13 +216,14 @@ class Builder:
                 await self._finish(job_id, 'stuck', 'AgentGate stopped before this job began. Text it again.')
             await self._save_last()
 
-    def _close_old(self):
+    def _find_old(self):
         """Jobs from before a stop cannot go on."""
         try:
-            for job_id in self._jobs.unfinished(WORKER):
-                self._jobs.finish(WORKER, job_id, 'stuck', [{'text': ENDED_EARLY}], '')
-        except (sqlite3.Error, ValueError):
-            print('[AgentGate] texted jobs from before could not be closed.', file=sys.stderr)
+            for job_id in self._jobs.unfinished(WORKER, self._since):
+                self._unsaved.setdefault(job_id, ('stuck', [{'text': ENDED_EARLY}], ''))
+            self._since = None
+        except (OSError, sqlite3.Error, ValueError):  # busy; the next round finds them
+            pass
 
     async def _finish(self, job_id, outcome, text, *, link='', not_checked=''):
         result = {'text': text.strip()[:TEXT_LIMIT] or 'No summary.', **({'pull_request': link} if link else {})}
@@ -227,9 +232,12 @@ class Builder:
             if job_id not in self._unsaved:  # its first report counts
                 self._unsaved[job_id] = outcome, [result], not_checked.strip()[:TEXT_LIMIT]
                 await self._save(job_id)
-            if self._unsaved and self._saving is None:
-                self._saving = asyncio.create_task(self._save_again())
+            self._go_on_saving()
         await to_the_end(do())  # what is saved is also logged
+
+    def _go_on_saving(self):
+        if (self._unsaved or self._since) and self._saving is None:
+            self._saving = asyncio.create_task(self._save_again())
 
     async def _save(self, job_id):
         try:
@@ -247,8 +255,10 @@ class Builder:
         """Until it works: the list would otherwise say that the job is still going, and not name its pull request."""
         wait = SAVE_AGAIN
         print('[AgentGate] the report of a texted job could not be saved yet.', file=sys.stderr)
-        while self._unsaved:
+        while self._unsaved or self._since:
             await asyncio.sleep(wait)
+            if self._since:
+                await to_the_end(asyncio.to_thread(self._find_old))
             for job_id in list(self._unsaved):
                 await to_the_end(self._save(job_id))
             wait = min(wait * 2, SAVE_AGAIN_MOST)
@@ -277,7 +287,7 @@ class Builder:
             print(f'[AgentGate] a texted job failed ({type(error).__name__}).', file=sys.stderr)
             await self._finish(job_id, 'stuck', 'AgentGate could not carry out this job.' + self.pushed)
         finally:
-            await to_the_end(asyncio.to_thread(shutil.rmtree, place, ignore_errors=True))
+            await to_the_end(asyncio.to_thread(_delete, place))
 
     async def _carry_out(self, place, repo, task):
         """What to report, as _finish takes it."""
@@ -298,7 +308,7 @@ class Builder:
             return {'outcome': 'done' if report['finished'] else 'stuck', 'text': f'Nothing was changed. {summary}', 'not_checked': not_checked}
         done = report.get('finished') is True and not trouble
         title = one_line(report.get('title') or task, 70)
-        if any(SECRET.search(text) for text in (title, summary, not_checked)):
+        if any(SECRET.search(text) for text in (title, summary, not_checked, trouble)):
             raise Problem('Its report contains what looks like a key or a token. Nothing was sent to GitHub.')
         self.still_chosen(repo)
         link = await copy.publish(base, title if done else f'Unfinished: {title}', summary or trouble, not_checked)
@@ -306,7 +316,7 @@ class Builder:
 
     def still_chosen(self, repo):
         if repo not in self._jobs.projects:
-            raise Problem('You removed this project from the list. Nothing was sent to GitHub.')
+            raise Problem('You removed this project from the list, so this job ended.')
 
     def environment(self, **more) -> dict:
         """Only what is listed here, so no key in AgentGate's own environment reaches these programs."""
@@ -366,10 +376,43 @@ class Builder:
                                                        start_new_session=True)
         try:
             async with asyncio.timeout(seconds):
-                out, errors = await process.communicate(stdin.encode())
-            return process.returncode, out[:OUTPUT_LIMIT].decode(errors='replace'), errors[:OUTPUT_LIMIT].decode(errors='replace')
+                out, errors, _, _ = await asyncio.gather(_read(process.stdout), _read(process.stderr), _write(process.stdin, stdin), process.wait())
+            if len(out) > OUTPUT_LIMIT:
+                raise Problem('There was more to read than AgentGate takes, so this job ended.')
+            return process.returncode, out.decode(errors='replace'), errors.decode(errors='replace')
         finally:
             await to_the_end(_end(process, below))
+
+
+async def _read(stream) -> bytes:
+    """At most one byte more than the limit is kept. The rest is read and dropped, so that the program can end."""
+    kept = bytearray()
+    while chunk := await stream.read(65536):
+        kept += chunk[:OUTPUT_LIMIT + 1 - len(kept)]
+    return bytes(kept)
+
+
+async def _write(stream, text):
+    with contextlib.suppress(BrokenPipeError, ConnectionResetError):  # it ended without reading
+        stream.write(text.encode())
+        await stream.drain()
+    stream.close()
+
+
+def _delete(folder: Path) -> None:
+    """Also folders that a build made read-only."""
+    if not folder.exists():
+        return
+    with contextlib.suppress(OSError):
+        folder.chmod(0o700)
+    for top, folders, _ in os.walk(folder):
+        for name in folders:
+            if not os.path.islink(os.path.join(top, name)):
+                with contextlib.suppress(OSError):
+                    os.chmod(os.path.join(top, name), 0o700)
+    shutil.rmtree(folder, ignore_errors=True)
+    if folder.exists():
+        print(f'[AgentGate] the copy of a texted job could not be deleted: {folder}', file=sys.stderr)
 
 
 async def _end(process, below=None):
@@ -499,9 +542,7 @@ class _Copy:
         sizes = [(self.work / path).lstat().st_size for modes, path in files if not modes.endswith('D')]
         if sum(sizes) > OUTPUT_LIMIT // 2:
             raise Problem('Its files are too big for one pull request. Nothing was sent to GitHub.')
-        difference = await self._output('diff', '--cached', '--text', '--no-ext-diff', '--no-textconv', '--no-color', 'HEAD')
-        if len(difference) >= OUTPUT_LIMIT:
-            raise Problem('Its changes are too big for one pull request. Nothing was sent to GitHub.')
+        difference = await self._output('diff', '--cached', '--text', '--irreversible-delete', '--no-ext-diff', '--no-textconv', '--no-color', 'HEAD')
         if ADDED_SECRET.search(difference):
             raise Problem('Its changes contain what looks like a key or a token. Nothing was sent to GitHub.')
         return True
@@ -509,6 +550,7 @@ class _Copy:
     async def publish(self, base, title, summary, not_checked) -> str:
         """One new branch and one pull request. Returns its link."""
         await self._output('commit', '--quiet', '--no-verify', '--file=-', stdin=f'{title}\n\nWritten by Claude Code for a job texted to AgentGate.\n')
+        self._builder.still_chosen(self._repo)
         branch = f'agentgate/{re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-")[:40].strip("-") or "job"}-{secrets.token_hex(3)}'
         self._builder.pushed = f' The branch {branch} may be on GitHub.'
         try:
@@ -520,6 +562,7 @@ class _Copy:
         if code != 0:
             raise Problem('GitHub did not take the changes.')
         self._builder.pushed = f' The branch {branch} is on GitHub, and there may be a pull request for it.'
+        self._builder.still_chosen(self._repo)
         body = [summary, *(['**Not checked:** ' + not_checked] if not_checked else []),
                 'Written by Claude Code (Sonnet) for a job texted to AgentGate. Nobody has read it yet.']
         try:

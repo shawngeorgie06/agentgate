@@ -274,6 +274,61 @@ async def test_a_server_in_a_session_of_its_own_ends_with_the_job(place, then, m
     await until(lambda: not alive(int((place.home / 'child').read_text())), 3)
 
 
+async def test_a_key_in_an_error_is_not_sent(place):
+    place.answer(None, is_error=True, result='failed with ghp_' + 'a' * 36)
+    job = await carry_out(place)
+    assert 'key or a token' in job['results'][0]['text'] and place.branches() == ['trunk']
+
+
+async def test_a_project_removed_while_the_commit_is_made_gets_nothing(place, monkeypatch):
+    output = module._Copy._output
+
+    async def remove(self, *arguments, **more):
+        if arguments[0] == 'commit':
+            place.jobs.remove_project(REPO)
+        return await output(self, *arguments, **more)
+    monkeypatch.setattr(module._Copy, '_output', remove)
+    job = await carry_out(place)
+    assert 'You removed' in job['results'][0]['text'] and place.branches() == ['trunk']
+
+
+async def test_a_deleted_big_file_is_fine_and_endless_output_is_not(place, monkeypatch):
+    monkeypatch.setattr(module, 'OUTPUT_LIMIT', 20_000)
+    git('clone', '-q', str(place.remote), str(place.home / 'seed'), cwd=place.home)
+    (place.home / 'seed' / 'big').write_text('x\\n' * 30_000)
+    git('add', '-A', cwd=place.home / 'seed'), git('commit', '-qm', 'big', cwd=place.home / 'seed'), git('push', '-q', cwd=place.home / 'seed')
+    place.write('work.py', "pathlib.Path('big').unlink()")
+    assert (await carry_out(place))['status'] == 'done'
+    place.write('work.py', "print('x' * 30_000)")
+    await carry_out(place)
+    assert any('more to read' in job['results'][0]['text'] for job in place.jobs.all())
+
+
+async def test_a_read_only_folder_in_the_copy_is_deleted_too(place):
+    place.write('work.py', "pathlib.Path('a/b').mkdir(parents=True); pathlib.Path('a/b/c').write_text('x'); pathlib.Path('a/b').chmod(0o500); pathlib.Path('a').chmod(0o500)")
+    assert (await carry_out(place))['status'] == 'done'
+    assert list((place.home / '.cache' / 'agentgate-jobs').iterdir()) == []
+
+
+async def test_old_jobs_are_closed_once_the_file_is_free(place, monkeypatch):
+    monkeypatch.setattr(module, 'SAVE_AGAIN', 0.05)
+    old = place.jobs.start(WORKER, 'Old', '')['job_id']
+    unfinished, tries = place.jobs.unfinished, []
+
+    def busy(*arguments):
+        tries.append(arguments)
+        if len(tries) < 3:
+            raise sqlite3.OperationalError('locked')
+        return unfinished(*arguments)
+    monkeypatch.setattr(place.jobs, 'unfinished', busy)
+    builder = Builder(place.jobs, home=place.home)
+    running = asyncio.create_task(builder.run())
+    await until(lambda: place.jobs.all()[0]['status'] == 'stuck')
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    assert place.jobs.all()[0]['id'] == old
+
+
 SLEEP = "child = subprocess.Popen(['sleep', '60']); (home / 'child').write_text(str(child.pid)); time.sleep(60)"
 
 
@@ -305,8 +360,10 @@ async def test_a_job_that_is_ended_leaves_nothing_running(place, how, monkeypatc
 async def test_a_job_from_before_a_restart_is_closed(place):
     place.jobs.start(WORKER, 'Old', '')
     other = place.jobs.start('helper', 'Not ours', '')['job_id']
-    Builder(place.jobs, home=place.home)
-    assert place.jobs.unfinished(WORKER) == []
+    running = asyncio.create_task(Builder(place.jobs, home=place.home).run())
+    await until(lambda: not place.jobs.unfinished(WORKER))
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
     assert place.jobs.unfinished('helper') == [other]
 
 

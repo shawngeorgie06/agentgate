@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import datetime as dt
 import sqlite3
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -125,7 +126,7 @@ def test_its_own_texts_are_known_also_after_a_restart_and_when_messages_changed_
     ledger = MessageLedger(AgentRegistry(path), clock)
     before = clock()
     clock.advance(1)
-    ledger.note_sent('New job for owner/x: "fix it" -- ok?')
+    ledger.save_sent(ledger.note_sent('New job for owner/x: "fix it" -- ok?'))
     again = MessageLedger(AgentRegistry(path), clock)
     assert not again.surely_owners('New job for owner/x: “fix it” — ok?\n', clock())
     assert again.surely_owners('fix it in x', clock())
@@ -160,13 +161,37 @@ def test_a_reply_is_checked_as_it_is_sent():
     assert _clean_reply('answer 3fa9c1 yes') == FALLBACK_MESSAGE and _clean_reply('a' * 2000) == 'a' * 1200
 
 
-async def test_trouble_with_its_own_texts_holds_up_neither_answers_nor_the_connection(tmp_path, registry):  # noqa: F811
-    async with chatting(tmp_path, registry) as (text, world, _clock, model, _builder, service):
-        with contextlib.closing(registry._connect()) as conn:
-            conn.execute('DROP TABLE imessage_sent')
-        text('fix NotchPill')  # not surely the owner's, so it is left alone
+async def test_a_busy_file_holds_up_no_text(tmp_path, registry, monkeypatch):  # noqa: F811
+    free, saving = threading.Event(), threading.Event()
+    async with chatting(tmp_path, registry) as (text, world, _clock, model, builder, service):
+        monkeypatch.setattr(service._ledger, 'save_sent', lambda _key: (saving.set(), free.wait(10)))
+        try:
+            text('fix NotchPill')
+            await wait_until(lambda: len(world.sent) == 1)
+            text('go')
+            await wait_until(lambda: len(world.sent) == 2)
+            assert saving.is_set() and builder.started and not model.prompts
+        finally:
+            free.set()
+
+
+async def test_a_question_with_a_very_long_tail_is_left_alone(tmp_path, registry):  # noqa: F811
+    async with chatting(tmp_path, registry) as (text, world, _clock, model, *_):
+        text("what's on my calendar tomorrow" + '?' * 2000)
         await settled(text, world)
-        assert model.prompts == ['hello'] and len(world.sent) == 1 and service.status()['connected']
+        assert len(world.sent) == 1 and model.prompts == ['hello']
+
+
+async def test_a_cancel_from_before_the_job_leaves_no_record(tmp_path, registry):  # noqa: F811
+    async with chatting(tmp_path, registry) as (text, world, clock, _model, _builder, service):
+        early = clock.now
+        text('fix NotchPill')
+        await wait_until(lambda: len(world.sent) == 1)
+        before = len(service.status()['recent'])
+        assert not service._texted.may_answer('cancel', early) and service._texted.may_answer('cancel', clock.now)
+        world.queue.put_nowait({**event(clock, 9001, 'cancel'), 'date': early})
+        await settled(text, world)
+        assert len(service.status()['recent']) == before + 1 and len(world.sent) == 2
 
 
 async def test_a_note_that_had_no_turn_leaves_no_trace(tmp_path, registry):  # noqa: F811

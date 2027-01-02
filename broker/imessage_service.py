@@ -48,6 +48,7 @@ RETRY_CAP_SECONDS = 300.0
 MODEL_TTL = dt.timedelta(seconds=60)
 STABLE_AFTER = dt.timedelta(seconds=60)
 RECENT_LIMIT = 20
+PLAIN_LIMIT = 300  # a plain question is short, and must be answered as it was recognised
 PLAIN_FOR = dt.timedelta(hours=1)  # an older text without "/agent" came back from history, or has been waiting too long
 STYLE_FILE = 'imessage-style.json'
 PAIRED_CONFIRMATION = 'AgentGate paired.'
@@ -889,7 +890,9 @@ class IMessageService:
 
     async def _send(self, bridge, text):
         """Everything AgentGate texts goes out here, so that it knows its own words when they come back."""
-        self._ledger.note_sent(text)
+        saving = asyncio.create_task(asyncio.to_thread(self._ledger.save_sent, self._ledger.note_sent(text)))
+        self._saving.add(saving)  # at the same time, as a busy file must not hold up a request for approval
+        saving.add_done_callback(self._saved)
         await bridge.send_text(text)
 
     def _fresh(self, sent):
@@ -899,7 +902,7 @@ class IMessageService:
         """Whether a text without "/agent" is clearly a request, or goes on with an open draft. Anything else can be a note to self."""
         if self._agent.drafting() and self._draft_since is not None and sent > self._draft_since:
             return True
-        return bool(DRAFT_COMMAND.match(text.strip()) or plain_plan(text) or calendar_plan(text))
+        return bool(DRAFT_COMMAND.match(text.strip()) or len(text) <= PLAIN_LIMIT and (plain_plan(text) or calendar_plan(text)))
 
     def _plainly_asked(self, text, sent):
         if self._texted is not None and self._texted.may_answer(text, sent):

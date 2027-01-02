@@ -90,7 +90,7 @@ def _load_or_create_key(path: Path) -> bytes:
 class MessageLedger:
     def __init__(self, registry: AgentRegistry, clock=_now):
         self._registry, self._clock = registry, clock
-        self._sent = {}  # what AgentGate sent since it started, in case the file cannot take it
+        self._sent, self._sent_since = {}, None  # what AgentGate sent, and since when it keeps track of that
         self._key = _load_or_create_key(Path(registry.path).parent / _KEY_FILE)
         conn = self._connect()
         try:
@@ -122,7 +122,9 @@ class MessageLedger:
                 )""")
                 # When AgentGate began to keep track of its own texts. What is in the chat from before can be its own.
                 conn.execute("INSERT OR IGNORE INTO imessage_sent (text_key, sent_at) VALUES ('since', ?)", (clock().isoformat(),))
-        except (sqlite3.Error, MessageLedgerError):
+                sent = {row["text_key"]: dt.datetime.fromisoformat(row["sent_at"]) for row in conn.execute("SELECT text_key, sent_at FROM imessage_sent")}
+            self._sent_since, self._sent = sent.pop("since"), sent
+        except (sqlite3.Error, MessageLedgerError, ValueError, TypeError, KeyError):
             pass  # texts without "/agent" are then left alone, and everything else works
 
     def _connect(self) -> sqlite3.Connection:
@@ -240,39 +242,28 @@ class MessageLedger:
         """By letters and digits only: Messages may change quotes, spaces and dashes on the way."""
         return self._digest("sent", "".join(filter(str.isalnum, text.casefold())))
 
-    def note_sent(self, text: str) -> None:
-        """Before AgentGate sends a text, which comes back like one of the owner's. Trouble here never holds up the text."""
+    def note_sent(self, text: str) -> str:
+        """Before AgentGate sends a text, which comes back like one of the owner's. Returns the key for save_sent."""
         key, now = self._own_key(text), self._clock()
-        self._sent[key] = now
+        self._sent = {known: sent for known, sent in self._sent.items() if sent >= now - _KEEP_SENT} | {key: now}
+        return key
+
+    def save_sent(self, key: str) -> None:
+        """For after a restart. The file can be busy for a while, so this belongs in a thread, and trouble ends nothing."""
+        now = self._clock()
         try:
             with contextlib.closing(self._connect()) as conn:
                 conn.execute("INSERT OR REPLACE INTO imessage_sent (text_key, sent_at) VALUES (?, ?)", (key, now.isoformat()))
                 conn.execute("DELETE FROM imessage_sent WHERE text_key != 'since' AND sent_at < ?", ((now - _KEEP_SENT).isoformat(),))
         except (sqlite3.Error, MessageLedgerError):
-            return  # it is known until AgentGate stops
-        self._sent = {key: sent for key, sent in self._sent.items() if sent >= now - _KEEP_SENT}
+            pass
 
-    def is_own(self, text: str) -> bool | None:
-        """Whether AgentGate sent this text, or None when that cannot be read now."""
-        key = self._own_key(text)
-        if key in self._sent:
-            return True
-        try:
-            with contextlib.closing(self._connect()) as conn:
-                return conn.execute("SELECT 1 FROM imessage_sent WHERE text_key=?", (key,)).fetchone() is not None
-        except (sqlite3.Error, MessageLedgerError):
-            return None
+    def is_own(self, text: str) -> bool:
+        return self._own_key(text) in self._sent
 
     def surely_owners(self, text: str, date: dt.datetime) -> bool:
         """Whether the owner wrote this text: AgentGate did not, and it is from after AgentGate began to keep track of that."""
-        try:
-            with contextlib.closing(self._connect()) as conn:
-                since = conn.execute("SELECT sent_at FROM imessage_sent WHERE text_key='since'").fetchone()
-            if since is None or not _aware(date) or date <= dt.datetime.fromisoformat(since["sent_at"]):
-                return False
-        except (sqlite3.Error, MessageLedgerError, ValueError, TypeError):
-            return False
-        return self.is_own(text) is False
+        return self._sent_since is not None and _aware(date) and date > self._sent_since and not self.is_own(text)
 
     def mark_attempted(self, message_id: str) -> bool:
         if not _text(message_id):

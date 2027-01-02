@@ -113,7 +113,7 @@ class TextedJobs:
 
     def may_answer(self, text: str, sent: dt.datetime) -> bool:
         """Whether a go or a cancel without "/agent" can be meant for the open question. A go from before it was there cannot."""
-        return self.asking(sent) and (is_cancel(text) or is_go(text) and sent > (self._arrived(self._asked.question) or self._asked.when))
+        return self.asking(sent) and sent > self._asked.requested and (is_cancel(text) or is_go(text) and sent > (self._arrived(self._asked.question) or self._asked.when))
 
     def awaits_question(self, text: str) -> bool:
         """Whether this is a go while AgentGate's question is still on its way into the chat."""

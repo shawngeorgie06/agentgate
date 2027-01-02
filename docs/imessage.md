@@ -46,7 +46,7 @@ This is also where you keep notes to yourself, so without `/agent` AgentGate act
 
 - a plain question for unread email, GitHub or your calendar, in one of the forms [below](#what-it-can-do) and at most 300 characters long
 - `draft a reply …`, and then your next texts while that draft is open
-- [a job](jobs.md#text-a-job) that says what to do in one of your projects, such as `fix the search in Room Finder`, and `stop the job`
+- [a job](jobs.md#text-a-job) that says what to do in one of your projects, such as `fix the search in Room Finder`, in at most 2,000 characters (a job itself can have 1,000), and `stop the job`
 - `go` or `cancel` after a question about a job, and the replies to requests and questions that have a code
 
 It leaves every other text alone, without an answer or a record. A text without `/agent` counts for an hour after you sent it, so nothing old is answered after a restart.

@@ -31,6 +31,7 @@ _FIRST = re.compile(_LEAD + r'(?:(?:in|on|for)\s+)?(?:(?:the|my)\s+)?(?P<project
 ASKED_FOR = dt.timedelta(minutes=15)
 TEXTS_KEPT = 1000
 TASK_LIMIT = 1000  # shown in full before the go
+PLAIN_JOB_LIMIT = 2 * TASK_LIMIT  # up to here the owner hears that a job is too long; what is longer still is a note
 
 BETWEEN = 'Something else came in between, so nothing was started. Please text the job again.'
 NOT_SEEN = 'AgentGate has not seen its own question in this chat, so nothing was started. Please text the job again.'
@@ -58,14 +59,27 @@ def is_stop(text: str) -> bool:
     return STOP_ALL.fullmatch(_plain(text)) is not None
 
 
+def _tidy(text: str) -> str:
+    """The same lines without needless spaces, which the patterns would try in every possible way."""
+    return '\n'.join(filter(None, (' '.join(line.split()) for line in text.splitlines())))
+
+
 def _not_work(text: str) -> bool:
     """A question, a lookup or a draft, which are for the assistant."""
+    text = _tidy(text)
     return bool(text.rstrip().endswith('?') and not _WORK_ASKED.match(text) or DRAFT_COMMAND.match(text.strip()) or _ASKS.match(text)
                 or plain_plan(text) or calendar_plan(text))
 
 
+# Messages can change these on the way. Any other difference is a difference: a job for "C++" is not one for "C".
+_SIGNS = str.maketrans({**dict.fromkeys('“”„‟', '"'), **dict.fromkeys('‘’‚‛', "'"), '‐': '-', '‑': '-', '–': '-', '—': '--', '…': '...'})
+
+
+def _as_kept(text) -> str:
+    return _plain(text).translate(_SIGNS)
+
+
 def _letters(text: str) -> str:
-    """What stays the same when Messages changes quotes, spaces or dashes on the way."""
     return ''.join(filter(str.isalnum, text.casefold()))
 
 
@@ -73,7 +87,7 @@ class _Asked(NamedTuple):
     repo: str
     task: str
     when: dt.datetime
-    question: str  # its letters
+    question: str  # as it is kept of the chat
     requested: dt.datetime  # when the job was texted
 
 
@@ -93,7 +107,7 @@ class TextedJobs:
 
     def seen(self, text, sent: dt.datetime, message_id: str) -> None:
         """Every text from the owner's side of the chat passes here as soon as it arrives."""
-        item = sent, _plain(text), message_id
+        item = sent, _as_kept(text), message_id
         if item not in self._texts:
             insort(self._texts, item)
             del self._texts[:-TEXTS_KEPT]  # old ones that arrive late never push out a newer one
@@ -106,7 +120,7 @@ class TextedJobs:
         return (sent or self._clock()) < (arrived or self._asked.when) + ASKED_FOR
 
     def _arrived(self, question: str) -> dt.datetime | None:
-        return min((when for when, text, _ in self._texts if _letters(text) == question), default=None)
+        return min((when for when, text, _ in self._texts if text == question), default=None)
 
     def stops(self, request: str) -> bool:
         """A stop for work that is going waits for nothing: not for its turn, and not for the hourly limit."""
@@ -122,7 +136,8 @@ class TextedJobs:
 
     def plainly_asked(self, text: str) -> bool:
         """Whether a text without "/agent" is clearly a job for a project."""
-        if _not_work(text):
+        text = _tidy(text)
+        if len(text) > PLAIN_JOB_LIMIT or _not_work(text):
             return False
         first = _FIRST.fullmatch(text)
         if first and any(_letters(first['project']) in (_letters(repo), _letters(repo.partition('/')[2])) for repo in self._builder.named_in(first['project'])):
@@ -137,7 +152,7 @@ class TextedJobs:
             return False
         if not (is_cancel(words) or is_go(words)):
             return False
-        return sent <= self._asked.requested or is_go(words) and any(_letters(text) == self._asked.question and sent <= when for when, text, _ in self._texts)
+        return sent <= self._asked.requested or is_go(words) and any(text == self._asked.question and sent <= when for when, text, _ in self._texts)
 
     def _cancelled_since(self, sent: dt.datetime) -> bool:
         """The owner can think better of it while a job or a go waits for its turn. A cancel that may have been for a draft counts too: better nothing than unwanted work."""
@@ -198,12 +213,11 @@ class TextedJobs:
         question = (f'New job for {repo}: “{task}”\n\nClaude Code works on a copy for up to {WORK_MINUTES} minutes. '
                 'You get one pull request to look at. It cannot merge or publish.\n\nReply “go” to start, or “cancel”.')
         # Each question is a text of its own, or one that did not arrive could be taken for an equal one from before.
-        # Jobs that differ only in signs, such as "C" and "C++", count as equal here.
-        letters = _letters(question)
-        self._questions[letters] += 1
-        if self._questions[letters] > 1:
-            question += f' (Asked {self._questions[letters]} times.)'
-        self._asked = _Asked(repo, task, self._clock(), _letters(question), sent)
+        kept = _as_kept(question)
+        self._questions[kept] += 1
+        if self._questions[kept] > 1:
+            question += f' (Asked {self._questions[kept]} times.)'
+        self._asked = _Asked(repo, task, self._clock(), _as_kept(question), sent)
         return question
 
     async def _start(self, repo, task, sent, texts_on):

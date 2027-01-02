@@ -12,7 +12,7 @@ from broker import imessage_service as module
 from broker.agent_registry import AgentRegistry
 from broker.approval import ApprovalQueue
 from broker.imessage_agent import FALLBACK_MESSAGE, _clean_reply
-from broker.imessage_jobs import NOT_SEEN
+from broker.imessage_jobs import NOT_SEEN, TextedJobs
 from broker.imessage_state import MessageLedger
 from tests.test_imessage_jobs import ROOMS, FakeBuilder
 from tests.test_imessage_service import Clock, FakeModel, FakeWorld, event, make_service, pair, registry, submit, wait_until  # noqa: F401
@@ -241,6 +241,22 @@ def test_trouble_with_the_new_file_leaves_the_rest_working(tmp_path):
     assert ledger.claim('chat', 'message', clock(), 1) and ledger.is_own('hello') and not ledger.surely_owners('fix NotchPill', clock())
 
 
+async def test_go_and_stop_work_when_the_new_file_does_not(tmp_path, registry):  # noqa: F811
+    (tmp_path / 'imessage-sent.sqlite3').mkdir()
+    async with chatting(tmp_path, registry) as (text, world, _clock, model, builder, _service):
+        text('fix NotchPill')  # a request that could be AgentGate's own from before this start
+        await asyncio.sleep(0.1)
+        assert not world.sent
+        text('/agent fix NotchPill')
+        await wait_until(lambda: world.sent)
+        text('go')
+        await wait_until(lambda: builder.started)
+        builder.count = 1
+        text('stop the job')
+        await wait_until(lambda: world.sent[-1][1] == 'Stopped.')
+        assert builder.count == 0 and not model.prompts
+
+
 def test_saving_a_sent_text_never_holds_up_a_claim(tmp_path):
     clock = Clock()
     ledger = MessageLedger(AgentRegistry(tmp_path / 'agents.sqlite3'), clock)
@@ -284,14 +300,22 @@ async def test_the_question_for_a_job_that_differs_only_in_signs_is_another_one(
     monkeypatch.setattr(module, 'QUESTION_SECONDS', 0.1)
     async with chatting(tmp_path, registry) as (text, world, _clock, _model, builder, _service):
         world.on_send = None
-        text('fix the C++ part of NotchPill')
-        await wait_until(lambda: world.sent)
-        text(world.sent[0][1])
         text('fix the C part of NotchPill')
-        await wait_until(lambda: len(world.sent) == 2)
+        await wait_until(lambda: world.sent)
+        text(world.sent[0][1].replace('the C part', 'the C++ part'))  # one from an earlier time
         text('go')  # its own question never came back
-        await wait_until(lambda: len(world.sent) == 3)
-        assert world.sent[2][1] == NOT_SEEN and not builder.started
+        await wait_until(lambda: len(world.sent) == 2)
+        assert world.sent[1][1] == NOT_SEEN and not builder.started
+
+
+@pytest.mark.parametrize('note', [' ' * 20_000 + 'note', 'fix' + ' ' * 20_000 + 'note', 'hey' + ' ,' * 10_000 + 'x', 'so ' * 7_000, 'in the ' * 3_000,
+                                  'NotchPill' + ' ' * 20_000 + 'x', '\n' * 20_000 + 'note', 'what ' + '\t' * 20_000, 'a' * 20_000, 'can ' * 5_000, '/agent\n' * 3_000, 'fix ' + 'a' * 20_000, 'hey,' + '\t' * 20_000 + 'note'])
+def test_a_strange_note_holds_nothing_up(note):
+    jobs = TextedJobs(FakeBuilder(), Clock())
+    begun = time.monotonic()
+    jobs.seen(note, Clock().now, 'id')
+    assert not jobs.plainly_asked(note)
+    assert time.monotonic() - begun < 1
 
 
 async def test_a_go_from_before_the_question_appeared_leaves_it_open(tmp_path, registry):  # noqa: F811

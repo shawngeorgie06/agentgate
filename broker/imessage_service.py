@@ -816,7 +816,7 @@ class IMessageService:
                 if self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
                     answers.put_nowait((message_id, date, code, words))  # the jobs file may be busy, and an approval must not wait for it
                 continue
-            if plain is not None and approval is None and answer is None and plain[3].strip() and self._ledger.surely_owners(plain[3], plain[2]):
+            if plain is not None and approval is None and answer is None and plain[3].strip() and self._from_owner(plain[3], plain[2]):
                 message_id, rowid, date, words = plain
                 claim = partial(self._ledger.claim, str(chat_id), message_id, date, rowid, database_id=identity)
                 if self._texted is not None and self._texted.stops(words) and self._fresh(date):
@@ -894,6 +894,11 @@ class IMessageService:
         self._saving.add(saving)  # at the same time, as a busy file must not hold up a request for approval
         saving.add_done_callback(self._saved)
         await bridge.send_text(text)
+
+    def _from_owner(self, text, sent):
+        """Whether AgentGate did not send this. A go, a cancel or a stop is only about what is open since this start, and what
+        AgentGate sent since then is known without the file. So those work when the file does not."""
+        return self._ledger.surely_owners(text, sent) or not self._ledger.is_own(text) and (is_go(text) or is_cancel(text) or is_stop(text))
 
     def _fresh(self, sent):
         return sent > self._clock() - PLAIN_FOR

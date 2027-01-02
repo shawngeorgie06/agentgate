@@ -203,7 +203,8 @@ def _fitted(text):
     its beginning from passing for a whole text, such as a command or an approval."""
     if len(text) <= MAX_TEXT_CHARS:
         return text
-    text = re.sub(r' ?\n[ \n]*', '\n', re.sub(r'[^\S\n]+', ' ', text)).strip()
+    # Two of each run stay as they are, also at the start: an indented or differently spaced '/agent' is no command.
+    text = re.sub(r'\n\s+', '\n', re.sub(r'([^\S\n]{2})[^\S\n]+', r'\1', text))
     return text if len(text) <= MAX_TEXT_CHARS else text[:MAX_TEXT_CHARS - 1] + CUT_MARK
 
 

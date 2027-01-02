@@ -11,10 +11,10 @@ import pytest
 from broker import imessage_service as module
 from broker.agent_registry import AgentRegistry
 from broker.approval import ApprovalQueue
-from broker.imessage_agent import FALLBACK_MESSAGE, _clean_reply
+from broker.imessage_agent import FALLBACK_MESSAGE, _clean_reply, asks_for_draft
 from broker.imessage_bridge import _normalize_message
 from broker.imessage_jobs import NOT_SEEN, TextedJobs, is_cancel, is_go, is_stop
-from broker.imessage_commands import parse_answer
+from broker.imessage_commands import parse_answer, parse_command
 from broker.imessage_state import MessageLedger
 from broker.imessage_understand import APPROVAL_REPLY
 from broker.jobs import TEXT_LIMIT, JobError, _text
@@ -313,6 +313,18 @@ def test_spaces_push_nothing_out_of_a_text(before, between):
     answer = parse_answer(through_the_bridge(' ' * before + 'answer abc123 ' + ' ' * between + 'Use the old name'), 7)
     assert answer[-2:] == ('abc123', 'Use the old name')
     assert through_the_bridge(' ' * before + 'a' + ' ' * between + '\n' * between + ' \t b  c')['text'].split() == ['a', 'b', 'c']
+
+
+@pytest.mark.parametrize('padding', ['', ' ' * 4000, '\n' * 4000, ' \t' * 2000])
+@pytest.mark.parametrize('start', ['/agent draft a reply', ' /agent draft a reply', '    /agent draft a reply', '\t/agent go', '\n/agent go', '/agent\tgo',
+                                   '/agent\ngo', '/agent  go', '/agentgo', '- /agent go', 'a\n  /agent go', 'draft a reply', '  draft a reply', 'answer  abc123 yes'])
+def test_a_long_text_is_a_command_only_if_it_was_one(start, padding):
+    for end in ('the end', 'word ' * 1000):
+        text = start + padding + ' ' + end
+        event, fitted = through_the_bridge('x'), through_the_bridge(text)
+        assert (parse_command(fitted, 7) is None) is (parse_command({**event, 'text': text}, 7) is None)
+        assert (parse_answer(fitted, 7) is None) is (parse_answer({**event, 'text': text}, 7) is None)
+        assert asks_for_draft(fitted['text']) is asks_for_draft(text)
 
 
 @pytest.mark.parametrize('start', ['go', 'cancel', 'stop the job', 'approve abc123'])

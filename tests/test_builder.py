@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import datetime as dt
+import http.server
 import json
 import os
 import sqlite3
@@ -44,6 +45,34 @@ print((home / 'link').read_text()); sys.exit(int((home / 'gh-exit').read_text())
 def git(*arguments, cwd):
     return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', *arguments], cwd=cwd, check=True,
                           capture_output=True, text=True).stdout.strip()
+
+
+@contextlib.contextmanager
+def moved_to(folder, elsewhere):
+    """A GitHub where owner/… has moved: it sends git on to another owner, as GitHub does. Yields what was asked of that one."""
+    asked = []
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *arguments):
+            super().__init__(*arguments, directory=str(folder))
+
+        def do_GET(self):
+            if self.path.startswith('/owner/'):
+                self.send_response(301)
+                self.send_header('Location', self.path.replace('/owner/', f'/{elsewhere}/', 1))
+                self.end_headers()
+            else:
+                asked.append(self.path)
+                super().do_GET()
+
+        def log_message(self, *_):
+            pass
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield f'http://127.0.0.1:{server.server_port}', asked
+        finally:
+            server.shutdown()
 
 
 @pytest.fixture
@@ -503,6 +532,14 @@ async def test_a_stop_is_for_the_jobs_from_before_it(place):
     assert await place.builder.stop(sent=sent) == 1 and len(place.builder.busy()) == 1
     assert {job['title'][-5:]: job['status'] for job in place.jobs.all()} == {'early': 'stuck', ' late': 'working'}
     assert await place.builder.stop(sent=late + dt.timedelta(seconds=1)) == 1
+
+
+async def test_a_project_that_moved_is_not_followed(place, tmp_path):
+    git('update-server-info', cwd=place.remote)
+    place.remote.parent.rename(tmp_path / 'github' / 'team')
+    with moved_to(tmp_path / 'github', 'team') as (place.builder.github, asked):
+        job = await carry_out(place)
+    assert 'under its new name' in job['results'][0]['text'] and asked == [] and not (place.home / 'call.json').exists()
 
 
 async def test_a_late_stop_leaves_a_newer_job_alone_while_its_report_is_saved(place, monkeypatch):

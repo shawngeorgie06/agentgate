@@ -1390,6 +1390,8 @@ async def test_projects_for_texted_jobs_are_chosen_and_a_job_can_be_stopped(tmp_
         await expect(projects.locator('.job-project')).to_contain_text('owner/Room-Finder')
         await expect(projects.get_by_label('Add a project')).to_have_value('')
         assert jobs.projects == ['owner/Room-Finder']
+        await expect(projects).not_to_have_attribute('open', '')  # folded away once it has one
+        await projects.locator('summary').click()
         job_id = jobs.start('Claude Code', 'Room-Finder: fix the search', 'fix the search in room finder')['job_id']
         app.broker.builder = Going()
         await page.click('#jobs-view >> text=Refresh')
@@ -1413,8 +1415,6 @@ async def test_projects_for_texted_jobs_are_chosen_and_a_job_can_be_stopped(tmp_
         jobs.add_project('owner/Room-Finder')
         await page.click('#jobs-view >> text=Refresh')
         await expect(projects.locator('.job-project')).to_have_count(1)
-        await projects.locator('summary').click()
-        await page.click('#jobs-view >> text=Refresh')
         await expect(projects).not_to_have_attribute('open', '')
         jobs.remove_project('owner/Room-Finder')
         await page.click('#jobs-view >> text=Refresh')

@@ -33,7 +33,7 @@ export async function renderJobs(container, api, {notice, colorOf}) {
   if (loads.get(container) !== turn) return;  // a later load has the newer list, or its own error
   // What the owner has typed but not saved outlives a reload of the list.
   const typed = new Map([...container.querySelectorAll('textarea')].map(field => [field.dataset.question, field.value]));
-  const newProject = container.querySelector('.job-projects input')?.value || '', wasOpen = container.querySelector('.job-projects')?.open;
+  const newProject = container.querySelector('.job-projects input')?.value || '', wasOpen = container.querySelector('.job-projects:has(.job-project)')?.open;
   container.replaceChildren(heading, node('p', 'Work you handed to an agent. It reports here, leaves its questions for you, and AgentGate looks up the pull requests it names.', 'hint'));
   if (!jobs.length) {
     container.append(node('div', 'No jobs yet. Text one to AgentGate, or tell an agent: “Report this job to AgentGate with jobs.start, jobs.ask and jobs.finish.”', 'empty'), projectList());
@@ -54,7 +54,7 @@ export async function renderJobs(container, api, {notice, colorOf}) {
   // Which projects a text may start work on. Claude Code is started for no other.
   function projectList() {
     const section = node('details', undefined, 'job-projects'), form = node('form'), label = node('label', 'Add a project'), field = node('input');
-    section.open = !projects.length || Boolean(wasOpen);
+    section.open = !projects.length || Boolean(newProject || wasOpen);
     section.append(node('summary', projects.length ? `Projects you can text about (${projects.length})` : 'Projects you can text about'),
       node('p', 'Text “/agent fix the search in Room Finder” and AgentGate asks before it starts. Claude Code then works on a copy, with your Claude subscription, and you get one pull request. It cannot merge.', 'hint'));
     for (const repo of projects) {

@@ -572,7 +572,8 @@ class _Copy:
         helper = f"!{shlex.quote(self._gh)} auth git-credential"
         own = ('core.hooksPath=/dev/null', 'core.fsmonitor=false', 'commit.gpgSign=false', 'diff.ignoreSubmodules=dirty',
                'credential.helper=', 'credential.https://github.com.helper=', f'credential.https://github.com.helper={helper}')
-        own += ('core.attributesFile=/dev/null', 'core.excludesFile=/dev/null', *self._owner)
+        # A project that moved has another name, which the owner did not choose. GitHub would send git on to it.
+        own += ('http.followRedirects=false', 'core.attributesFile=/dev/null', 'core.excludesFile=/dev/null', *self._owner)
         command = [self._git, *(part for item in own for part in ('-c', item))]
         if here:
             command += [f'--git-dir={self.git_dir}', f'--work-tree={self.work}']
@@ -595,7 +596,7 @@ class _Copy:
         except asyncio.TimeoutError:
             code = 1
         if code != 0:
-            raise Problem(f'AgentGate could not copy {self._repo} from GitHub. Check its name in AgentGate → Jobs, and that gh is signed in on this computer.')
+            raise Problem(f'AgentGate could not copy {self._repo} from GitHub. Check its name in AgentGate → Jobs (one that was moved or renamed must be added again under its new name), and that gh is signed in on this computer.')
         base = (await self._output('symbolic-ref', '--short', 'refs/remotes/origin/HEAD')).removesuffix('\n').removeprefix('origin/')
         if not BRANCH.fullmatch(base):
             raise Problem('AgentGate could not tell which branch the pull request should go into.')

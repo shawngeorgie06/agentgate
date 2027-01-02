@@ -156,7 +156,7 @@ def event(clock, rowid, text, *, chat_id=SELF_CHAT, from_me=True, is_group=False
 
 
 def make_service(tmp_path, world, clock, *, registry=None, helpers=True, model=None, approvals=None, gmail=None,
-                 calendar=None, jobs=None):
+                 calendar=None, jobs=None, builder=None):
     registry = registry or AgentRegistry(tmp_path / 'agents.sqlite3')
     bin_dir = tmp_path / 'bin'
     bin_dir.mkdir(exist_ok=True)
@@ -169,7 +169,7 @@ def make_service(tmp_path, world, clock, *, registry=None, helpers=True, model=N
     return IMessageService(tmp_path / 'config', registry, gmail or FakeTools(), FakeTools(),
                            imsg_path=imsg, model_helper_path=model_helper,
                            bridge_factory=world.bridge, model=model or FakeModel(), clock=clock,
-                           approvals=approvals, calendar_tools=calendar, jobs=jobs)
+                           approvals=approvals, calendar_tools=calendar, jobs=jobs, builder=builder)
 
 
 def settings_path(tmp_path):

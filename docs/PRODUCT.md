@@ -14,11 +14,12 @@ It is for one person running agents on their own computer.
 6. **A denied permission stays denied until its rule ends or the owner changes it.** For connected accounts and linked APIs, a deny is refused without asking. A rule with a time window denies only inside that window; outside it, later rules apply. Otherwise a deny ends when the owner changes the setting or creates a temporary grant. A policy an agent proposes goes behind every deny it overlaps, even one an earlier rule currently hides, and is refused without asking if that would leave it no effect. Only the hours both rules apply count. The older `credential.request` tool asks the owner instead, except for keys that are linked or withheld, which it always refuses.
 7. **Permissions are per agent and per account.** A rule for one account of a service never covers another; only a rule for everything (`*`) does. Connected accounts and linked APIs check them again just before the call.
 8. **A report is a claim until AgentGate has looked.** What an agent says about a [job](jobs.md) is shown as its word. AgentGate's own findings stand apart from it, and the agent never sees them. A job, a question or an answer gives no access and approves nothing.
+9. **A texted job ends at a pull request.** AgentGate starts [Claude Code](jobs.md#text-a-job) only after the owner said go to that job, only for a project they chose, and only with their subscription and Sonnet. Claude Code works in a sandbox on a copy and gets no sign-in. AgentGate makes one new branch and one pull request. It never merges, publishes or changes an existing branch.
 
 ## Not goals
 
 - Remote access to the operator app, or several human users.
-- Starting agents or running them on a schedule. Other tools do that, and agents report here.
+- Running agents on a schedule, or starting any without the owner's yes to that one job.
 - Changing or cancelling calendar events that involve other people, beyond your own answer, or adding guests to an event that exists.
 
 Planned work is in the [roadmap](roadmap.md).

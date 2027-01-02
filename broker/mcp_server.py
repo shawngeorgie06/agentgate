@@ -50,6 +50,7 @@ class Broker:
         self.bootstrap_credential = None  # (agent, path) enrolled from --token-file
         self.temporary_grants = None
         self.held = None  # set by build_mcp
+        self.builder = None  # does the jobs that the owner texts; only with the app
         self.accounts = None  # set by build_mcp, once the main account's tools exist
         self.policy_revision = 0
         self.passed = collections.deque(maxlen=20)  # latest uses that needed no approval, for the app's map

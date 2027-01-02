@@ -288,3 +288,6 @@ dialog::backdrop { background: #0b0d2a99; }
 .job-result a { display: inline-block; margin-top: 4px; overflow-wrap: anywhere; }
 .found-ok, .asked-done { color: var(--ok); } .found-problem, .asked-failed { color: var(--no); } .found-unknown, .asked-waiting, .asked-uncertain { color: var(--ask); }
 #jobs-view .card > .quiet { margin-top: 8px; }
+.job-projects { border-top: 1px solid var(--rule); margin-top: 20px; padding-top: 18px; } .job-projects summary { font: 600 18px/26px Gabarito, sans-serif; cursor: pointer; }
+.job-project { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 48px; } .job-project span { overflow-wrap: anywhere; min-width: 0; }
+.job-projects form { display: flex; align-items: flex-end; gap: 10px; margin-top: 10px; } .job-projects label { flex: 1; min-width: 0; }

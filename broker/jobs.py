@@ -29,6 +29,8 @@ KEEP_FINISHED = 200
 TITLE_LIMIT, GOAL_LIMIT, TEXT_LIMIT = 120, 4000, 1000
 OUTCOMES = ('done', 'stuck')
 PULL = re.compile(r'https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})/pull/([1-9][0-9]{0,8})/?')
+REPOSITORY = re.compile(r'(?:https://github\.com/)?([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?')
+MAX_PROJECTS = 20
 PASSED = frozenset({'success', 'skipped', 'neutral'})
 
 CHECK_SECONDS = 60
@@ -109,6 +111,7 @@ class Jobs:
 
     def __init__(self, registry, clock=None):
         self._file = _JobsFile(registry.path.with_name('jobs.sqlite3'))
+        self.path = self._file.path
         self.clock = clock or (lambda: dt.datetime.now(dt.timezone.utc))
         self._ended = {}  # results of requests that are not saved yet: id -> (status, result, time)
         self._not_told = set()  # jobs whose text was stopped after it was marked
@@ -130,9 +133,11 @@ class Jobs:
                          (_stamp(self.clock()), json.dumps({'ok': False, 'reason': STOPPED})))
             conn.execute('CREATE TABLE IF NOT EXISTS job_texts (only_row INTEGER PRIMARY KEY CHECK (only_row=1), chat_id INTEGER, since TEXT)')
             row = conn.execute('SELECT chat_id, since FROM job_texts').fetchone()
+            conn.execute('CREATE TABLE IF NOT EXISTS job_projects (repo TEXT PRIMARY KEY COLLATE NOCASE)')
+            self.projects = self._projects(conn)  # GitHub repositories that a texted job may be about
             # Kept in memory, because the app asks every second or two and may never wait for the file.
             self.open_questions = self._count(conn)
-        self._asking = threading.Lock()
+        self._asking, self._choosing = threading.Lock(), threading.Lock()
         # Which chat gets the summaries. Not in the iMessage settings, which an older AgentGate must be able to read.
         self.text_chat = row['chat_id'] if row else None
         self.texts_since = _when(row['since']) if row else None  # when that was last turned on or off
@@ -299,6 +304,39 @@ class Jobs:
         with self._questions() as conn:
             if not self._delete(conn, job_id if isinstance(job_id, str) else ''):
                 raise JobError('That job was already removed.')
+
+    @staticmethod
+    def _projects(conn) -> list[str]:
+        return [row['repo'] for row in conn.execute('SELECT repo FROM job_projects ORDER BY repo')]
+
+    def now(self) -> str:
+        return _stamp(self.clock())
+
+    @contextlib.contextmanager
+    def _change_projects(self):
+        """The list in memory follows the saved one in the same order, or a removed project could come back."""
+        with self._choosing:
+            with self._open() as conn:
+                yield conn
+                projects = self._projects(conn)
+            self.projects = projects
+
+    def add_project(self, repo) -> None:
+        found = REPOSITORY.fullmatch(repo.strip()) if isinstance(repo, str) else None
+        if found is None or found[2] in ('.', '..'):
+            raise JobError('Write the project as OWNER/NAME, as GitHub shows it.')
+        with self._change_projects() as conn:
+            if len(self._projects(conn)) >= MAX_PROJECTS:
+                raise JobError('The list is full. Remove a project first.')
+            conn.execute('INSERT OR IGNORE INTO job_projects VALUES (?)', (f'{found[1]}/{found[2]}',))
+
+    def remove_project(self, repo) -> None:
+        with self._change_projects() as conn:
+            conn.execute('DELETE FROM job_projects WHERE repo=?', (repo if isinstance(repo, str) else '',))
+
+    def unfinished(self, agent: str, until: str = '9999') -> list[str]:
+        with self._open(write=False) as conn:
+            return [row['id'] for row in conn.execute("SELECT id FROM jobs WHERE agent_id=? AND status='working' AND started_at<=?", (agent, until))]
 
     # --- checking and telling ------------------------------------------------------
 

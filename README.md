@@ -269,6 +269,7 @@ The container runs the STDIO broker with `policies`, `state`, `logs` and `data` 
 | `broker/policy_engine.py`, `permissions.py`, `grants.py`, `access.py`, `approval.py` | Access decisions and the approval queue |
 | `broker/dashboard.py`, `operator_api.py`, `grants_dashboard.py`, `connections.py`, `web/` | Operator app |
 | `broker/jobs.py` | Jobs, the GitHub lookups and the summary text |
+| `broker/builder.py`, `broker/imessage_jobs.py` | Texted jobs: Claude Code in its sandbox, and the pull request |
 | `broker/held.py` | Changes a job asked for, kept until the owner answers |
 | `broker/imessage_*.py`, `apple_model.py` | iMessage bridge, assistant and on-device model |
 | `broker/mac_install.py`, `mac_service.py`, `mac_keychain.py`, `native/` | macOS app, LaunchAgent, Keychain helper |

@@ -27,15 +27,16 @@ export async function renderJobs(container, api, {notice, colorOf}) {
   refresh.type = 'button'; refresh.addEventListener('click', () => load().catch(e => notice(e.message, true)));
   heading.append(node('h2', 'Jobs'), refresh);
   const turn = (loads.get(container) || 0) + 1; loads.set(container, turn);
-  let jobs;
-  try { ({jobs} = await api('jobs')); }
+  let jobs, projects, texted;
+  try { ({jobs, projects, texted} = await api('jobs')); }
   catch (e) { if (loads.get(container) === turn) throw e; }
   if (loads.get(container) !== turn) return;  // a later load has the newer list, or its own error
   // What the owner has typed but not saved outlives a reload of the list.
   const typed = new Map([...container.querySelectorAll('textarea')].map(field => [field.dataset.question, field.value]));
+  const newProject = container.querySelector('.job-projects input')?.value || '', wasOpen = container.querySelector('.job-projects:has(.job-project)')?.open;
   container.replaceChildren(heading, node('p', 'Work you handed to an agent. It reports here, leaves its questions for you, and AgentGate looks up the pull requests it names.', 'hint'));
   if (!jobs.length) {
-    container.append(node('div', 'No jobs yet. Tell an agent: “Report this job to AgentGate with jobs.start, jobs.ask and jobs.finish.”', 'empty'));
+    container.append(node('div', 'No jobs yet. Text one to AgentGate, or tell an agent: “Report this job to AgentGate with jobs.start, jobs.ask and jobs.finish.”', 'empty'), projectList());
     return;
   }
   // What needs the owner comes first.
@@ -48,6 +49,35 @@ export async function renderJobs(container, api, {notice, colorOf}) {
     container.append(section);
   }
   for (const job of jobs) container.append(jobCard(job));
+  container.append(projectList());
+
+  // Which projects a text may start work on. Claude Code is started for no other.
+  function projectList() {
+    const section = node('details', undefined, 'job-projects'), form = node('form'), label = node('label', 'Add a project'), field = node('input');
+    section.open = !projects.length || Boolean(newProject || wasOpen);
+    section.append(node('summary', projects.length ? `Projects you can text about (${projects.length})` : 'Projects you can text about'),
+      node('p', 'Text “/agent fix the search in Room Finder” and AgentGate asks before it starts. Claude Code then works on a copy, with your Claude subscription, and you get one pull request. It cannot merge.', 'hint'));
+    for (const repo of projects) {
+      const line = node('div', undefined, 'job-project'), remove = node('button', 'Remove', 'quiet');
+      remove.type = 'button'; remove.setAttribute('aria-label', `Remove ${repo}`);
+      remove.addEventListener('click', () => change(remove, 'job-project-remove', {repo}, 'Removed. If a job for it was going, it was stopped.'));
+      line.append(node('span', repo), remove); section.append(line);
+    }
+    field.placeholder = 'owner/name'; field.required = true; field.maxLength = 200; field.autocapitalize = 'none'; field.spellcheck = false; field.value = newProject;
+    const add = node('button', 'Add'); label.append(field); form.append(label, add); section.append(form);
+    form.addEventListener('submit', event => { event.preventDefault(); const repo = field.value; change(add, 'job-project-add', {repo}, 'Added.', () => clear(repo)); });
+    return section;
+  }
+  // The form may have been drawn again since, and something else typed in it.
+  function clear(repo) {
+    const now = container.querySelector('.job-projects input');
+    if (now?.value === repo) now.value = '';
+  }
+  async function change(button, action, data, done, saved) {
+    button.disabled = true;
+    try { await post(action, data); saved?.(); await load(); notice(done); return true; }
+    catch (e) { notice(e.message, true); button.disabled = false; return false; }
+  }
 
   function questionCard(job, question) {
     const card = node('article', undefined, 'card'), form = node('form'), label = node('label', 'Your answer'), field = node('textarea');
@@ -78,7 +108,7 @@ export async function renderJobs(container, api, {notice, colorOf}) {
     const who = node('p', undefined, 'asker');
     who.append(node('b', job.agent, 'agent-' + colorOf(job.agent)), ' ' + SAYS[job.status]);
     card.append(head, who);
-    if (job.goal) card.append(said('What it was asked to do, in its words', job.goal));
+    if (job.goal) card.append(said(job.agent === 'Claude Code' ? 'What you asked for' : 'What it was asked to do, in its words', job.goal));
     job.results.forEach((result, at) => {
       const item = node('div', undefined, 'job-result'), check = job.checks?.[at];
       item.append(node('p', shown(result.text)));
@@ -99,6 +129,12 @@ export async function renderJobs(container, api, {notice, colorOf}) {
     if (job.status !== 'working' && job.not_checked) card.append(said('It did not check', job.not_checked));
     for (const question of job.questions.filter(item => item.answer !== null)) {
       card.append(said('It asked', question.text), said('You answered', question.answer));
+    }
+    if (texted.includes(job.id)) {
+      const stop = node('button', 'Stop this job', 'quiet'); stop.type = 'button';
+      stop.addEventListener('click', () => change(stop, 'job-stop', {job_id: job.id}, 'Stopped.'));
+      card.append(stop);
+      return card;
     }
     const remove = node('button', 'Remove from this list', 'quiet'); remove.type = 'button';
     remove.addEventListener('click', async () => {

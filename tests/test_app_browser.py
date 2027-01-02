@@ -299,6 +299,8 @@ async def test_an_answer_that_failed_can_be_given_again(tmp_path, failure):
         await page.evaluate('() => { const real = AbortSignal.timeout; AbortSignal.timeout = time => real.call(AbortSignal, time === 15000 ? 1500 : time); }')
         waiting = asyncio.create_task(app.broker.approvals.submit('local-agent', 'a-key', 60))
         await page.route('**/api/approval', lambda route: route.abort() if failure == 'refused' else asyncio.sleep(0), times=1)
+        await expect(card).to_contain_text('a-key')
+        await page.route('**/api/status*', lambda route: asyncio.sleep(0))  # no status check helps
         await card.get_by_role('button', name='Approve access').click()
         await expect(page.locator('#notice')).to_be_visible()
         await card.get_by_role('button', name='Approve access').click()
@@ -792,6 +794,24 @@ async def test_the_map_has_changed_before_the_page_says_that_access_is_gone(tmp_
         await page.click('#confirm-revoke')
         await expect(page.locator('#notice')).to_contain_text('no longer has access')
         assert await page.evaluate('window.left') == 0
+        await page.unroute_all(behavior='ignoreErrors')
+
+
+async def test_another_change_does_not_keep_old_access_longer(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page = app.page
+        await expect(page.locator('.map-agent')).to_have_count(1)
+        await page.click('nav[aria-label=Main] [data-view=agents]')
+        await page.get_by_role('button', name='Remove access').click()
+        await page.route('**/api/access', lambda route: asyncio.sleep(0))  # no answer
+        # Another change shortly before the second in which an answer has to come is over.
+        await page.evaluate('''() => {
+          const began = performance.now(); document.getElementById('confirm-revoke').click();
+          setTimeout(() => document.getElementById('mode-button').click(), 750);
+          const look = () => { if (document.querySelector('.map-agent')) return requestAnimationFrame(look); window.gone = performance.now() - began; };
+          look(); }''')
+        await page.wait_for_function('() => window.gone', polling=100)
+        assert await page.evaluate('window.gone') < 1500
         await page.unroute_all(behavior='ignoreErrors')
 
 

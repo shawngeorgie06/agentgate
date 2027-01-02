@@ -119,7 +119,7 @@ async function loadDrafts(pageToken = null) {
     }); card.append(button); list.append(card);
   }
 }
-let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessAt = 0, accessGeneration = 0, accessLoading = 0, accessTimer = 0, accessShown = [], waitingNow = [], lastUse = null, jobQuestions = 0;
+let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessAt = 0, accessGeneration = 0, accessLoading = 0, accessTimer = 0, renewing = false, accessShown = [], waitingNow = [], lastUse = null, jobQuestions = 0;
 let bring = null;  // the request the operator just chose, until it is on screen
 // Answering a request, removing an agent or opening a confirmation takes away the button that had the focus. Without this, a keyboard or
 // screen reader user would be back at the top of the page, so go to the heading of what is there now.
@@ -194,13 +194,14 @@ function updateMap() {
 narrow.addEventListener('change', updateMap); addEventListener('resize', updateMap);
 // Show no access rather than access that may be gone. Waiting requests stay on the map.
 function forgetAccess() { accessGeneration++; accessLoading = 0; stopWaiting(); access = {agents: [], services: [], known: false}; updateMap(); listAccess(); accessIsShown(); }
-function stopWaiting() { clearTimeout(accessTimer); accessTimer = 0; }
+function stopWaiting() { clearTimeout(accessTimer); accessTimer = 0; renewing = false; }
 // After a change made here. Returns once the map shows an answer to a question asked from now on, whichever one that is, or no access at
 // all, which it does if there is none within a second.
 function renewAccess() {
   if (!token || !reachable) return;
   const shown = new Promise(done => accessShown.push({from: accessGeneration + 1, done}));
-  clearTimeout(accessTimer); accessTimer = setTimeout(forgetAccess, 1000);
+  // Another change does not give the first one more time.
+  if (!renewing) { clearTimeout(accessTimer); accessTimer = setTimeout(forgetAccess, 1000); renewing = true; }
   loadAccess(); return shown;
 }
 // Only the newest question may change what is shown, so this is always called for the latest one.
@@ -399,7 +400,11 @@ function renderApproval(pending, waiting = []) {
       if (answering.has(id)) return;
       answering.add(id); actions.querySelectorAll('button').forEach(b => b.disabled = true);
       try { await api('approval', {method: 'POST', body: JSON.stringify({id, approved}), signal: AbortSignal.timeout(15000)}); setTimeout(() => answering.delete(id), 60000); map.answer(id, approved); notice(approved ? 'Approved. Check activity for the result.' : 'Request rejected.'); }
-      catch (e) { answering.delete(id); notice(e.name === 'TimeoutError' ? 'AgentGate did not answer. If the request is still here, try again.' : e.message, true); }
+      catch (e) {
+        answering.delete(id);
+        if (pendingId === id) $('approval-card').querySelectorAll('.actions button').forEach(b => b.disabled = false);  // at once: a status check may be stuck too
+        notice(e.name === 'TimeoutError' ? 'AgentGate did not answer. If the request is still here, try again.' : e.message, true);
+      }
       // Draw the card again even if this request is still waiting. Keep pendingId, so the next request counts as a replacement. Another
       // request that the operator has opened meanwhile stays as it is.
       if (pendingId === id) redraw = true;

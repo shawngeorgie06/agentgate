@@ -65,6 +65,7 @@ def _not_work(text: str) -> bool:
 
 
 def _letters(text: str) -> str:
+    """What stays the same when Messages changes quotes, spaces or dashes on the way."""
     return ''.join(filter(str.isalnum, text.casefold()))
 
 
@@ -72,7 +73,7 @@ class _Asked(NamedTuple):
     repo: str
     task: str
     when: dt.datetime
-    question: str
+    question: str  # its letters
     requested: dt.datetime  # when the job was texted
 
 
@@ -105,7 +106,7 @@ class TextedJobs:
         return (sent or self._clock()) < (arrived or self._asked.when) + ASKED_FOR
 
     def _arrived(self, question: str) -> dt.datetime | None:
-        return min((when for when, text, _ in self._texts if text == question), default=None)
+        return min((when for when, text, _ in self._texts if _letters(text) == question), default=None)
 
     def stops(self, request: str) -> bool:
         """A stop for work that is going waits for nothing: not for its turn, and not for the hourly limit."""
@@ -136,7 +137,7 @@ class TextedJobs:
             return False
         if not (is_cancel(words) or is_go(words)):
             return False
-        return sent <= self._asked.requested or is_go(words) and any(text == self._asked.question and sent <= when for when, text, _ in self._texts)
+        return sent <= self._asked.requested or is_go(words) and any(_letters(text) == self._asked.question and sent <= when for when, text, _ in self._texts)
 
     def _cancelled_since(self, sent: dt.datetime) -> bool:
         """The owner can think better of it while a job or a go waits for its turn. A cancel that may have been for a draft counts too: better nothing than unwanted work."""
@@ -197,10 +198,12 @@ class TextedJobs:
         question = (f'New job for {repo}: “{task}”\n\nClaude Code works on a copy for up to {WORK_MINUTES} minutes. '
                 'You get one pull request to look at. It cannot merge or publish.\n\nReply “go” to start, or “cancel”.')
         # Each question is a text of its own, or one that did not arrive could be taken for an equal one from before.
-        self._questions[question] += 1
-        if self._questions[question] > 1:
-            question += f' (Asked {self._questions[question]} times.)'
-        self._asked = _Asked(repo, task, self._clock(), _plain(question), sent)
+        # Jobs that differ only in signs, such as "C" and "C++", count as equal here.
+        letters = _letters(question)
+        self._questions[letters] += 1
+        if self._questions[letters] > 1:
+            question += f' (Asked {self._questions[letters]} times.)'
+        self._asked = _Asked(repo, task, self._clock(), _letters(question), sent)
         return question
 
     async def _start(self, repo, task, sent, texts_on):

@@ -268,6 +268,32 @@ async def test_a_go_waits_for_the_question_to_appear(tmp_path, registry):  # noq
         assert world.sent[1][1].startswith('Started') and builder.started
 
 
+async def test_the_question_is_known_after_messages_changed_its_signs(tmp_path, registry):  # noqa: F811
+    async with chatting(tmp_path, registry) as (text, world, _clock, _model, builder, _service):
+        world.on_send = None
+        text('fix the search in NotchPill')
+        await wait_until(lambda: world.sent)
+        changed = world.sent[0][1].translate(str.maketrans('“”’', '""\'')).replace('\n\n', '\n')
+        assert changed != world.sent[0][1]
+        text(changed)
+        text('go')
+        await wait_until(lambda: builder.started)
+
+
+async def test_the_question_for_a_job_that_differs_only_in_signs_is_another_one(tmp_path, registry, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(module, 'QUESTION_SECONDS', 0.1)
+    async with chatting(tmp_path, registry) as (text, world, _clock, _model, builder, _service):
+        world.on_send = None
+        text('fix the C++ part of NotchPill')
+        await wait_until(lambda: world.sent)
+        text(world.sent[0][1])
+        text('fix the C part of NotchPill')
+        await wait_until(lambda: len(world.sent) == 2)
+        text('go')  # its own question never came back
+        await wait_until(lambda: len(world.sent) == 3)
+        assert world.sent[2][1] == NOT_SEEN and not builder.started
+
+
 async def test_a_go_from_before_the_question_appeared_leaves_it_open(tmp_path, registry):  # noqa: F811
     async with chatting(tmp_path, registry) as (text, world, _clock, _model, builder, _service):
         world.on_send = None

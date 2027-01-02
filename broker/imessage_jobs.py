@@ -82,7 +82,7 @@ class TextedJobs:
         return self._ask(repos[0], task)
 
     def _ask(self, repo, task):
-        question = (f'New job for {repo.partition("/")[2]}: “{task}”\n\nClaude Code works on a copy for up to {WORK_MINUTES} minutes. '
+        question = (f'New job for {repo}: “{task}”\n\nClaude Code works on a copy for up to {WORK_MINUTES} minutes. '
                 'You get one pull request to look at. It cannot merge or publish.\n\nReply “go” to start, or “cancel”.')
         self._asked = repo, task, self._clock(), ' '.join(question.split())
         return question

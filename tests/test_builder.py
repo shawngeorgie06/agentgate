@@ -552,6 +552,8 @@ def test_no_agent_can_take_the_name_of_the_worker(tmp_path):
     ('o/Room-Finder', 'fix the search in room finder', True), ('o/NotchPill', 'Notch pill needs a fix', True),
     ('o/NotchPill', 'fix notchpill.', True), ('o/readiness-coach', 'Readiness Coach: new icon', True),
     ('o/Room-Finder', 'fix the bathroom finder', False), ('o/NotchPill', 'notchpills', False), ('o/app2', 'fix app 2', True),
+    ('alice/room-finder', 'fix search in bob/room-finder', False), ('alice/room-finder', 'fix search in Alice/Room-Finder', True),
+    ('alice/room-finder', 'fix search in malice/room-finder', False), ('alice/room-finder', 'see https://github.com/alice/room-finder', True),
 ])
 def test_projects_are_found_as_people_write_them(repo, text, found):
     assert bool(name_pattern(repo).search(text)) is found

@@ -10,7 +10,7 @@ There are two ways. [Text a job](#text-a-job) and AgentGate has Claude Code do i
 /agent fix the search in Room Finder
 ```
 
-AgentGate repeats the job back and asks. Reply `go` or `cancel`; those need no `/agent`. Nothing starts without a yes to the text just before it, within 15 minutes. If any other text came in between, such as a request to approve or a note to yourself, or you sent the yes before the question, AgentGate asks you to text the job again. A `cancel` that you send after the job cancels it, also if the question was still on its way. A job can have up to 1,000 characters, and the question shows all of it. Claude Code then does the work on this computer and AgentGate makes one pull request of it. The result comes in the [usual text](#one-text), with what AgentGate found on GitHub. `/agent stop the job` stops everything that is going, and **Jobs** has a button for one.
+AgentGate repeats the job back and asks. Reply `go` or `cancel`; those need no `/agent`. Nothing starts without a yes to the text just before it, within 15 minutes. If any other text came in between, such as a request to approve or a note to yourself, or you sent the yes before the question, AgentGate asks you to text the job again. A `cancel` counts once AgentGate has asked. An earlier one can be missed, for example while it still works on something else, but nothing starts without your `go`. A job can have up to 1,000 characters, and the question shows all of it. Claude Code then does the work on this computer and AgentGate makes one pull request of it. The result comes in the [usual text](#one-text), with what AgentGate found on GitHub. `/agent stop the job` stops everything that is going, and **Jobs** has a button for one.
 
 To set it up:
 
@@ -18,7 +18,7 @@ To set it up:
 2. Have Claude Code 2.1.341 or newer, signed in with a Claude subscription, and [gh](https://cli.github.com) signed in to GitHub. AgentGate looks for both in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`.
 3. In **Jobs**, add the projects you want to text about, as `owner/name`. A job is possible for no other.
 
-A text is a job when it names one of those projects and is not a question, a lookup or part of an email draft. "Room Finder", "room-finder" and "RoomFinder" are the same project.
+A text is a job when it names one of those projects and is not a question, a lookup or part of an email draft. "Room Finder", "room-finder" and "RoomFinder" are the same project. With an owner in front, as in `owner/room-finder`, the owner must be the right one too, and the question shows both.
 
 What holds for every texted job:
 

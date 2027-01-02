@@ -110,9 +110,14 @@ def swift_folders(work: Path) -> list[str]:
 
 
 def name_pattern(repo: str) -> re.Pattern:
-    """The project's name as people type it: 'readiness-coach' is also 'Readiness Coach', and 'NotchPill' 'notch pill'."""
-    words = re.findall(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+', repo.partition('/')[2])
-    return re.compile(r'(?<![A-Za-z0-9])' + r'[\s._-]*'.join(map(re.escape, words or [repo.partition('/')[2]])) + r'(?![A-Za-z0-9])', re.IGNORECASE)
+    """The project's name as people type it: 'readiness-coach' is also 'Readiness Coach', and 'NotchPill' 'notch pill'.
+
+    After a slash it is the name of somebody else's project, unless the owner before the slash is right.
+    """
+    owner, _, name = repo.partition('/')
+    words = re.findall(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+', name)
+    return re.compile(r'(?:(?<![A-Za-z0-9/])|(?<![A-Za-z0-9-])' + re.escape(owner) + '/)' + r'[\s._-]*'.join(map(re.escape, words or [name]))
+                      + r'(?![A-Za-z0-9])', re.IGNORECASE)
 
 
 def find_program(name: str, home: Path) -> str:

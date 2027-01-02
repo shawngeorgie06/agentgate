@@ -16,7 +16,7 @@ It runs on your own machine. On macOS it can run in the background as a login se
 - **Google Calendar:** list calendars and events and check free/busy times. Adding, changing or cancelling an event, inviting guests to a new one, or answering an invitation, needs approval.
 - **Operator app:** a local browser UI at `http://127.0.0.1:8765/app` for agents, connections, permissions, temporary access, inbox and drafts, approvals and recent activity.
 - **iMessage assistant:** ask about your email, GitHub and calendar, draft email replies, and approve requests by texting yourself. It uses Apple's on-device model.
-- **Jobs:** an agent reports on work you handed off and leaves its questions for you. AgentGate looks up the pull requests it names, and can send you one text when it is finished.
+- **Jobs:** an agent reports on work you handed off and leaves its questions for you. AgentGate looks up the pull requests it names, and can send you one text when it is finished, and one in the morning about the night.
 - **macOS background service:** a per-user LaunchAgent with the vault unlock saved in your Keychain, plus a small native `AgentGate.app` opener and optional [notifications](docs/background.md#notifications) when a request is waiting.
 - **Audit log:** one JSON line per decision. It never records credential values or tokens.
 
@@ -269,6 +269,7 @@ The container runs the STDIO broker with `policies`, `state`, `logs` and `data` 
 | `broker/policy_engine.py`, `permissions.py`, `grants.py`, `access.py`, `approval.py` | Access decisions and the approval queue |
 | `broker/dashboard.py`, `operator_api.py`, `grants_dashboard.py`, `connections.py`, `web/` | Operator app |
 | `broker/jobs.py` | Jobs, the GitHub lookups and the summary text |
+| `broker/brief.py` | What the morning text says about the night |
 | `broker/builder.py`, `broker/imessage_jobs.py` | Texted jobs: Claude Code in its sandbox, and the pull request |
 | `broker/held.py` | Changes a job asked for, kept until the owner answers |
 | `broker/imessage_*.py`, `apple_model.py` | iMessage bridge, assistant and on-device model |

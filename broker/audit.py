@@ -49,6 +49,14 @@ def _claimed(line: bytes) -> int | None:
         return None
 
 
+def _entry(line: bytes) -> dict | None:
+    try:
+        row = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    return row if isinstance(row, dict) and isinstance(row.get("timestamp"), str) else None
+
+
 def _missing(first: int, end: int, changed: set) -> str | None:
     """Which records up to ``end`` are gone, in words. A changed one is still there and was reported already."""
     gone, start = [], first
@@ -379,6 +387,20 @@ class AuditLogger:
                 if len(rows) >= limit:
                     break
         return rows
+
+    def since(self, when: datetime.datetime) -> list[dict]:
+        """Every readable entry from then on, oldest first. Reads whole files, so not for a page that asks often."""
+        first, files = utc_text(when.astimezone(datetime.timezone.utc)), []
+        with self._lock:
+            for path in (self._path, *map(self._older, range(1, KEEP + 1))):
+                try:
+                    lines = Path(path).read_bytes().splitlines()
+                except FileNotFoundError:
+                    break
+                files.append(rows := [row for row in map(_entry, lines) if row is not None])
+                if rows and rows[0]["timestamp"] < first:
+                    break
+        return [row for rows in reversed(files) for row in rows if row["timestamp"] >= first]
 
     def log_applied(self, **entry) -> None:
         """Record an operator change that has already taken effect.

@@ -341,16 +341,16 @@ export async function renderIMessage(container, api) {
       await load();
     }, status.approvals ? 'iMessage approvals off.' : 'iMessage approvals on.'));
     approvalToggle.setAttribute('aria-pressed', String(status.approvals === true));
-    const summaryToggle = button('Text me when jobs finish', status.summaries ? 'primary' : '', () => run([summaryToggle], async () => {
+    const summaryToggle = button('Job and morning texts', status.summaries ? 'primary' : '', () => run([summaryToggle], async () => {
       await post(status.summaries ? 'imessage-summaries-disable' : 'imessage-summaries-enable');
       await load();
-    }, status.summaries ? 'Job summaries off.' : status.enabled ? 'Job summaries on.' : 'Job summaries on. They are sent once you enable iMessage.'));
+    }, status.summaries ? 'Job and morning texts off.' : status.enabled ? 'Job and morning texts on.' : 'Job and morning texts on. They are sent once you enable iMessage.'));
     summaryToggle.setAttribute('aria-pressed', String(status.summaries === true));
     actions.append(toggle, approvalToggle, summaryToggle, unpairOpen);
     card.append(actions);
     card.append(element('p', 'When on, a text gets a code only if the request is shown in full. Reply "approve CODE" or "deny CODE". Anything else must be approved in the dashboard.', 'hint'));
 
-    card.append(element('p', 'Job summaries: one text when your jobs finish, between 8 in the morning and 10 at night. Jobs that finish overnight arrive together in the morning. You can answer an agent’s question by replying with its code.', 'hint'));
+    card.append(element('p', 'Job and morning texts: one text when your jobs finish, between 8 in the morning and 10 at night. The first one of a day also says what your agents did overnight and what waits for you. It comes only if there is something to tell. You can answer an agent’s question by replying with its code.', 'hint'));
 
     // In-page confirmation before unpairing; the trigger hides while it is open.
     const confirm = element('div', undefined, 'imessage-confirm');

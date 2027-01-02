@@ -79,7 +79,7 @@ You can also answer from the [summary text](#one-text). Reply with the code besi
 answer 3fa9c1 Keep the old name
 ```
 
-`/agent answer 3fa9c1 …` works too. AgentGate replies with the title of the job it saved the answer for. A question gets a code only if the text shows it and the agent's suggestion exactly as written. A long one, or one with a web address or line breaks, has to be answered on the Jobs page. An answer counts only if **Text me when jobs finish** was on when you sent it. Anyone who can send from your Apple ID into that chat can answer.
+`/agent answer 3fa9c1 …` works too. AgentGate replies with the title of the job it saved the answer for. A question gets a code only if the text shows it and the agent's suggestion exactly as written. A long one, or one with a web address or line breaks, has to be answered on the Jobs page. An answer counts only if **Job and morning texts** was on when you sent it. Anyone who can send from your Apple ID into that chat can answer.
 
 ## Requests that wait
 
@@ -97,15 +97,34 @@ An ordinary request runs out after a few minutes, so one made at night is refuse
 
 ## One text
 
-With [iMessage](imessage.md) set up, turn on **Text me when jobs finish** in the iMessage view. It is off until you do.
+With [iMessage](imessage.md) set up, turn on **Job and morning texts** in the iMessage view. It is off until you do.
 
 - Jobs that finish around the same time come in one text. It waits for jobs that are still going, but for no more than an hour.
 - Texts go out between 8 in the morning and 10 at night on this Mac's clock, so a night's work arrives at 8.
 - Each text is attempted once. If sending fails, see the Jobs page.
 - It holds the job titles, what AgentGate found, how many requests wait for your approval and up to 3 open questions for each job, with what the agent would do. An agent's words are in quotes, shortened, and without links: a web address in them is taken out or broken up, so `example.com` comes as `example .com`.
 
+### In the morning
+
+The first text of a day goes out from 8 in the morning, and also tells you about the night:
+
+```text
+AgentGate: good morning.
+2 jobs finished, 1 still going.
+Waiting for your approval: 3 requests.
+Ran out without your answer: 1 request.
+Done by your agents: 2 emails sent, 1 calendar change.
+```
+
+Below that come questions from jobs that are not in this text, if they were asked since 8 the morning before, and then the finished jobs as usual.
+
+- It comes only if there is something to tell. Jobs that are still going and older questions are counted, but are no reason for a text.
+- What agents did comes from AgentGate's own activity log since 10 the evening before, not from their reports: emails sent, GitHub issues and comments posted, calendar changes, requests nobody answered and changes that may or may not have worked. What you did in the app yourself is left out, and so is what agents read and what they did through [linked APIs](api-keys.md).
+- It waits for finished jobs in the same way as any other text. If it cannot go out before noon, for example because the computer was asleep, that day has none.
+- There is none on the day you turn the texts on.
+
 Requests that need your approval still come one by one. Those made without `jobs.request` still run out as before.
 
 ## What is kept
 
-Jobs, questions, answers, the results of requests and your list of projects are in `jobs.sqlite3`, a private file next to your agent identities. The last 200 finished jobs are kept, and older ones that still have an open question or a request that waits. Removing one from the list deletes it, and does not stop the agent. The audit log records that a job started, asked, left a request or finished, never the text. The change itself is recorded as usual.
+Jobs, questions, answers, the results of requests, the day of the last morning text and your list of projects are in `jobs.sqlite3`, a private file next to your agent identities. The last 200 finished jobs are kept, and older ones that still have an open question or a request that waits. Removing one from the list deletes it, and does not stop the agent. The audit log records that a job started, asked, left a request or finished, never the text. The change itself is recorded as usual.

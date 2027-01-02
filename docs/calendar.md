@@ -27,7 +27,7 @@ The app looks for the client file at `GMAIL_CLIENT_PATH`, or `oauth-client.json`
 
 Times are RFC 3339 with an offset, such as `2026-11-20T09:00:00-05:00` or `2026-11-20T14:00:00Z`. For an all-day event, give `start` and `end` as `YYYY-MM-DD`. The end date is exclusive, so a one-day event on 20 November ends on `2026-11-21`. `time_zone` is optional and takes an IANA name such as `America/New_York`. An event can last at most 31 days.
 
-Results contain only the fields an agent needs: ID, status, title, location, link, times, organizer and attendee responses. Descriptions are cut to 2,000 characters. Conference details and other metadata are left out.
+Results contain only the fields an agent needs: ID, status, title, location, link, times, organizer and attendee responses. Descriptions are cut to 2,000 characters. Conference details and other metadata are left out. The result of creating an event leaves out the organizer if that is your own account.
 
 ## Event creation
 

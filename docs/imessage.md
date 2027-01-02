@@ -199,14 +199,14 @@ These are the iMessage view controls:
 - **Start pairing** and **Cancel pairing**: create or cancel a pairing code.
 - **Enable iMessage** and **Disable iMessage**: turn the command loop on or off. Disabling keeps the pairing.
 - **Approve from iMessage**: announce pending approvals by text and accept replies.
-- **Text me when jobs finish**: send [one text](jobs.md#one-text) when jobs finish, and accept [answers](jobs.md#questions) to the questions in it. Off after pairing and after unpairing.
+- **Job and morning texts**: send [one text](jobs.md#one-text) when jobs finish and [each morning](jobs.md#in-the-morning) that there is something to tell, and accept [answers](jobs.md#questions) to the questions in it. Off after pairing and after unpairing.
 - **Unpair…**, then **Unpair**: stop answering and turn approvals and job texts off. **Keep paired** cancels. Pending requests stay in the dashboard.
 - **Reset style**: clears the learned texting style. It appears only after some style has been learned.
 
 ## Privacy
 
 - Only messages in your paired self-chat are processed. The bridge subscribes to that chat only, and other messages are dropped before the command loop sees them. During pairing, AgentGate reads metadata for up to 25 chats the helper lists, and reads up to 10 messages only from one-to-one self-chats.
-- Replies and approval texts are ordinary messages in your self-chat. They stay in Messages history, and if Messages in iCloud is on, they sync to your other Apple devices. Replies can quote email senders, subjects, and bodies, and approval texts show email details. Job texts show job titles and open questions. To remove them, delete the conversation in Messages.
+- Replies and approval texts are ordinary messages in your self-chat. They stay in Messages history, and if Messages in iCloud is on, they sync to your other Apple devices. Replies can quote email senders, subjects, and bodies, and approval texts show email details. Job texts show job titles and open questions, and in the morning how many things agents did. To remove them, delete the conversation in Messages.
 - The iMessage code logs only a fixed reason code when iMessage stops working or recovers, never message content. The ledger stores keyed HMAC digests of message identifiers, plus timestamps and outcomes, not text. The audit log records the agent, a label such as `imessage:gmail_search`, and the decision. Approvals by text are audited as agent `operator` with policy `imessage-approval`.
 - The texting style keeps counts such as message length and capitalization, never message text.
 - Conversation memory is kept only in memory. Disabling or stopping iMessage clears it.

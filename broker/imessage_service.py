@@ -817,11 +817,11 @@ class IMessageService:
                     answers.put_nowait((message_id, date, code, words))  # the jobs file may be busy, and an approval must not wait for it
                 continue
             if plain is not None and approval is None and answer is None and plain[3].strip() and self._ledger.surely_owners(plain[3], plain[2]):
-                if not self._agent_active(agent_id):
-                    raise _Halt(ERR_REVOKED)
                 message_id, rowid, date, words = plain
                 claim = partial(self._ledger.claim, str(chat_id), message_id, date, rowid, database_id=identity)
                 if self._texted is not None and self._texted.stops(words) and self._fresh(date):
+                    if not self._agent_active(agent_id):
+                        raise _Halt(ERR_REVOKED)
                     if claim():
                         stops.put_nowait((message_id, date, words, True))
                 else:  # what it means can depend on the texts before it, so that is for its turn
@@ -918,7 +918,11 @@ class IMessageService:
                 if self._texted is None or not self._texted.awaits_question(request):
                     break
                 await asyncio.sleep(QUESTION_SECONDS / QUESTION_TRIES)
-            if not (self._plainly_asked(request, sent) and claim()):
+            if not self._plainly_asked(request, sent):  # before anything that can fail, as a note must not do harm
+                return
+            if not self._agent_active(agent_id):
+                raise _Halt(ERR_REVOKED)
+            if not claim():
                 return
         verdict = 'accept' if self._texted is not None and self._texted.stops(request) else self._limiter.admit(self._clock())
         if verdict != 'accept':

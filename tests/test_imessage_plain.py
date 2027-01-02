@@ -290,3 +290,34 @@ async def test_the_owner_hears_when_the_question_never_appears(tmp_path, registr
         text('go')
         await wait_until(lambda: len(world.sent) == 2)
         assert world.sent[1][1] == NOT_SEEN and not builder.started
+
+
+def test_old_digests_are_deleted_at_the_start(tmp_path):
+    clock, registry = Clock(), AgentRegistry(tmp_path / 'agents.sqlite3')  # noqa: F811
+    ledger = MessageLedger(registry, clock)
+    ledger.save_sent(ledger.note_sent('hello'))
+
+    def kept():
+        with contextlib.closing(ledger._sent_file._connect()) as conn:
+            return conn.execute('SELECT COUNT(*) FROM imessage_sent').fetchone()[0]
+    assert kept() == 2
+    clock.advance(31 * 24 * 60 * 60)
+    MessageLedger(registry, clock)
+    assert kept() == 1  # since when it keeps track
+
+
+async def test_a_note_cannot_turn_imessage_off(tmp_path, registry, monkeypatch):  # noqa: F811
+    async with chatting(tmp_path, registry) as (text, world, _clock, _model, _builder, service):
+        active, asked = service._agent_active, []
+        monkeypatch.setattr(service, '_agent_active', lambda agent: (asked.append(agent), False)[1])
+        text('milk and eggs')
+        await asyncio.sleep(0.1)
+        assert not asked
+        monkeypatch.setattr(service, '_agent_active', active)
+        await settled(text, world)
+        text('fix NotchPill')
+        await wait_until(lambda: len(world.sent) == 2)
+        monkeypatch.setattr(service, '_agent_active', lambda _agent: False)
+        text('go')  # a request of a removed agent still ends it
+        await wait_until(lambda: not service.status()['enabled'])
+        assert len(world.sent) == 2

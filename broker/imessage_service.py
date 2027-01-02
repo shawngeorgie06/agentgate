@@ -18,6 +18,7 @@ from functools import partial
 from pathlib import Path
 
 from broker.apple_model import AppleModel
+from broker.brief import Night
 from broker.imessage_agent import MessageAgent, asks_for_draft
 from broker.imessage_approval_text import announcement
 from broker.imessage_bridge import MessagesBridge, MessagesBridgeError, is_self_chat, verify_helper
@@ -1076,7 +1077,8 @@ class IMessageService:
         """The text to send now, with its jobs marked as told."""
         job_ids = None
         try:
-            due = await _to_the_end(self._jobs.next_summary)
+            night = (None, self._night()) if self._jobs.brief_day() else ()
+            due = await _to_the_end(self._jobs.next_summary, *night)
             if due is None or not self._may_summarize():
                 return None
             job_ids, text = due
@@ -1089,10 +1091,14 @@ class IMessageService:
             if job_ids is not None:  # stopped before it was sent, so these jobs are still to be told
                 await _to_the_end(self._jobs.not_told, job_ids)
             raise
-        if self._may_summarize() and self._jobs.daytime():
-            return text
-        await _to_the_end(self._jobs.not_told, job_ids)  # turned off, a request came or night fell while it was saved
+        if self._may_summarize() and self._jobs.on_time(job_ids):
+            return text or None  # a morning with nothing to tell
+        await _to_the_end(self._jobs.not_told, job_ids)  # turned off, a request came, or night fell or the morning ended while it was saved
         return None
+
+    def _night(self):
+        waiting = self._approvals.waiting() if self._approvals is not None else []
+        return Night(sum(request.agent != 'operator' for request in waiting), self._audit)
 
     def _may_summarize(self):
         return self._summaries_on() and not self._turning_off and not (self._approvals_on() and self._unannounced())

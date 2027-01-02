@@ -42,7 +42,7 @@ const OPERATOR = {
   'temporary-access': 'Changed temporary access',
   'connection:gmail': 'Gmail connection', 'connection:github': 'GitHub connection', 'connection:calendar': 'Google Calendar connection',
   'imessage:approvals-enable': 'Turned on approving by text', 'imessage:approvals-disable': 'Turned off approving by text',
-  'imessage:summaries-enable': 'Turned on job summaries by text', 'imessage:summaries-disable': 'Turned off job summaries by text',
+  'imessage:summaries-enable': 'Turned on job and morning texts', 'imessage:summaries-disable': 'Turned off job and morning texts',
   'job:answer': 'Answered a question about a job', 'job:remove': 'Removed a job from the list',
 };
 // Agents name what they ask for freely, so only the operator's own changes are put in these words.

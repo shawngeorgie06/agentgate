@@ -2358,6 +2358,33 @@ async def test_a_summary_and_a_request_never_hold_each_other_up_or_cut_each_othe
     await service.stop()
 
 
+@pytest.mark.parametrize('news', [True, False])
+async def test_the_morning_brief_is_texted_once_and_only_with_news(tmp_path, registry, monkeypatch, news):
+    from broker.jobs import Jobs
+    texts_any_time(monkeypatch)
+    monkeypatch.setattr('broker.jobs.BRIEF_UNTIL', 24)
+    monkeypatch.setattr('broker.jobs.LAST_HOUR', 23)
+    world, clock = FakeWorld(), Clock()
+    jobs, queue = Jobs(registry, clock), ApprovalQueue()
+    service = make_service(tmp_path, world, clock, registry=registry, approvals=queue, jobs=jobs)
+    await pair(service, world)
+    await service.enable_summaries()
+    clock.now += dt.timedelta(days=1)
+    waiting = [await submit(queue, agent='operator'), *([await submit(queue)] if news else [])]
+    sent = []
+
+    class Bridge:
+        async def send_text(self, text):
+            sent.append(text)
+    for _ in range(2):
+        await service._send_summary(Bridge())
+    assert len(sent) == int(news) and all('Waiting for your approval: 1 request.' in text for text in sent)
+    assert jobs.brief_day() is None
+    for task in waiting:
+        task.cancel()
+    await service.stop()
+
+
 async def summary_being_marked(tmp_path, registry, monkeypatch):
     """A service whose summary is stopped just while its jobs are being marked, and what lets it go on."""
     from broker.jobs import Jobs

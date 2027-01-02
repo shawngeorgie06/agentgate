@@ -17,6 +17,7 @@ import sys
 import threading
 
 from broker.agent_registry import AgentRegistry
+from broker.brief import at, count
 from broker.imessage_wording import _LINK, one_line
 
 MAX_WORKING = 20
@@ -45,6 +46,8 @@ STOP_CHECKING = dt.timedelta(hours=6)
 WAIT_FOR_OTHERS = dt.timedelta(hours=1)
 FIRST_HOUR, LAST_HOUR = 8, 22  # texts go out from 8 in the morning until 10 at night, on this computer's clock
 SUMMARY_JOBS = 8
+BRIEF_UNTIL = 12  # the first text of a day also tells about the night, if it can go out before this hour
+BRIEF = 'brief:'  # with a date, it stands among the jobs of a text for that day's brief
 
 
 async def to_the_end(work):
@@ -133,6 +136,9 @@ class Jobs:
                          (_stamp(self.clock()), json.dumps({'ok': False, 'reason': STOPPED})))
             conn.execute('CREATE TABLE IF NOT EXISTS job_texts (only_row INTEGER PRIMARY KEY CHECK (only_row=1), chat_id INTEGER, since TEXT)')
             row = conn.execute('SELECT chat_id, since FROM job_texts').fetchone()
+            conn.execute('CREATE TABLE IF NOT EXISTS job_brief (day TEXT PRIMARY KEY)')
+            # Days that had their brief. All of them, so that a clock that is set back brings none again.
+            self._briefed = {row['day'] for row in conn.execute('SELECT day FROM job_brief')}
             conn.execute('CREATE TABLE IF NOT EXISTS job_projects (repo TEXT PRIMARY KEY COLLATE NOCASE)')
             self.projects = self._projects(conn)  # GitHub repositories that a texted job may be about
             # Kept in memory, because the app asks every second or two and may never wait for the file.
@@ -366,25 +372,55 @@ class Jobs:
     def daytime(self, zone=None) -> bool:
         return daytime(self.clock(), zone)
 
-    def next_summary(self, zone=None) -> tuple[list[str], str] | None:
-        """The text that is due now, with the jobs in it. Call ``mark_told`` just before sending it."""
+    def brief_day(self, zone=None) -> dt.date | None:
+        """Today, if its brief is still to come. There is none on the day that texts were turned on."""
+        local = self.clock().astimezone(zone)
+        today = local.date()
+        if not FIRST_HOUR <= local.hour < BRIEF_UNTIL or self.texts_since is None or self.texts_since >= at(today, FIRST_HOUR, zone):
+            return None
+        return today if today.isoformat() not in self._briefed or BRIEF + today.isoformat() in self._not_told else None
+
+    def on_time(self, job_ids: list[str], zone=None) -> bool:
+        """Whether a text with these in it may still go out: the computer may have slept since it was prepared."""
+        local = self.clock().astimezone(zone)
+        days = [item.removeprefix(BRIEF) for item in job_ids if item.startswith(BRIEF)]
+        return self.daytime(zone) and all(day == local.date().isoformat() and local.hour < BRIEF_UNTIL for day in days)
+
+    def next_summary(self, zone=None, night=None) -> tuple[list[str], str] | None:
+        """The text that is due now, with the jobs in it. Call ``mark_told`` just before sending it.
+
+        With ``night``, the first one of a day is the morning brief. Its text is empty if there is nothing to tell.
+        """
         now = self.clock()
         if not self.daytime(zone):
             return None
+        day = self.brief_day(zone) if night is not None else None
         with self._open(write=False) as conn:
             rows = [row for row in conn.execute("SELECT * FROM jobs WHERE status!='working' ORDER BY finished_at, rowid")
                     if not row['told'] or row['id'] in self._not_told]
-            if not rows:
+            if not rows and day is None:
                 return None
             working = conn.execute("SELECT COUNT(*) FROM jobs WHERE status='working'").fetchone()[0]
-            waited = now - _when(rows[0]['finished_at']) >= WAIT_FOR_OTHERS
+            waited = not rows or now - _when(rows[0]['finished_at']) >= WAIT_FOR_OTHERS
             if not waited and (working or any(row['pending'] for row in rows)):
                 return None
-            return [row['id'] for row in rows], summary([self._job(conn, row) for row in rows], working)
+            told, jobs = [row['id'] for row in rows], [self._job(conn, row) for row in rows]
+            if day is None:
+                return told, summary(jobs, working)
+            asked = [self._job(conn, row) for row in conn.execute("""SELECT * FROM jobs WHERE id IN
+                (SELECT job_id FROM job_questions WHERE answer IS NULL) ORDER BY started_at, rowid""") if row['id'] not in told]
+        yesterday = day - dt.timedelta(days=1)
+        return [*told, BRIEF + day.isoformat()], brief(jobs, working, night.lines(at(yesterday, LAST_HOUR, zone)),
+                                                       asked, _stamp(at(yesterday, FIRST_HOUR, zone)))
 
     def mark_told(self, job_ids: list[str]) -> None:
         with self._open() as conn:
             conn.executemany('UPDATE jobs SET told=1 WHERE id=?', [(job_id,) for job_id in job_ids])
+            day = next((item.removeprefix(BRIEF) for item in job_ids if item.startswith(BRIEF)), None)
+            if day is not None:
+                conn.execute('INSERT OR IGNORE INTO job_brief VALUES (?)', (day,))
+        if day is not None:
+            self._briefed.add(day)
         self._not_told.difference_update(job_ids)
 
     def not_told(self, job_ids: list[str]) -> None:
@@ -393,6 +429,7 @@ class Jobs:
         try:
             with self._open() as conn:
                 conn.executemany('UPDATE jobs SET told=0 WHERE id=?', [(job_id,) for job_id in job_ids])
+                conn.executemany('DELETE FROM job_brief WHERE day=?', [(item.removeprefix(BRIEF),) for item in job_ids])
         except (sqlite3.Error, ValueError):
             pass
 
@@ -451,9 +488,40 @@ def _ask(question: dict) -> list[str]:
     return [*lines, f'Reply "answer {answer_code(question["id"])}" and your answer.' if whole else 'Shown in part. Answer it in AgentGate → Jobs.']
 
 
+def _finished(jobs: list[dict], working: int) -> str:
+    return f'{count(len(jobs), "job")} finished{f", {working} still going" if working else ""}.'
+
+
 def summary(jobs: list[dict], working: int = 0) -> str:
-    count = f'{len(jobs)} job{"" if len(jobs) == 1 else "s"}'
-    lines = [f'AgentGate: {count} finished{f", {working} still going" if working else ""}.']
+    return _whole([f'AgentGate: {_finished(jobs, working)}', *_reports(jobs)])
+
+
+def brief(jobs: list[dict], working: int, night: list[str], asked: list[dict], news_since: str) -> str:
+    """``asked``: other jobs with open questions. Ones from before ``news_since`` are counted, but are no reason for a text."""
+    new = [(job, question) for job in asked for question in job['questions'] if question['answer'] is None and question['asked_at'] >= news_since]
+    older = sum(question['answer'] is None for job in asked for question in job['questions']) - len(new)
+    if not jobs and not night and not new:
+        return ''
+    lines = ['AgentGate: good morning.']
+    if jobs:
+        lines.append(_finished(jobs, working))
+    elif working:
+        lines.append(f'{count(working, "job")} still going.')
+    lines += night
+    if new:
+        lines.append(f'New questions for you from other jobs: {len(new)}.')
+    if older:
+        lines.append(f'Older questions for you: {older}. They are in Jobs.')
+    lines += _reports(jobs)  # before the questions: a long text is cut at its end, and the questions stay in Jobs
+    for job, question in new[:3]:
+        lines += ['', f'{quoted(job["title"], 80)}, from {_no_links(one_line(job["agent"], 40))}:', *_ask(question)]
+    if len(new) > 3:
+        lines += ['', f'And {count(len(new) - 3, "more question")}.']
+    return _whole(lines, 3950)  # room for what stands above the jobs
+
+
+def _reports(jobs: list[dict]) -> list[str]:
+    lines = []
     for job in jobs[:SUMMARY_JOBS]:
         lines.append('')
         lines.append(f'{quoted(job["title"], 80)}: {_no_links(one_line(job["agent"], 40))} says it is {job["status"]}.')
@@ -468,9 +536,13 @@ def summary(jobs: list[dict], working: int = 0) -> str:
             lines.append(f'Waits for your approval: {waiting} request{"" if waiting == 1 else "s"}.')
     if len(jobs) > SUMMARY_JOBS:
         lines += ['', f'And {len(jobs) - SUMMARY_JOBS} more.']
-    lines += ['', 'See the rest in AgentGate → Jobs.']
+    return lines
+
+
+def _whole(lines: list[str], limit: int = 3500) -> str:
+    lines = [*lines, '', 'See the rest in AgentGate → Jobs.']
     text = '\n'.join(lines)
-    return text if len(text) <= 3500 else text[:3400].rsplit('\n', 1)[0] + '\n…\nSee the rest in AgentGate → Jobs.'
+    return text if len(text) <= limit else text[:limit - 100].rsplit('\n', 1)[0] + '\n…\nSee the rest in AgentGate → Jobs.'
 
 
 # --- looking for itself ------------------------------------------------------------

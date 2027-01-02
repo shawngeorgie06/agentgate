@@ -49,6 +49,14 @@ def _claimed(line: bytes) -> int | None:
         return None
 
 
+def _entry(line: bytes) -> dict | None:
+    try:
+        row = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    return row if isinstance(row, dict) and isinstance(row.get("timestamp"), str) else None
+
+
 def _missing(first: int, end: int, changed: set) -> str | None:
     """Which records up to ``end`` are gone, in words. A changed one is still there and was reported already."""
     gone, start = [], first
@@ -379,6 +387,26 @@ class AuditLogger:
                 if len(rows) >= limit:
                     break
         return rows
+
+    def since(self, when: datetime.datetime) -> list[dict]:
+        """Every readable entry from then on, oldest first. Reads whole files, so not for a page that asks often."""
+        first, streams, found = utc_text(when.astimezone(datetime.timezone.utc)), [], []
+        try:
+            with self._lock:  # only until the files are open: a new record must not wait for the reading
+                for path in (self._path, *map(self._older, range(1, KEEP + 1))):
+                    try:
+                        streams.append(open(path, "rb"))
+                    except FileNotFoundError:
+                        break
+            for number, stream in enumerate(streams):
+                rows = [row for row in map(_entry, stream) if row is not None and row["timestamp"] >= first]
+                found.append(rows)
+                if number and not rows:  # always one more than the newest: a clock that was set back leaves times out of order
+                    break
+        finally:
+            for stream in streams:
+                stream.close()
+        return [row for rows in reversed(found) for row in rows]
 
     def log_applied(self, **entry) -> None:
         """Record an operator change that has already taken effect.

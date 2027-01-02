@@ -693,6 +693,37 @@ async def test_without_the_access_the_map_shows_requests_but_no_access(tmp_path)
             task.cancel()
 
 
+async def test_access_is_never_shown_from_before_mail_or_a_sleep(tmp_path):
+    async with opened_app(tmp_path) as app:
+        page, agent = app.page, app.page.locator('.map-agent', has_text='local-agent')
+        await expect(agent).to_be_visible()
+        # In Mail, where the map is hidden, access is still asked for.
+        await page.click('nav[aria-label=Main] [data-view=inbox]')
+        app.broker.agent_registry.revoke('local-agent')
+        async with page.expect_response(lambda response: response.url.endswith('/api/access')) as asked:
+            pass
+        await (await asked.value).finished()
+        await page.wait_for_timeout(100)
+        held = asyncio.Event()
+
+        async def hold(route):
+            await held.wait()
+            await route.continue_()
+        await page.route('**/api/access', hold)
+        await page.click('[data-view=approvals]')
+        await expect(agent).to_have_count(0)
+        held.set()
+        await page.unroute_all(behavior='wait')
+    (tmp_path / 'second').mkdir()
+    async with opened_app(tmp_path / 'second') as app:
+        page, gate = app.page, app.page.locator('.map-agent')
+        await expect(gate).to_have_count(1)
+        await page.route('**/api/access', lambda route: asyncio.sleep(0))  # no answer
+        await page.evaluate('''() => { const now = Date.now; Date.now = () => now() + 3600000; document.dispatchEvent(new Event('visibilitychange')); }''')
+        assert await gate.count() == 0
+        await page.unroute_all(behavior='ignoreErrors')
+
+
 async def test_a_revoked_agent_leaves_the_map(tmp_path):
     async with opened_app(tmp_path) as app:
         await expect(app.page.locator('.map-agent')).to_have_count(1)
@@ -1430,7 +1461,8 @@ async def test_in_3d_a_movement_ends_and_never_delays_access_that_went_away(tmp_
             const real = HTMLCanvasElement.prototype.getContext;
             HTMLCanvasElement.prototype.getContext = function (kind, options) { return real.call(this, kind, {...options, failIfMajorPerformanceCaveat: false}); };
             const {createWorld} = await import('/app/world.js'), canvas = document.createElement('canvas'); document.body.append(canvas);
-            const world = createWorld(canvas, {colors: {0: '#0a9a5c'}, dark: false, still: () => false, onFrame() {}, onLost() {}});
+            let quiet = false, frames = 0;
+            const world = createWorld(canvas, {colors: {0: '#0a9a5c'}, dark: false, still: () => quiet, onFrame() { frames++; }, onLost() {}});
             const plan = (open, ids) => ({rows: [{id: 'a', color: '0'}], ends: [{id: 'gmail'}],
                 lanes: [...(open ? [{key: 'open', agent: 'a', ends: ['gmail'], open: true}] : []), ...(ids.length ? [{key: 'ask', agent: 'a', ends: ['gmail'], open: false}] : [])],
                 waiting: ids.map((id, place) => ({id, lane: 'ask', end: 'gmail', color: '0', place}))});
@@ -1444,5 +1476,10 @@ async def test_in_3d_a_movement_ends_and_never_delays_access_that_went_away(tmp_
             await new Promise(done => setTimeout(done, 100)); out.push(!world.doorAt('ask'), !!world.doorAt('open'));
             world.use('open', 'gmail', '0'); world.set(plan(false, []), true);
             out.push(!world.moving, !world.doorAt('open'));
+            // Turning on reduced motion ends a movement at once. What is at rest is not drawn over and over.
+            const pause = time => new Promise(done => setTimeout(done, time));
+            world.set(plan(true, []), true); world.use('open', 'gmail', '0'); await pause(100); out.push(world.moving);
+            quiet = true; await pause(300); out.push(!world.moving);
+            await pause(500); frames = 0; world.wake(); await pause(700); out.push(frames > 0 && frames < 8);
             return out;
-        }""") == [True] * 8
+        }""") == [True] * 11

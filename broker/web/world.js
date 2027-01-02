@@ -225,7 +225,7 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
   let raf = 0, last = 0, awake = 0;
   // Nobody sees a canvas that is hidden or was replaced by the flat map.
   const seeable = () => !document.hidden && canvas.clientWidth > 0;
-  function wake(seconds = 1.5) { awake = Math.max(awake, seconds); if (!raf && seeable()) { last = performance.now(); raf = requestAnimationFrame(frame); } }
+  function wake(seconds = .05) { awake = Math.max(awake, seconds); if (!raf && seeable()) { last = performance.now(); raf = requestAnimationFrame(frame); } }
   function frame(now) {
     raf = 0; if (!seeable()) return;
     const passed = Math.max(0, now - last) / 1000, dt = Math.min(passed, .05); last = now; awake -= passed;
@@ -233,9 +233,19 @@ export function createWorld(canvas, {colors, dark, still, onFrame, onLost}) {
     renderer.render(scene, camera); onFrame();
     if (awake > 0) raf = requestAnimationFrame(frame);
   }
+  // Reduced motion may be turned on while something moves: then everything is where it belongs at once.
+  function rest() {
+    for (const item of rolling) if (item.state !== 'wait') drop(item.marble);
+    rolling = rolling.filter(item => item.state === 'wait'); for (const item of rolling) { item.t = stopAt(item); item.v = item.hop = 0; }
+    for (const lane of lanes) lane.open = lane.want;
+    for (const [id, list] of Object.entries(parked)) {
+      for (const item of list) if (item.gone) drop(item.marble); else if (!item.still) { item.still = true; item.y = restAt(Math.hypot(item.x, item.z)); lie(item, ends.find(end => end.id === id)); }
+      parked[id] = list.filter(item => !item.gone);
+    }
+  }
   // One step in time. Returns whether anything still moves.
   function step(dt) {
-    let busy = false;
+    let busy = false; if (still()) rest();
     if (view && glide(dt)) busy = true;
     for (const lane of lanes) {
       const passing = rolling.some(item => item.lane === lane.key && item.state === 'through' && item.t < wayOf(item).gate + .13);

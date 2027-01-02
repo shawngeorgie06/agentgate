@@ -118,7 +118,7 @@ async function loadDrafts(pageToken = null) {
     }); card.append(button); list.append(card);
   }
 }
-let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessGeneration = 0, accessLoading = 0, accessTimer = 0, waitingNow = [], lastUse = null, jobQuestions = 0;
+let selectedApproval = null, chosenAgent = null, access = {agents: [], services: [], known: null}, accessAt = 0, accessGeneration = 0, accessLoading = 0, accessTimer = 0, waitingNow = [], lastUse = null, jobQuestions = 0;
 let bring = null;  // the request the operator just chose, until it is on screen
 // Answering a request, removing an agent or opening a confirmation takes away the button that had the focus. Without this, a keyboard or
 // screen reader user would be back at the top of the page, so go to the heading of what is there now.
@@ -177,6 +177,8 @@ const map = createMap($('map'), {
 });
 const narrow = matchMedia('(max-width: 939px)');
 function updateMap() {
+  // Access is asked for every few seconds on every page, also in the background. After a sleep it may be from hours ago.
+  if (access.known && Date.now() - accessAt > 15000) access = {agents: [], services: [], known: false};
   // A problem with the drawing must never stop status checks or approvals.
   try { map.update({...access, waiting: waitingNow, mode: currentMode, current: activeView === 'approvals' ? pendingId : null, selected: chosenAgent,
     // On a small screen the request itself comes first.
@@ -194,8 +196,8 @@ function forgetAccess() { accessGeneration++; accessLoading = 0; stopWaiting(); 
 function stopWaiting() { clearTimeout(accessTimer); accessTimer = 0; }
 async function loadAccess() {
   // Without a good status check, nothing on the map may look current.
-  if (!token || !reachable || document.hidden || !($('map').clientWidth || ['agents', 'jobs'].includes(activeView))) return;
-  const generation = accessLoading = ++accessGeneration;
+  if (!token || !reachable) return;
+  const asked = Date.now(), generation = accessLoading = ++accessGeneration;
   // Counted from the first question without an answer: each page that opens asks again, with a timeout of its own.
   accessTimer ||= setTimeout(forgetAccess, 10000);
   try {
@@ -205,7 +207,7 @@ async function loadAccess() {
     // An account the owner added is a line's end of its own, after the main one of its service.
     const services = rest.services.flatMap(main => [main, ...accounts.filter(row => row.service === main.id)
       .map(row => ({id: `${row.service}.${row.name}`, label: serviceLabel(row.service, row.name), connected: row.connected}))]);
-    access = {...rest, services, known: true}; updateMap(); listAccess();
+    access = {...rest, services, known: true}; accessAt = asked; updateMap(); listAccess();
     const fresh = lastUse === null ? [] : used.filter(item => item.at > lastUse);
     lastUse = used[0]?.at || lastUse || '';
     fresh.some(item => map.used(item.agent, item.resource));  // the latest that the map can show
@@ -596,7 +598,7 @@ else {
   showView('approvals'); pollStatus();
   // Asks the services once whether the saved sign-ins still work. The map leads only to those that do.
   api('connections').then(loadAccess).catch(() => {});
-  document.addEventListener('visibilitychange', loadAccess);
+  document.addEventListener('visibilitychange', () => { updateMap(); loadAccess(); });
   notifications.label(); new Worker('/app/timer.js').onmessage = pollStatus;
 }
 function showLocked() { empty($('approval-card'), 'Locked.'); document.querySelectorAll('.nav-item').forEach(item => item.disabled = true); }

@@ -15,6 +15,7 @@ import socket
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import httpx2 as httpx
 import pytest
@@ -875,7 +876,47 @@ async def test_a_request_says_when_its_event_has_already_begun(tmp_path, start, 
         for extra in {'event': {'summary': 'Lunch', 'start': start, 'end': start}}, {'event_id': 'event12345', 'cancel_event': {'summary': 'Dinner', 'start': start, 'end': start}}:
             asked = asyncio.create_task(app.broker.approvals.submit('local-agent', 'calendar:write', 60, json.dumps({**common, **extra}), True))
             await expect(card.locator('h2')).to_contain_text('Lunch' if 'event' in extra else 'Dinner')
-            await expect(card.get_by_text('It has already begun')).to_have_count(int(begun))
+            await expect(card.get_by_text('It has already begun')).to_be_visible(visible=begun)
+            await card.get_by_role('button', name='Reject').click()
+            assert await asked is False
+
+
+async def test_an_open_request_says_so_once_its_event_begins(tmp_path):
+    async with opened_app(tmp_path) as app:
+        card, soon = app.page.locator('#approval-card'), (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=6)).isoformat()
+        asked = asyncio.create_task(app.broker.approvals.submit('local-agent', 'calendar:write', 60, json.dumps(
+            {'account': 'me@example.test', 'calendar_id': 'primary', 'event': {'summary': 'Lunch', 'start': {'dateTime': soon}, 'end': {'dateTime': soon}}}), True))
+        await expect(card.locator('h2')).to_contain_text('Lunch')
+        await expect(card.get_by_text('It has already begun')).to_be_hidden()
+        await card.locator('h2').evaluate('heading => { heading.dataset.same = "yes"; }')
+        await expect(card.get_by_text('It has already begun')).to_be_visible(timeout=12000)
+        await expect(card.locator('h2')).to_have_attribute('data-same', 'yes')  # not drawn again
+        await card.get_by_role('button', name='Reject').click()
+        assert await asked is False
+
+
+async def test_a_request_about_an_event_without_a_start_can_be_answered(tmp_path):
+    async with opened_app(tmp_path) as app:
+        card = app.page.locator('#approval-card')
+        asked = asyncio.create_task(app.broker.approvals.submit('local-agent', 'calendar:write', 60, json.dumps(
+            {'account': 'me@example.test', 'calendar_id': 'primary', 'event_id': 'event12345', 'cancel_event': {'summary': 'Dinner'}}), True))
+        await expect(card.locator('h2')).to_contain_text('Dinner')
+        await expect(card.get_by_text('It has already begun')).to_be_hidden()
+        await card.get_by_role('button', name='Approve cancelling').click()
+        assert await asked is True
+
+
+async def test_a_whole_day_begins_in_the_time_zone_of_the_event(tmp_path):
+    async with opened_app(tmp_path) as app:
+        card = app.page.locator('#approval-card')
+        # Kiritimati is a day ahead of Pago Pago, always.
+        for zone, begun in ('Pacific/Kiritimati', True), ('Pacific/Pago_Pago', False):
+            day = datetime.datetime.now(ZoneInfo('Pacific/Kiritimati')).date().isoformat()
+            start = {'date': day, 'timeZone': zone}
+            asked = asyncio.create_task(app.broker.approvals.submit('local-agent', 'calendar:write', 60, json.dumps(
+                {'account': 'me@example.test', 'calendar_id': 'primary', 'event': {'summary': zone, 'start': start, 'end': start}}), True))
+            await expect(card.locator('h2')).to_contain_text(zone)
+            await expect(card.get_by_text('It has already begun')).to_be_visible(visible=begun)
             await card.get_by_role('button', name='Reject').click()
             assert await asked is False
 

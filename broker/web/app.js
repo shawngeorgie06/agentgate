@@ -196,6 +196,7 @@ function updateMap() {
   catch (e) { console.error(e); }
   const left = $('time-left'), item = waitingNow.find(row => row.id === pendingId);
   if (left && item) left.textContent = timeLeft(item.expires_at);
+  noteStarted();
   for (const asker of document.querySelectorAll('.asker b:first-child')) asker.className = 'agent-' + colorOf(access.agents, asker.textContent);
 }
 narrow.addEventListener('change', updateMap); addEventListener('resize', updateMap);
@@ -309,9 +310,18 @@ function eventTime(value, ending) {
     ...(at.getSeconds() ? {second: '2-digit'} : {}), ...(zone ? {timeZone: value.timeZone} : {})};
   try { return at.toLocaleString(undefined, parts) + zone; } catch (_) { return String(value.dateTime) + zone; }  // a zone this browser does not know
 }
-// A request can wait for hours, and its event does not.
+// A request can wait for hours, and its event does not. Looked at again with every status check, as the card may stay open that long.
+let noteStarted = () => {};
 function whenStarted(card, start) {
-  if (new Date(start.dateTime || start.date + 'T00:00') < Date.now()) detail(card, 'Note', 'It has already begun, or is over.');
+  detail(card, 'Note', 'It has already begun, or is over.');
+  const note = [...card.children].slice(-2);
+  noteStarted = () => { const begun = hasBegun(start); for (const part of note) part.hidden = !begun; };
+  noteStarted();
+}
+function hasBegun(start) {
+  if (!start?.date) return new Date(start?.dateTime) < Date.now();  // false if there is no time, or none that can be read
+  const today = timeZone => { const now = {}; for (const {type, value} of new Intl.DateTimeFormat('en-US', {timeZone, year: 'numeric', month: '2-digit', day: '2-digit'}).formatToParts()) now[type] = value; return `${now.year}-${now.month}-${now.day}`; };
+  try { return start.date <= today(start.timeZone || undefined); } catch (_) { return start.date <= today(); }  // a zone this browser does not know
 }
 // Everything about the event that is there now and, beside it, everything that would be sent.
 const ANSWERS = {accepted: 'Yes', declined: 'No', tentative: 'Maybe'};
@@ -372,7 +382,7 @@ function renderApproval(pending, waiting = []) {
   redraw = false;
   const replaced = pendingId && pending && waiting.length && pending.id !== selectedApproval, other = (pending?.id || null) !== pendingId;
   pendingId = pending?.id || null;
-  const target = $('approval-card'); target.replaceChildren();
+  const target = $('approval-card'); target.replaceChildren(); noteStarted = () => {};
   if (!pending) { empty(target, 'All clear. A request that needs your OK will appear here.'); return; }
   const base = parse(pending.credential).base, isSend = base === 'gmail:send';
   const isPolicyChange = typeof pending.credential === 'string' && isRule(pending.credential);

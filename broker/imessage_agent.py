@@ -78,6 +78,12 @@ def _bounded(value, limit: int) -> str:
     return value[:limit] if isinstance(value, str) else ''
 
 
+def as_seen(text) -> str:
+    """What the assistant sees of a text. A longer one is not cut inside a word, which could make another word of it."""
+    seen = _bounded(text, PROMPT_LIMIT)
+    return re.sub(r'(?<=\W)\w+$', '', seen) if seen != text and re.match(r'\w', text[PROMPT_LIMIT:]) else seen
+
+
 def _active(identity_guard) -> bool:
     if not callable(identity_guard):
         return False
@@ -171,7 +177,7 @@ class MessageAgent:
     async def _run(self, agent_name, identity_guard, prompt, history, style):
         # Only a text seen in full can be recognised as exactly one plain request.
         whole = isinstance(prompt, str) and len(prompt) <= PROMPT_LIMIT
-        prompt = _bounded(prompt, PROMPT_LIMIT)
+        prompt = as_seen(prompt) if isinstance(prompt, str) else ''
         history = _bounded(history, HISTORY_LIMIT)
         style = _bounded(style, STYLE_LIMIT)
         now = self._clock()
@@ -184,8 +190,8 @@ class MessageAgent:
                 return INACTIVE_MESSAGE, 'denied', 'gmail_reply_draft'
             self._draft = _PendingDraft(agent_name)
             self.doing = 'gmail_reply_draft'
-            return (*await self._draft_turn(agent_name, identity_guard, prompt, now), 'gmail_reply_draft')
-        if draft is not None and DRAFT_CANCEL.fullmatch(prompt):
+            return (*await self._draft_turn(agent_name, identity_guard, prompt, now, whole), 'gmail_reply_draft')
+        if draft is not None and whole and DRAFT_CANCEL.fullmatch(prompt):
             self._draft = None
             return DRAFT_CANCELLED, 'completed', 'gmail_reply_draft'
         # The user's own words settle a plain question, so it does not wait for the model.
@@ -205,7 +211,7 @@ class MessageAgent:
         if draft is not None:
             if action not in OTHER_REQUESTS[draft.stage] and not OTHER_REQUEST.match(prompt):
                 self.doing = 'gmail_reply_draft'
-                return (*await self._draft_turn(agent_name, identity_guard, prompt, now), 'gmail_reply_draft')
+                return (*await self._draft_turn(agent_name, identity_guard, prompt, now, whole), 'gmail_reply_draft')
             text, decision, action = await self._answer(agent_name, identity_guard, prompt, history, style, plan)
             # The draft stepped aside for this text, so say that it is still waiting.
             waiting = self._draft is draft and self._clock() < draft.expires and _active(identity_guard)
@@ -251,14 +257,14 @@ class MessageAgent:
             return MODEL_FAILED_MESSAGE, 'failed', action
         return _clean_reply(answer), 'completed', action
 
-    async def _draft_turn(self, agent, guard, prompt, now):
+    async def _draft_turn(self, agent, guard, prompt, now, whole):
         """Advance the pending draft with one text from the user."""
         draft = self._draft
         draft.expires = now + DRAFT_TTL
         message = None
         try:
             if draft.stage == 'confirm':
-                if DRAFT_YES.fullmatch(prompt):
+                if whole and DRAFT_YES.fullmatch(prompt):
                     draft.message_id, draft.candidate, draft.stage = draft.candidate, None, 'content'
                 else:
                     draft.candidate, draft.stage = None, 'email'

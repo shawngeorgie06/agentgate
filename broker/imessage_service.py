@@ -18,7 +18,7 @@ from functools import partial
 from pathlib import Path
 
 from broker.apple_model import AppleModel
-from broker.imessage_agent import PROMPT_LIMIT, MessageAgent
+from broker.imessage_agent import PROMPT_LIMIT, MessageAgent, as_seen
 from broker.imessage_approval_text import announcement
 from broker.imessage_bridge import MessagesBridge, MessagesBridgeError, is_self_chat, verify_helper
 from broker.imessage_commands import HOURLY_APPROVALS, CommandLimiter, Conversation, RecentIds, parse_answer, parse_approval, parse_command, parse_plain, visible_text
@@ -959,7 +959,7 @@ class IMessageService:
             raise
         ready.set()
         await working  # one that is being sent goes out before the answer
-        if DRAFT_COMMAND.match(request[:PROMPT_LIMIT].strip()) or not self._agent.drafting():  # as the assistant reads it
+        if DRAFT_COMMAND.match(as_seen(request).strip()) or not self._agent.drafting():  # as the assistant reads it
             self._draft_since = sent if self._agent.drafting() else None
         if await self._answer_command(bridge, message_id, reply):
             self._conversation.add(request, self._agent.history_note or reply, self._clock())

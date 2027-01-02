@@ -22,12 +22,12 @@ A text is a job when it names one of those projects and is not a question, a loo
 
 What holds for every texted job:
 
-- **It uses your Claude subscription and Sonnet.** No API key is passed on, so nothing is billed separately by way of one. If you are not signed in, the job says so and does not start. If your plan's limit is reached, it stops. If Claude Code reports that it used another model, the job counts as unfinished.
+- **It uses your Claude subscription and Sonnet.** No API key is passed on, so nothing is billed separately by way of one. If you are not signed in, the job says so and does not start. If your plan's limit is reached, it stops. If Claude Code reports that it used another model, the job ends and nothing is sent.
 - **It works on a fresh copy of the project,** not in your own folder, for up to 90 minutes. The copy is deleted at the end, and what still runs in it is ended. Jobs run one after another, and at most 5 wait. Removing a project stops its jobs. The report says if a branch may be on GitHub already.
 - **Claude Code runs in its own [sandbox](https://code.claude.com/docs/en/sandboxing.md).** It is set to change only the copy, to read nothing else in your home folder and to reach only the npm and PyPI package registries. Node.js from nvm can be read too. A Swift project may also write to two temporary folders of macOS, one of which other programs share, because Swift cannot build without them. Settings, hooks and MCP servers in the project or your home folder are not used. Its makers say that this sandbox is no protection against a project that means harm, so add only projects you trust.
 - **AgentGate sends the result, not Claude Code.** It makes one new branch whose name starts with `agentgate/` and one pull request, with the GitHub sign-in that gh has on this computer. It never merges, and never changes a branch that exists. Your own git settings are not used, except your name and email for the commit, so files kept with Git LFS stay as pointers.
 - **Some changes are not sent:** anything in `.github` or `.circleci`, submodules, more than 300 files or about 2 MB, and anything that looks like a common key or a private key, also in Claude Code's own report. A key in an unusual form is not recognised.
-- **Work that was not finished is sent too,** as a pull request whose title starts with "Unfinished:", unless you stopped it.
+- **Work that was not finished is sent too,** as a pull request whose title starts with "Unfinished:", unless you stopped it or one of the rules here says that nothing is sent.
 
 Services connected to your repository may react to a new branch, for example with a preview of a website. Your checks on GitHub run as for any branch of yours. If AgentGate or the computer stops, a job that was going ends, and the list says so. On a Mac, the computer stays awake while a job runs, but not with its lid closed.
 

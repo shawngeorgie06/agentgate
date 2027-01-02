@@ -342,14 +342,58 @@ async def test_stop_ends_the_work_before_it_saves_anything(place, monkeypatch):
     monkeypatch.setattr(place.jobs, 'finish', slow)
     stopping = asyncio.create_task(place.builder.stop())
     try:
-        await asyncio.sleep(0)
-        assert work.cancelling()
+        await until(work.cancelling, 3)  # while no report can be saved
     finally:
         free.set()
         assert await stopping == 2
         running.cancel()
         await asyncio.gather(running, return_exceptions=True)
     assert {job['status'] for job in place.jobs.all()} == {'stuck'} and place.branches() == ['trunk']
+
+
+@pytest.mark.parametrize('how', ['stop', 'removed'])
+async def test_a_job_that_is_being_saved_can_be_stopped(place, how, monkeypatch):
+    saved, go_on, start = threading.Event(), threading.Event(), place.jobs.start
+
+    def slow(*arguments):
+        job = start(*arguments)
+        saved.set(), go_on.wait(5)
+        return job
+    monkeypatch.setattr(place.jobs, 'start', slow)
+    starting = asyncio.create_task(place.builder.start(REPO, 'fix it'))
+    assert await asyncio.to_thread(saved.wait, 5)
+    assert await (place.builder.stop() if how == 'stop' else place.builder.removed(REPO)) == 1
+    go_on.set()
+    with pytest.raises(JobError, match='You'):
+        await starting
+    assert place.builder.busy() == [] and place.jobs.all()[0]['status'] == 'stuck' and not place.builder.starting()
+
+
+async def test_a_job_that_is_stopped_before_its_first_step_is_reported(place, monkeypatch):
+    job, stopping = place.builder._job, []
+
+    def stopped_first(*arguments):
+        stopping.append(asyncio.create_task(place.builder._stop(lambda *_: True, 'x')))  # its turn comes before the job's
+        return job(*arguments)
+    monkeypatch.setattr(place.builder, '_job', stopped_first)
+    running = asyncio.create_task(place.builder.run())
+    await place.builder.start(REPO, 'fix it')
+    await until(lambda: stopping and stopping[0].done(), 5)
+    assert stopping[0].result() == 1 and place.jobs.all()[0]['status'] == 'stuck' and place.builder.busy() == []
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    assert not (place.home / 'call.json').exists()
+
+
+async def test_a_folder_that_cannot_be_reached_does_not_end_the_work(place, capsys):
+    place.builder._folder.parent.mkdir(parents=True, exist_ok=True)
+    place.builder._folder.mkdir()
+    place.builder._folder.parent.chmod(0)
+    try:
+        job = await carry_out(place)
+    finally:
+        place.builder._folder.parent.chmod(0o700)
+    assert job['status'] == 'stuck'
 
 
 async def test_removing_a_project_ends_its_jobs_also_when_it_is_put_back(place):

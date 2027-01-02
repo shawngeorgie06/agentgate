@@ -31,18 +31,20 @@ class TextedJobs:
     def __init__(self, builder, clock):
         self._builder, self._clock = builder, clock
         self._asked = None  # (repo, task, when, question) of the job that AgentGate's last answer asked about
-        self._last, self._sent = '', None  # the newest text in the order in which Messages keeps them, and when it was sent
+        self._last, self._sent = '', None  # the text that was sent last, of all that reached this computer, and when
 
     def forget(self) -> None:
         self._asked, self._last, self._sent = None, '', None
 
     def seen(self, text, sent: dt.datetime) -> str:
-        """Every text from the owner's side of the chat passes here, and AgentGate's own too. Returns the one before it.
+        """Every text from the owner's side of the chat passes here, and AgentGate's own too. Returns the one sent before it.
 
-        A text from another device can reach this computer late. If it was sent before the one that is before it here,
-        it cannot be an answer to that one, and '' is returned.
+        Texts can reach this computer late and out of order, so the time of sending counts. A late one was not sent after
+        the newest here, so it cannot be an answer to that: '' is returned, and the newest stays the newest.
         """
-        before = self._last if self._sent is not None and sent > self._sent else ''
+        if self._sent is not None and sent < self._sent:
+            return ''
+        before = self._last if sent != self._sent else ''
         self._last, self._sent = ' '.join(text.split()) if isinstance(text, str) else '', sent
         return before
 

@@ -121,6 +121,23 @@ async def test_a_go_from_another_device_that_was_sent_before_the_question_is_not
     assert await texted.reply('go', before, drafting=False, texts_on=True) == BETWEEN and texted._builder.started == []
 
 
+async def test_a_question_that_arrives_after_a_later_note_does_not_hide_it(texted, clock):
+    question = await texted.reply('Fix Room Finder', texted.seen('Fix Room Finder', clock()), drafting=False, texts_on=True)
+    clock.advance(1)
+    asked = clock()
+    clock.advance(1)
+    texted.seen('hold off for now', clock())
+    texted.seen(question, asked)
+    assert await reply(texted, clock, 'go') == BETWEEN and texted._builder.started == []
+
+
+async def test_an_old_text_that_arrives_late_does_not_hide_the_question(texted, clock):
+    earlier = clock()
+    await reply(texted, clock, 'Fix Room Finder')
+    texted.seen('a note from this morning', earlier)
+    assert (await reply(texted, clock, 'go')).startswith('Started')
+
+
 @pytest.mark.parametrize('between', ['hold off for now', 'AgentGate approval: helper wants gmail:send.', None])
 async def test_a_go_after_another_text_is_not_taken(texted, clock, between):
     await reply(texted, clock, 'Fix Room Finder')

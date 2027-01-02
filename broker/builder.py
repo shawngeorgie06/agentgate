@@ -134,7 +134,8 @@ class Builder:
         self._waiting = []  # (job_id, repo, task), oldest first
         self._arrived = asyncio.Event()
         self._working = None  # (job_id, asyncio task, repo) of the one that is going
-        self._starting = 0
+        self._starting = []  # [repo, why it was stopped] of those that are being saved and not in line yet
+        self._reported = set()
         self.pushed = ''  # what may be on GitHub already, if the job ends now
         self._since = jobs.now()  # jobs that are unfinished since before this are from before a stop; None once they are found
         self._finding = threading.Lock()
@@ -150,25 +151,33 @@ class Builder:
         """Put it in line. Returns how many go before it."""
         if repo not in self._jobs.projects:
             raise JobError('That project is no longer in the list in AgentGate → Jobs.')
-        if len(self._waiting) + self._starting >= MAX_WAITING:
+        if len(self._waiting) + len(self._starting) >= MAX_WAITING:
             raise JobError('Too many jobs are waiting already. Text it again when one is finished.')
         title = one_line(f'{repo.partition("/")[2]}: {task}', TITLE_LIMIT)
-        self._starting += 1
+        new = [repo, '']
+        self._starting.append(new)
         try:
             if self._since:  # first find the old ones, or this job could be taken for one of them
                 await to_the_end(asyncio.to_thread(self._find_old))
                 self._go_on_saving()
                 if self._since:
                     raise JobError('The list of jobs is busy. Text it again in a minute.')
-            return await to_the_end(self._start(repo, title, task))
+            return await to_the_end(self._start(new, title, task))
         finally:
-            self._starting -= 1
+            self._begun(new)
 
-    async def _start(self, repo, title, task):
+    def _begun(self, new):
+        self._starting = [item for item in self._starting if item is not new]
+
+    async def _start(self, new, title, task):
         job = await asyncio.to_thread(self._jobs.start, WORKER, title, task)
         self._log('job:start')
+        if new[1]:
+            await self._finish(job['job_id'], 'stuck', new[1])
+            raise JobError(new[1])
         before = len(self._waiting) + (self._working is not None)
-        self._waiting.append((job['job_id'], repo, task))
+        self._begun(new)  # in the same moment, so that it is never counted twice or not at all
+        self._waiting.append((job['job_id'], new[0], task))
         self._arrived.set()
         return before
 
@@ -177,27 +186,31 @@ class Builder:
 
     def starting(self) -> bool:
         """A job may be saved already and not be in line yet."""
-        return self._starting > 0
+        return bool(self._starting)
 
     async def stop(self, job_id: str | None = None) -> int:
         """Stop one job, or all of them. What is already on GitHub stays there. Returns how many were stopped."""
-        return await self._stop(lambda job, _: job_id in (None, job), 'You stopped this job before it began.')
+        return await to_the_end(self._stop(lambda job, _: job_id in (None, job), 'You stopped this job before it began.'))
 
     async def removed(self, repo: str) -> int:
         """The owner took this project off the list. Its jobs end, also if it is put back on the list later."""
-        return await self._stop(lambda _, project: project.casefold() == repo.casefold(), 'You removed this project from the list, so this job did not begin.')
+        return await to_the_end(self._stop(lambda _, project: project.casefold() == repo.casefold(), 'You removed this project from the list, so this job did not begin.'))
 
     async def _stop(self, chosen, text):
         waiting = [item for item in self._waiting if chosen(*item[:2])]
         self._waiting = [item for item in self._waiting if item not in waiting]
-        work = self._working[1] if self._working is not None and chosen(self._working[0], self._working[2]) else None
+        starting = [item for item in self._starting if not item[1] and chosen('', item[0])]
+        for item in starting:  # it has no number yet, and ends itself once it is saved
+            item[1] = text
+        going, work = self._working[:2] if self._working is not None and chosen(self._working[0], self._working[2]) else ('', None)
         if work is not None:  # before anything that may take time
             work.cancel()
         for item in waiting:
             await self._finish(item[0], 'stuck', text)
         if work is not None:
             await asyncio.wait({work})
-        return len(waiting) + (work is not None)
+            await self._finish(going, 'stuck', 'This job was stopped.')  # when it had not run one step, it could not report itself
+        return len(starting) + len(waiting) + (work is not None)
 
     def _log(self, resource, decision='completed'):
         if self._audit is not None:
@@ -225,7 +238,10 @@ class Builder:
                     if not work.done() or asyncio.current_task().cancelling():  # AgentGate itself is stopping
                         work.cancel()
                         await asyncio.wait({work})
+                        await self._finish(job_id, 'stuck', 'This job was stopped.')
                         raise
+                except Exception as error:  # nothing here may end AgentGate, which approvals need
+                    print(f'[AgentGate] a texted job failed ({type(error).__name__}).', file=sys.stderr)
                 finally:
                     self._working = None
         finally:
@@ -250,7 +266,8 @@ class Builder:
         result = {'text': text.strip()[:TEXT_LIMIT] or 'No summary.', **({'pull_request': link} if link else {})}
 
         async def do():
-            if job_id not in self._unsaved:  # its first report counts
+            if job_id not in self._reported:  # the first one counts
+                self._reported.add(job_id)
                 self._unsaved[job_id] = outcome, [result], not_checked.strip()[:TEXT_LIMIT]
                 await self._save(job_id)
             self._go_on_saving()
@@ -261,8 +278,11 @@ class Builder:
             self._saving = asyncio.create_task(self._save_again())
 
     async def _save(self, job_id):
+        report = self._unsaved.get(job_id)
+        if report is None:  # saved meanwhile
+            return
         try:
-            await asyncio.to_thread(self._jobs.finish, WORKER, job_id, *self._unsaved[job_id])
+            await asyncio.to_thread(self._jobs.finish, WORKER, job_id, *report)
         except JobError:  # already reported, or removed from the list
             self._unsaved.pop(job_id, None)
         except (OSError, sqlite3.Error, ValueError):  # the file is busy or damaged
@@ -422,12 +442,12 @@ async def _write(stream, text):
 
 def _delete(folder: Path) -> None:
     """Also folders that a build made read-only. These programs, unlike Python, take folders of any depth, and follow no links."""
-    if not folder.exists():
+    if not os.path.lexists(folder):
         return
     for command in (['/bin/chmod', '-R', 'u+rwX', str(folder)], ['/bin/rm', '-rf', str(folder)]):
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=DELETE_SECONDS)
-    if folder.exists():
+    if os.path.lexists(folder):
         print(f'[AgentGate] the copy of a texted job could not be deleted: {folder}', file=sys.stderr)
 
 

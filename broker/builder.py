@@ -17,6 +17,7 @@ import shlex
 import shutil
 import signal
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
@@ -27,6 +28,7 @@ WORKER = 'Claude Code'  # an agent's name cannot have a space, so no agent can t
 MODEL = 'claude-sonnet-5-6'
 WORK_MINUTES = 90
 COMMAND_SECONDS, CLONE_SECONDS = 300, 900
+SAVE_AGAIN, SAVE_AGAIN_MOST = 5.0, 300.0  # seconds
 STOP_SECONDS = 3  # macOS gives a service that it stops 20 seconds in all
 MAX_WAITING = 5
 MAX_FILES = 300
@@ -35,7 +37,9 @@ OUTPUT_LIMIT = 4_000_000
 REGISTRIES = ('registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org')
 # What runs on GitHub with the owner's secrets is not for an unattended job to change.
 PROTECTED = ('.github/', '.circleci/', '.gitmodules')
-SECRET = re.compile(r'^\+.*(?:\bgh[pousr]_[A-Za-z0-9]{20}|\bgithub_pat_[A-Za-z0-9_]{20}|\bsk-ant-[A-Za-z0-9_-]{20}|-----BEGIN [A-Z ]*PRIVATE KEY-----)', re.MULTILINE)
+KEY = (r'(?:\bgh[pousr]_[A-Za-z0-9]{20}|\bgithub_pat_[A-Za-z0-9_]{20}|\bsk-[A-Za-z0-9_-]{20}|\bAKIA[A-Z0-9]{16}|\bAIza[A-Za-z0-9_-]{30}'
+       r'|\bxox[a-z]-[A-Za-z0-9-]{10}|-----BEGIN [A-Z ]*PRIVATE KEY-----)')
+SECRET, ADDED_SECRET = re.compile(KEY), re.compile(r'^\+.*' + KEY, re.MULTILINE)
 BRANCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,200}')
 ENDED_EARLY = 'AgentGate stopped while this job was going, so it has no result. Look for a branch named agentgate/ on GitHub before you text it again.'
 SIGN_IN = 'Claude Code is not signed in with your Claude subscription on this computer. Open Terminal, type claude, and sign in with /login. Then text the job again.'
@@ -117,12 +121,15 @@ def find_program(name: str, home: Path) -> str:
 
 
 class Builder:
-    def __init__(self, jobs, *, audit=None, finished=None, home: Path | None = None, folder: Path | None = None, programs=None):
+    def __init__(self, jobs, *, audit=None, finished=None, home: Path | None = None, folder: Path | None = None, programs=None,
+                 github: str = 'https://github.com'):
         self._jobs, self._audit = jobs, audit
         self._finished = finished or (lambda: None)  # tells the checker to look at the pull request
         self._home = home or Path.home()
         self._folder = folder or self._home / '.cache' / 'agentgate-jobs'
         self._programs = programs or (lambda name: find_program(name, self._home))
+        self.github = github
+        self._unsaved, self._saving = {}, None  # reports that the jobs file did not take yet, and the task that tries again
         self._waiting = []  # (job_id, repo, task), oldest first
         self._arrived = asyncio.Event()
         self._working = None  # (job_id, task) of the one that is going
@@ -203,6 +210,7 @@ class Builder:
             waiting, self._waiting = self._waiting, []
             for job_id, _, _ in waiting:
                 await self._finish(job_id, 'stuck', 'AgentGate stopped before this job began. Text it again.')
+            await self._save_last()
 
     def _close_old(self):
         """Jobs from before a stop cannot go on."""
@@ -216,13 +224,45 @@ class Builder:
         result = {'text': text.strip()[:TEXT_LIMIT] or 'No summary.', **({'pull_request': link} if link else {})}
 
         async def do():
-            try:
-                await asyncio.to_thread(self._jobs.finish, WORKER, job_id, outcome, [result], not_checked.strip()[:TEXT_LIMIT])
-            except (JobError, sqlite3.Error, ValueError):  # already reported, or the file is busy
-                return
+            if job_id not in self._unsaved:  # its first report counts
+                self._unsaved[job_id] = outcome, [result], not_checked.strip()[:TEXT_LIMIT]
+                await self._save(job_id)
+            if self._unsaved and self._saving is None:
+                self._saving = asyncio.create_task(self._save_again())
+        await to_the_end(do())  # what is saved is also logged
+
+    async def _save(self, job_id):
+        try:
+            await asyncio.to_thread(self._jobs.finish, WORKER, job_id, *self._unsaved[job_id])
+        except JobError:  # already reported, or removed from the list
+            self._unsaved.pop(job_id, None)
+        except (OSError, sqlite3.Error, ValueError):  # the file is busy or damaged
+            pass
+        else:
+            self._unsaved.pop(job_id, None)
             self._log('job:finish')
             self._finished()
-        await to_the_end(do())  # what is saved is also logged
+
+    async def _save_again(self):
+        """Until it works: the list would otherwise say that the job is still going, and not name its pull request."""
+        wait = SAVE_AGAIN
+        print('[AgentGate] the report of a texted job could not be saved yet.', file=sys.stderr)
+        while self._unsaved:
+            await asyncio.sleep(wait)
+            for job_id in list(self._unsaved):
+                await to_the_end(self._save(job_id))
+            wait = min(wait * 2, SAVE_AGAIN_MOST)
+        self._saving = None
+
+    async def _save_last(self):
+        if self._saving is not None:
+            self._saving.cancel()
+            await asyncio.wait({self._saving})
+            self._saving = None
+        for job_id, (_, results, _) in list(self._unsaved.items()):
+            await to_the_end(self._save(job_id))
+            if job_id in self._unsaved:
+                print(f'[AgentGate] the report of a texted job was lost. {results[0].get("pull_request") or "It made no pull request."}', file=sys.stderr)
 
     async def _job(self, job_id, repo, task):
         place, self.pushed = self._folder / secrets.token_hex(8), ''
@@ -241,6 +281,7 @@ class Builder:
 
     async def _carry_out(self, place, repo, task):
         """What to report, as _finish takes it."""
+        self.still_chosen(repo)
         claude, gh, git = self._programs('claude'), self._programs('gh'), self._programs('git')
         place.mkdir(parents=True, mode=0o700)
         self._folder.chmod(0o700)
@@ -257,8 +298,15 @@ class Builder:
             return {'outcome': 'done' if report['finished'] else 'stuck', 'text': f'Nothing was changed. {summary}', 'not_checked': not_checked}
         done = report.get('finished') is True and not trouble
         title = one_line(report.get('title') or task, 70)
+        if any(SECRET.search(text) for text in (title, summary, not_checked)):
+            raise Problem('Its report contains what looks like a key or a token. Nothing was sent to GitHub.')
+        self.still_chosen(repo)
         link = await copy.publish(base, title if done else f'Unfinished: {title}', summary or trouble, not_checked)
         return {'outcome': 'done' if done else 'stuck', 'text': ' '.join(filter(None, (trouble, summary))), 'link': link, 'not_checked': not_checked}
+
+    def still_chosen(self, repo):
+        if repo not in self._jobs.projects:
+            raise Problem('You removed this project from the list. Nothing was sent to GitHub.')
 
     def environment(self, **more) -> dict:
         """Only what is listed here, so no key in AgentGate's own environment reaches these programs."""
@@ -292,7 +340,7 @@ class Builder:
         if node:
             env['PATH'] = f'{node}/bin:{env["PATH"]}'
         try:
-            code, out, _ = await self.command(command, env=env, cwd=copy.work, stdin=prompt(repo, task), seconds=WORK_MINUTES * 60)
+            code, out, _ = await self.command(command, env=env, cwd=copy.work, stdin=prompt(repo, task), seconds=WORK_MINUTES * 60, below=copy.work)
         except asyncio.TimeoutError:
             return {}, f'Claude Code was not finished after {WORK_MINUTES} minutes, so it was stopped.'
         try:
@@ -308,8 +356,11 @@ class Builder:
             return {}, f'Claude Code stopped before it was finished.{said}'
         return {**{key: value for key, value in report.items() if isinstance(value, str)}, 'finished': report['finished']}, ''
 
-    async def command(self, command, *, env, cwd=None, stdin='', seconds=COMMAND_SECONDS):
-        """Run one program to its end: (exit code, output, errors). It and all it started end with this call."""
+    async def command(self, command, *, env, cwd=None, stdin='', seconds=COMMAND_SECONDS, below=None):
+        """Run one program to its end: (exit code, output, errors). It and what it started end with this call.
+
+        ``below``: also end what left its group but still works in this folder, such as a server in the background.
+        """
         process = await asyncio.create_subprocess_exec(*command, env=env, cwd=cwd, stdin=asyncio.subprocess.PIPE,
                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                        start_new_session=True)
@@ -318,17 +369,62 @@ class Builder:
                 out, errors = await process.communicate(stdin.encode())
             return process.returncode, out[:OUTPUT_LIMIT].decode(errors='replace'), errors[:OUTPUT_LIMIT].decode(errors='replace')
         finally:
-            await to_the_end(_end(process))
+            await to_the_end(_end(process, below))
 
 
-async def _end(process):
+async def _end(process, below=None):
     """Also what it left running: a server that a test started must not outlive the job."""
+    left = await asyncio.to_thread(_descendants, process.pid) if below is not None and process.returncode is None else set()
     for sent in (signal.SIGTERM, signal.SIGKILL):
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, sent)
         with contextlib.suppress(asyncio.TimeoutError):
             async with asyncio.timeout(STOP_SECONDS):
                 await process.wait()
+    if below is not None:
+        for pid in left | await asyncio.to_thread(_working_in, below):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+
+
+def _listed(*command) -> str:
+    try:
+        return subprocess.run(command, capture_output=True, text=True, errors='replace', timeout=10, stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+def _descendants(pid: int) -> set[int]:
+    children = {}
+    for line in _listed('/bin/ps', '-axo', 'pid=,ppid=').splitlines():
+        child, parent = map(int, line.split())
+        children.setdefault(parent, []).append(child)
+    found, look = set(), [pid]
+    while look:
+        for child in children.get(look.pop(), ()):
+            if child not in found:
+                found.add(child)
+                look.append(child)
+    return found
+
+
+def _working_in(folder: Path) -> set[int]:
+    """The owner's programs whose current folder is this one or below it."""
+    top, found = os.path.realpath(folder), set()
+    if sys.platform == 'darwin':
+        pid = 0
+        for line in _listed('/usr/sbin/lsof', '-w', '-a', '-u', str(os.getuid()), '-d', 'cwd', '-Fpn').splitlines():
+            if line.startswith('p'):
+                pid = int(line[1:])
+            elif line.startswith('n') and (line[1:] == top or line[1:].startswith(top + '/')):
+                found.add(pid)
+    else:
+        for entry in Path('/proc').glob('[0-9]*'):
+            with contextlib.suppress(OSError):
+                place = os.readlink(entry / 'cwd')
+                if place == top or place.startswith(top + '/'):
+                    found.add(int(entry.name))
+    return found - {os.getpid()}
 
 
 class _Copy:
@@ -337,18 +433,25 @@ class _Copy:
     def __init__(self, builder, place, repo, git, gh):
         self._builder, self._place, self._repo, self._git, self._gh = builder, place, repo, git, gh
         self.work, self.git_dir = place / 'work', place / 'git'
+        self._address, self._owner = f'{builder.github}/{repo}.git', ()
 
     async def _run_git(self, *arguments, stdin='', seconds=COMMAND_SECONDS, here=True):
-        """Nothing in the project can make git run a program: its settings and hooks are ours."""
+        """Nothing in the project can make git run a program: its settings and hooks are ours.
+
+        The owner's own git settings are left out too. They can hold filters, which a file in the project could choose,
+        and other addresses for github.com.
+        """
         # The owner's own GitHub sign-in on this computer, through gh, which git asks for it. AgentGate never sees it.
         helper = f"!{shlex.quote(self._gh)} auth git-credential"
         own = ('core.hooksPath=/dev/null', 'core.fsmonitor=false', 'commit.gpgSign=false', 'diff.ignoreSubmodules=dirty',
                'credential.helper=', 'credential.https://github.com.helper=', f'credential.https://github.com.helper={helper}')
+        own += ('core.attributesFile=/dev/null', 'core.excludesFile=/dev/null', *self._owner)
         command = [self._git, *(part for item in own for part in ('-c', item))]
         if here:
             command += [f'--git-dir={self.git_dir}', f'--work-tree={self.work}']
         return await self._builder.command([*command, *arguments], stdin=stdin, seconds=seconds, cwd=self.work if here else self._place,
-                                           env=self._builder.environment(GIT_TERMINAL_PROMPT='0'))
+                                           env=self._builder.environment(GIT_TERMINAL_PROMPT='0', GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_SYSTEM='/dev/null',
+                                                                          GIT_CONFIG_NOSYSTEM='1', GIT_ATTR_NOSYSTEM='1'))
 
     async def _output(self, *arguments, **more):
         code, out, _ = await self._run_git(*arguments, **more)
@@ -358,9 +461,10 @@ class _Copy:
 
     async def make(self) -> str:
         """Returns the branch that the project's pull requests go into."""
+        await self._find_owner()
         try:
             code, _, _ = await self._run_git('clone', '--quiet', '--no-tags', f'--separate-git-dir={self.git_dir}',
-                                             f'https://github.com/{self._repo}.git', str(self.work), here=False, seconds=CLONE_SECONDS)
+                                             self._address, str(self.work), here=False, seconds=CLONE_SECONDS)
         except asyncio.TimeoutError:
             code = 1
         if code != 0:
@@ -369,6 +473,15 @@ class _Copy:
         if not BRANCH.fullmatch(base):
             raise Problem('AgentGate could not tell which branch the pull request should go into.')
         return base
+
+    async def _find_owner(self):
+        """The name for the commit is the only thing taken from the owner's git settings."""
+        for key in ('user.name', 'user.email'):
+            code, out, _ = await self._builder.command([self._git, 'config', '--global', '--get', key], cwd=self._place,
+                                                       env=self._builder.environment())
+            if code != 0 or not out.strip():
+                raise Problem('Git on this computer does not know your name yet. In Terminal, set it with: git config --global user.name and git config --global user.email.')
+            self._owner += (f'{key}={out.strip()}',)
 
     async def changes(self) -> bool:
         """Take up every changed file, and refuse what an unattended job must not send."""
@@ -389,7 +502,7 @@ class _Copy:
         difference = await self._output('diff', '--cached', '--text', '--no-ext-diff', '--no-textconv', '--no-color', 'HEAD')
         if len(difference) >= OUTPUT_LIMIT:
             raise Problem('Its changes are too big for one pull request. Nothing was sent to GitHub.')
-        if SECRET.search(difference):
+        if ADDED_SECRET.search(difference):
             raise Problem('Its changes contain what looks like a key or a token. Nothing was sent to GitHub.')
         return True
 
@@ -401,7 +514,7 @@ class _Copy:
         try:
             # The lease says that the branch must not exist yet, so nothing there can be overwritten.
             code, _, _ = await self._run_git('push', '--quiet', '--no-verify', f'--force-with-lease=refs/heads/{branch}:',
-                                             f'https://github.com/{self._repo}.git', f'HEAD:refs/heads/{branch}')
+                                             self._address, f'HEAD:refs/heads/{branch}')
         except asyncio.TimeoutError:
             raise Problem('GitHub did not answer in time.') from None
         if code != 0:

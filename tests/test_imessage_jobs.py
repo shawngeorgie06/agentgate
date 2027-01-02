@@ -3,7 +3,7 @@ import datetime as dt
 import pytest
 
 from broker.approval import ApprovalQueue
-from broker.imessage_jobs import CANCELLED, TextedJobs
+from broker.imessage_jobs import BETWEEN, CANCELLED, TextedJobs
 from broker.jobs import JobError
 from tests.test_imessage_service import SELF_CHAT, Clock, FakeModel, FakeWorld, event, make_service, pair, wait_until
 from tests.test_imessage_service import fast_timers, registry  # noqa: F401
@@ -31,7 +31,9 @@ class FakeBuilder:
 
 async def reply(texted, clock, text, drafting=False, texts_on=True):
     clock.advance(2)
-    return await texted.reply(text, clock.now - dt.timedelta(seconds=1), drafting=drafting, texts_on=texts_on)
+    answer = await texted.reply(text, clock.now - dt.timedelta(seconds=1), drafting=drafting, texts_on=texts_on)
+    texted.sent(answer is not None)
+    return answer
 
 
 @pytest.fixture
@@ -76,6 +78,7 @@ async def test_cancel_starts_nothing(texted, clock):
 
 @pytest.mark.parametrize('text', [
     'what is Room Finder?', 'list open issues in owner/room finder', 'find emails about NotchPill', 'is NotchPill working',
+    'Can you explain what Room Finder does?', 'could you tell me about NotchPill', 'NotchPill is fast, right?', 'hey, how does room finder work',
     'show README.md from owner/notchpill', 'fix my bike', 'Draft a reply saying NotchPill is ready',
 ])
 async def test_questions_and_other_requests_are_not_jobs(texted, clock, text):
@@ -89,6 +92,34 @@ async def test_words_for_an_open_draft_are_not_a_job(texted, clock):
 async def test_one_job_for_one_project(texted, clock):
     assert 'more than one' in await reply(texted, clock, 'Fix Room Finder and NotchPill')
     assert await reply(texted, clock, 'go') is None
+
+
+@pytest.mark.parametrize('text', ['Can you fix Room Finder?', 'please add a dark mode to NotchPill', 'could you please update Room Finder'])
+async def test_asking_for_work_is_a_job(texted, clock, text):
+    assert '“go”' in await reply(texted, clock, text)
+
+
+async def test_a_question_that_did_not_arrive_cannot_be_answered(texted, clock):
+    await texted.reply('Fix Room Finder', clock.now, drafting=False, texts_on=True)
+    texted.sent(False)
+    assert await reply(texted, clock, 'go') is None and texted._builder.started == []
+
+
+async def test_a_go_after_another_text_is_not_taken(texted, clock):
+    await reply(texted, clock, 'Fix Room Finder')
+    clock.advance(1)
+    texted.other()
+    assert await reply(texted, clock, 'go') == BETWEEN and texted._builder.started == []
+    await reply(texted, clock, 'Fix Room Finder')
+    assert (await reply(texted, clock, 'go')).startswith('Started')
+
+
+async def test_all_of_a_job_is_shown_or_it_is_refused(texted, clock):
+    task = 'Fix Room Finder\n' + 'x ' * 400 + 'and the\u200b end'
+    asked = await reply(texted, clock, task)
+    await reply(texted, clock, 'go')
+    assert f'“{texted._builder.started[0][1]}”' in asked and asked.count('and the end') == 1
+    assert 'too long' in await reply(texted, clock, 'Fix Room Finder ' + 'x' * 1000)
 
 
 @pytest.mark.parametrize('error, words', [(JobError('Too many jobs.'), 'Too many jobs. Nothing was started.'), (RuntimeError('private'), 'could not be saved')])

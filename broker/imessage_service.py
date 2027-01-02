@@ -794,6 +794,7 @@ class IMessageService:
                 continue
             approval = parse_approval(event, chat_id)
             if approval is not None and self._approvals_on():
+                self._other_text(approval[2])
                 if not self._agent_active(agent_id):
                     raise _Halt(ERR_REVOKED)
                 async with self._deciding:
@@ -801,11 +802,16 @@ class IMessageService:
                 continue
             answer = parse_answer(event, chat_id)
             if answer is not None and self._may_answer(answer[2]):
+                self._other_text(answer[2])
                 if not self._agent_active(agent_id):
                     raise _Halt(ERR_REVOKED)
                 message_id, rowid, date, code, words = answer
                 if self._ledger.claim(str(chat_id), message_id, date, rowid, database_id=identity):
                     answers.put_nowait((message_id, date, code, words))  # the jobs file may be busy, and an approval must not wait for it
+
+    def _other_text(self, date=None):
+        if self._texted is not None:
+            self._texted.other(date)
 
     async def _save_answers(self, bridge, agent_id, answers):
         """Save the owner's answers to questions of jobs. An answer is only text for the agent and approves nothing."""
@@ -879,7 +885,11 @@ class IMessageService:
         if self._texted is not None and self._agent_active(agent_id):
             reply = await self._texted.reply(request, date, drafting=self._agent.drafting(), texts_on=self._summaries_on())
             if reply is not None:
-                await self._answer_command(bridge, message_id, reply)
+                arrived = False
+                try:
+                    arrived = await self._answer_command(bridge, message_id, reply)
+                finally:
+                    self._texted.sent(arrived)
                 return
         if bare:  # a second "go", or one that came too late: a text without /agent is nothing else for the assistant
             self._ledger.mark_result(message_id, 'skipped')
@@ -958,6 +968,7 @@ class IMessageService:
                 return False
             self._attempted_requests.add(pending.request_id)
             text, approvable = announcement(pending, visible_text(pending.agent))
+            self._other_text()
             try:
                 await bridge.send_text(text)
             except MessagesBridgeError as error:
@@ -984,6 +995,7 @@ class IMessageService:
             text = await self._prepare_summary()
         if text is None:
             return
+        self._other_text()
         # No await before the send: a switch turned off after this point comes too late for this text.
         try:
             await bridge.send_text(text)

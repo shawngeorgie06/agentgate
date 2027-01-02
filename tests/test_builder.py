@@ -1,6 +1,6 @@
 import asyncio
 import json
-import os
+import sqlite3
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -52,7 +52,7 @@ def place(tmp_path):
     (source / '.github' / 'ci.yml').write_text('on: push\n')
     git('add', '-A', cwd=source), git('commit', '-qm', 'first', cwd=source)
     git('clone', '-q', '--bare', str(source), str(github / 'Room-Finder.git'), cwd=tmp_path)
-    (home / '.gitconfig').write_text(f'[user]\n name = Owner\n email = owner@example.invalid\n[url "file://{tmp_path}/github/"]\n insteadOf = https://github.com/\n')
+    (home / '.gitconfig').write_text('[user]\n name = Owner\n email = owner@example.invalid\n')
     for name, text in (('claude', CLAUDE), ('gh', GH)):
         (home / name).write_text(text.format(python=sys.executable))
         (home / name).chmod(0o700)
@@ -66,7 +66,7 @@ def place(tmp_path):
     place.write('link', f'https://github.com/{REPO}/pull/7'), place.write('gh-exit', '0')
     place.branches = lambda: git('branch', '--format=%(refname:short)', cwd=place.remote).split()
     place.builder = Builder(place.jobs, audit=SimpleNamespace(log_applied=lambda **entry: place.audit.append(entry['credential_requested'])),
-                            home=home, programs=lambda name: '/usr/bin/git' if name == 'git' else str(home / name))
+                            home=home, github=f'file://{tmp_path}/github', programs=lambda name: '/usr/bin/git' if name == 'git' else str(home / name))
     return place
 
 
@@ -201,18 +201,82 @@ async def test_a_project_that_cannot_be_copied_says_so(place):
 
 
 def alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    with open(f'/proc/{pid}/stat') as stat:
-        return stat.read().rsplit(')', 1)[1].split()[0] != 'Z'
+    state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith('Z')
+
+
+async def test_the_owners_filters_and_addresses_are_not_used(place):
+    with (place.home / '.gitconfig').open('a') as file:
+        file.write(f'[filter "lfs"]\n clean = touch {place.home}/ran\n smudge = touch {place.home}/ran\n required = true\n'
+                   f'[url "file:///nowhere/"]\n insteadOf = file://\n pushInsteadOf = file://\n[core]\n hooksPath = {place.home}\n')
+    place.write('work.py', "pathlib.Path('.gitattributes').write_text('* filter=lfs\\n'); pathlib.Path('app.txt').write_text('two')")
+    assert (await carry_out(place))['status'] == 'done' and not (place.home / 'ran').exists()
+
+
+@pytest.mark.parametrize('field', ['title', 'summary', 'not_checked'])
+async def test_a_key_in_the_report_is_not_sent(place, field):
+    place.answer({**REPORT, field: 'I saw ghp_' + 'a' * 36})
+    job = await carry_out(place)
+    assert job['status'] == 'stuck' and 'key or a token' in job['results'][0]['text'] and place.branches() == ['trunk']
+
+
+async def test_a_report_is_saved_once_the_file_is_free(place, monkeypatch):
+    monkeypatch.setattr(module, 'SAVE_AGAIN', 0.05)
+    finish, tries = place.jobs.finish, []
+
+    def busy(*arguments):
+        tries.append(arguments)
+        if len(tries) < 3:
+            raise sqlite3.OperationalError('database is locked')
+        return finish(*arguments)
+    monkeypatch.setattr(place.jobs, 'finish', busy)
+    job = await carry_out(place)
+    assert len(tries) == 3 and job['status'] == 'done' and job['results'][0]['pull_request']
+
+
+async def test_a_report_still_waiting_when_agentgate_stops_is_tried_once_more(place, monkeypatch, capsys):
+    monkeypatch.setattr(place.jobs, 'finish', lambda *_: (_ for _ in ()).throw(sqlite3.OperationalError('locked')))
+    running = asyncio.create_task(place.builder.run())
+    await place.builder.start(REPO, 'x')
+    await until(lambda: place.builder._unsaved and not place.builder.busy())
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    assert f'{REPO}/pull/7' in capsys.readouterr().err
+
+
+async def test_a_removed_project_gets_nothing(place):
+    await place.builder.start(REPO, 'x')
+    place.jobs.remove_project(REPO)
+    running = asyncio.create_task(place.builder.run())
+    await until(lambda: place.jobs.all()[0]['status'] == 'stuck')
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    assert 'You removed' in place.jobs.all()[0]['results'][0]['text'] and not (place.home / 'call.json').exists()
+
+
+async def test_a_project_removed_during_the_work_gets_nothing(place):
+    place.write('work.py', "pathlib.Path('app.txt').write_text('two'); (home / 'at-work').write_text(''); time.sleep(1)")
+    running = asyncio.create_task(place.builder.run())
+    await place.builder.start(REPO, 'x')
+    await until((place.home / 'at-work').exists)
+    place.jobs.remove_project(REPO)
+    await until(lambda: place.jobs.all()[0]['status'] == 'stuck')
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    assert place.branches() == ['trunk']
+
+
+@pytest.mark.parametrize('then', ['', 'time.sleep(60)'])
+async def test_a_server_in_a_session_of_its_own_ends_with_the_job(place, then, monkeypatch):
+    monkeypatch.setattr(module, 'WORK_MINUTES', 2 / 60)
+    place.write('work.py', "child = subprocess.Popen(['sleep', '60'], start_new_session=True, stdin=-3, stdout=-3, stderr=-3); (home / 'child').write_text(str(child.pid)); " + then)
+    await carry_out(place)
+    await until(lambda: not alive(int((place.home / 'child').read_text())), 3)
 
 
 SLEEP = "child = subprocess.Popen(['sleep', '60']); (home / 'child').write_text(str(child.pid)); time.sleep(60)"
 
 
-@pytest.mark.skipif(sys.platform != 'linux', reason='reads /proc')
 @pytest.mark.parametrize('how', ['stop', 'end', 'time'])
 async def test_a_job_that_is_ended_leaves_nothing_running(place, how, monkeypatch):
     place.write('work.py', SLEEP)

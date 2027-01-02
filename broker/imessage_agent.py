@@ -84,6 +84,11 @@ def as_seen(text) -> str:
     return re.sub(r'(?<=\W)\w+$', '', seen) if seen != text and re.match(r'\w', text[PROMPT_LIMIT:]) else seen
 
 
+def asks_for_draft(text) -> bool:
+    """The one way to tell, for the assistant and for who passes texts to it."""
+    return DRAFT_COMMAND.match(as_seen(text).strip()) is not None
+
+
 def _active(identity_guard) -> bool:
     if not callable(identity_guard):
         return False
@@ -177,14 +182,15 @@ class MessageAgent:
     async def _run(self, agent_name, identity_guard, prompt, history, style):
         # Only a text seen in full can be recognised as exactly one plain request.
         whole = isinstance(prompt, str) and len(prompt) <= PROMPT_LIMIT
-        prompt = as_seen(prompt) if isinstance(prompt, str) else ''
+        asked = prompt if isinstance(prompt, str) else ''
+        prompt = as_seen(asked)
         history = _bounded(history, HISTORY_LIMIT)
         style = _bounded(style, STYLE_LIMIT)
         now = self._clock()
         draft = self._draft
         if draft is not None and (draft.agent != agent_name or now >= draft.expires):
             draft = self._draft = None
-        if DRAFT_COMMAND.match(prompt.strip()):
+        if asks_for_draft(asked):
             if not _active(identity_guard):
                 self._draft = None
                 return INACTIVE_MESSAGE, 'denied', 'gmail_reply_draft'

@@ -18,7 +18,7 @@ from functools import partial
 from pathlib import Path
 
 from broker.apple_model import AppleModel
-from broker.imessage_agent import PROMPT_LIMIT, MessageAgent, as_seen
+from broker.imessage_agent import MessageAgent, asks_for_draft
 from broker.imessage_approval_text import announcement
 from broker.imessage_bridge import MessagesBridge, MessagesBridgeError, is_self_chat, verify_helper
 from broker.imessage_commands import HOURLY_APPROVALS, CommandLimiter, Conversation, RecentIds, parse_answer, parse_approval, parse_command, parse_plain, visible_text
@@ -30,7 +30,7 @@ from broker.imessage_settings import (
 )
 from broker.imessage_state import MessageLedger, MessageLedgerError
 from broker.imessage_style import MIN_MESSAGES, TextingStyle
-from broker.imessage_understand import DRAFT_COMMAND, calendar_plan, plain_plan
+from broker.imessage_understand import calendar_plan, plain_plan
 from broker.jobs import JobError, daytime, quoted, to_the_end
 
 PAIRING_POLL_SECONDS = 2.0
@@ -907,8 +907,7 @@ class IMessageService:
         """Whether a text without "/agent" is clearly a request, or goes on with an open draft. Anything else can be a note to self."""
         if self._agent.drafting() and self._draft_since is not None and sent > self._draft_since:
             return True
-        # The assistant does not see the end of a longer text, so it could read something else in it.
-        return bool(len(text) <= PROMPT_LIMIT and DRAFT_COMMAND.match(text.strip()) or len(text) <= PLAIN_LIMIT and (plain_plan(text) or calendar_plan(text)))
+        return bool(asks_for_draft(text) or len(text) <= PLAIN_LIMIT and (plain_plan(text) or calendar_plan(text)))
 
     def _plainly_asked(self, text, sent):
         if self._texted is not None and self._texted.may_answer(text, sent):
@@ -959,7 +958,7 @@ class IMessageService:
             raise
         ready.set()
         await working  # one that is being sent goes out before the answer
-        if DRAFT_COMMAND.match(as_seen(request).strip()) or not self._agent.drafting():  # as the assistant reads it
+        if asks_for_draft(request) or not self._agent.drafting():
             self._draft_since = sent if self._agent.drafting() else None
         if await self._answer_command(bridge, message_id, reply):
             self._conversation.add(request, self._agent.history_note or reply, self._clock())

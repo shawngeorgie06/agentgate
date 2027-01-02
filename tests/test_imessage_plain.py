@@ -251,7 +251,7 @@ async def test_a_draft_command_counts_only_where_the_assistant_sees_it(tmp_path,
         text('draft a' + ' ' * (2000 - len('draft a') - len('reply')) + guide)
         await asyncio.sleep(0.2)
         assert not world.sent and not model.prompts and not service._agent.drafting()
-        text('draft a reply to Sam ' + 'x' * 1900)
+        text('draft a reply to Sam ' + 'x' * 2000)
         await wait_until(lambda: world.sent)
 
 

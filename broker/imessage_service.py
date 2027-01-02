@@ -907,9 +907,11 @@ class IMessageService:
         """Whether a text without "/agent" is clearly a request, or goes on with an open draft. Anything else can be a note to self."""
         if not self._ledger.surely_owners(text, sent):
             return False  # let through for jobs only, see _from_owner
-        if self._agent.drafting() and self._draft_since is not None and sent > self._draft_since:
+        drafting = self._agent.drafting() and self._draft_since is not None
+        if drafting and sent > self._draft_since:
             return True
-        return bool(asks_for_draft(text) or len(text) <= PLAIN_LIMIT and (plain_plan(text) or calendar_plan(text)))
+        # One that was sent before the open draft only arrived late, and does not replace it.
+        return bool(asks_for_draft(text) and not drafting or len(text) <= PLAIN_LIMIT and (plain_plan(text) or calendar_plan(text)))
 
     def _plainly_asked(self, text, sent):
         if self._texted is not None and self._texted.may_answer(text, sent, drafting=self._agent.drafting()):
@@ -951,6 +953,7 @@ class IMessageService:
         if only_jobs or claim is not None and not self._for_assistant(request, sent):  # a second "go", one that came too late, or a stop for a job that just ended: nothing for the assistant
             self._ledger.mark_result(message_id, 'skipped')
             return
+        open_since = self._draft_since if self._agent.drafting() else None
         self._style.observe(request)
         history = self._conversation.text(self._clock())
         command_task = asyncio.current_task()
@@ -966,7 +969,7 @@ class IMessageService:
         ready.set()
         await working  # one that is being sent goes out before the answer
         if asks_for_draft(request) or not self._agent.drafting():
-            self._draft_since = sent if self._agent.drafting() else None
+            self._draft_since = max(sent, open_since or sent) if self._agent.drafting() else None
         if await self._answer_command(bridge, message_id, reply):
             self._conversation.add(request, self._agent.history_note or reply, self._clock())
 

@@ -269,7 +269,7 @@ async def test_what_arrives_late_while_a_draft_is_open_leaves_no_trace(tmp_path,
         claim, admit = service._ledger.claim, service._limiter.admit
         service._ledger.claim = lambda *all, **more: claimed.append(all) or claim(*all, **more)
         service._limiter.admit = lambda now: accepted.append(now) or admit(now)
-        for number, words in enumerate(['fix NotchPill', 'stop the job', 'go', 'cancel']):
+        for number, words in enumerate(['fix NotchPill', 'stop the job', 'go', 'cancel', 'draft a reply to Sam']):
             world.queue.put_nowait({**event(clock, 9100 + number, words), 'date': early})
         await asyncio.sleep(0.2)
         assert not claimed and not accepted and len(world.sent) == 1 and not model.prompts and service._agent.drafting()
@@ -314,6 +314,20 @@ def test_spaces_push_nothing_out_of_a_text(before, between):
     answer = parse_answer(through_the_bridge(' ' * before + 'answer abc123 ' + ' ' * between + 'Use the old name'), 7)
     assert answer[-2:] == ('abc123', 'Use the old name')
     assert through_the_bridge(' ' * before + 'a' + ' ' * between + '\n' * between + ' \t b  c')['text'].split() == ['a', 'b', 'c']
+
+
+async def test_a_late_draft_request_takes_no_older_note_for_the_draft(tmp_path, registry):  # noqa: F811
+    async with chatting(tmp_path, registry) as (text, world, clock, model, _builder, service):
+        text('a note')
+        early = clock.now
+        clock.advance(60)
+        text('draft a reply')
+        await wait_until(lambda: world.sent)
+        for number, (words, sent) in enumerate([('draft a reply', early), ('/agent draft a reply', early), ('milk and eggs', early + dt.timedelta(seconds=20))]):
+            world.queue.put_nowait({**event(clock, 9300 + number, words), 'date': sent})
+        await wait_until(lambda: len(world.sent) == 2)  # only the one with "/agent" is answered
+        await asyncio.sleep(0.2)
+        assert len(world.sent) == 2 and service._agent.drafting() and service._draft_since > early and not model.prompts
 
 
 @pytest.mark.parametrize('padding', ['', ' ' * 4000, '\n' * 4000, ' \t' * 2000])

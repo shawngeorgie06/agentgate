@@ -519,6 +519,7 @@ async def test_a_late_stop_leaves_a_newer_job_alone_while_its_report_is_saved(pl
         await place.builder.start(REPO, 'newer', go)
         assert await asyncio.to_thread(saving.wait, 20)
         assert await place.builder.stop(sent=sent) == 0
+        assert await place.builder.stop() == 0 and not place.builder.going()  # its pull request is there already
     finally:
         free.set()
         running.cancel()

@@ -123,10 +123,10 @@ class TextedJobs:
         asked = self._asked if self.asking(sent) else None
         older = asked is not None and sent <= asked.requested  # it reached this computer late and says nothing about that job
         if asked is not None and not older and (is_go(request) or is_cancel(request) or is_stop(request)):
-            self._asked = None
             follows = self._follows(asked.question, sent)
             if drafting and not follows and not is_stop(request):
                 return None  # the draft came after the question, so these words are for the draft
+            self._asked = None
             if is_cancel(request):
                 return CANCELLED
             if is_go(request):

@@ -94,7 +94,17 @@ async def test_with_a_draft_opened_since_the_words_are_for_the_draft(texted, clo
     await reply(texted, clock, 'Fix Room Finder')
     await reply(texted, clock, 'Draft a reply to Sam')
     assert await reply(texted, clock, words, drafting=True) is None
-    assert texted._builder.started == [] and not texted.asking()
+    assert texted._builder.started == []
+    assert await reply(texted, clock, 'go') == (CANCELLED if words == 'cancel' else BETWEEN)
+
+
+async def test_a_go_that_arrives_after_a_yes_for_a_draft_still_counts(texted, clock):
+    await reply(texted, clock, 'Fix Room Finder')
+    clock.advance(1)
+    go = clock()
+    await reply(texted, clock, 'Draft a reply to Sam')
+    assert await reply(texted, clock, 'yes', drafting=True) is None
+    assert (await say(texted, 'go', go, drafting=True)).startswith('Started') and texted._builder.started == [(ROOMS, 'Fix Room Finder')]
 
 
 async def test_the_15_minutes_begin_when_the_question_was_sent(texted, clock):

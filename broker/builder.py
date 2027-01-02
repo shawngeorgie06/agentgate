@@ -205,7 +205,7 @@ class Builder:
 
     def going(self) -> bool:
         """Whether there is anything to stop."""
-        return bool(self._starting or self.busy())
+        return bool(self._starting or set(self.busy()) - self._reported)  # after its report, a job only clears up
 
     def unsaved(self) -> list[str]:
         """Jobs that ended, but whose report is not in the list yet."""
@@ -231,7 +231,7 @@ class Builder:
         starting = [item for item in self._starting if not item[1] and chosen('', item[0], item[2])]
         for item in starting:  # it has no number yet, and ends itself once it is saved
             item[1] = text
-        going, work = self._working[:2] if self._working is not None and chosen(self._working[0], self._working[2], self._said_go.get(self._working[0])) else ('', None)
+        going, work = self._working[:2] if self._working is not None and self._working[0] not in self._reported and chosen(self._working[0], self._working[2], self._said_go.get(self._working[0])) else ('', None)
         if work is not None:  # before anything that may take time
             work.cancel()
         for item in waiting:  # all at once, so that none can be removed from the list while another is saved
